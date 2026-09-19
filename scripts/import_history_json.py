@@ -39,6 +39,10 @@ from src.db.session import async_session_factory
 from src.services.embedding import EmbeddingService
 from src.utils.timezone import format_datetime_for_chat
 
+# 强制开启 Python 标准输出无缓冲，确保在 Docker 容器及日志重定向中实时刷新
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+
 # 抑制过量的第三方日志输出，保证终端进度条美观
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger("memoflow.import")
@@ -114,7 +118,7 @@ def clear_checkpoint(chat_id: int) -> None:
 
 
 class ProgressBar:
-    """平滑易读的终端进度条，支持速度与 ETA 预测"""
+    """平滑易读的终端进度条，支持速度与 ETA 预测（智能适配 TTY 终端与 Docker 日志）"""
 
     def __init__(self, total: int, prefix: str = "", unit: str = "it", length: int = 30, initial: int = 0):
         self.total = max(1, total)
@@ -126,17 +130,10 @@ class ProgressBar:
         self.current = min(initial, self.total)
         self.processed_since_start = 0
         self.is_tty = sys.stdout.isatty()
+        # 初始化时立即输出一行初始进度，让用户明确知晓任务已启动
+        self._render(force=True)
 
-    def update(self, delta: int = 1, current: int | None = None) -> None:
-        if current is not None:
-            delta_val = current - self.current
-            self.current = current
-        else:
-            delta_val = delta
-            self.current += delta
-
-        self.processed_since_start += max(0, delta_val)
-        self.current = min(self.current, self.total)
+    def _render(self, force: bool = False) -> None:
         now = time.time()
         elapsed = now - self.start_time
         speed = self.processed_since_start / elapsed if elapsed > 0 else 0
@@ -148,20 +145,39 @@ class ProgressBar:
         bar = bar.ljust(self.length)
 
         elapsed_str = self._format_seconds(elapsed)
-        eta_str = self._format_seconds(remaining)
-
-        output = (
-            f"\r{self.prefix} [{bar}] {percent:5.1f}% "
-            f"({self.current}/{self.total} {self.unit}) "
-            f"[{elapsed_str}<{eta_str}, {speed:6.1f} {self.unit}/s]"
-        )
+        eta_str = self._format_seconds(remaining) if self.processed_since_start > 0 else "--:--"
 
         if self.is_tty:
+            # 真实 TTY 终端使用 \r 原地无跳跃刷新
+            output = (
+                f"\r{self.prefix} [{bar}] {percent:5.1f}% "
+                f"({self.current}/{self.total} {self.unit}) "
+                f"[{elapsed_str}<{eta_str}, {speed:6.1f} {self.unit}/s]"
+            )
             sys.stdout.write(output)
             sys.stdout.flush()
-        elif now - self.last_update_time >= 3.0 or self.current >= self.total:
-            print(output.strip())
-            self.last_update_time = now
+        else:
+            # Docker 容器、后台 nohup 或日志管道，输出标准换行并强制 flush，避免缓冲阻塞
+            if force or now - self.last_update_time >= 3.0 or self.current >= self.total:
+                output = (
+                    f"{self.prefix} [{bar}] {percent:5.1f}% "
+                    f"({self.current}/{self.total} {self.unit}) "
+                    f"[{elapsed_str}<{eta_str}, {speed:6.1f} {self.unit}/s]"
+                )
+                print(output, flush=True)
+                self.last_update_time = now
+
+    def update(self, delta: int = 1, current: int | None = None) -> None:
+        if current is not None:
+            delta_val = current - self.current
+            self.current = current
+        else:
+            delta_val = delta
+            self.current += delta
+
+        self.processed_since_start += max(0, delta_val)
+        self.current = min(self.current, self.total)
+        self._render()
 
     def finish(self, message: str = "") -> None:
         elapsed = time.time() - self.start_time
@@ -169,7 +185,11 @@ class ProgressBar:
             sys.stdout.write("\n")
             sys.stdout.flush()
         speed = self.processed_since_start / elapsed if elapsed > 0 else 0
-        print(f"✨ {self.prefix} 完成！本次处理 {self.processed_since_start} {self.unit}，耗时 {self._format_seconds(elapsed)} ({speed:.1f} {self.unit}/s) {message}")
+        print(
+            f"✨ {self.prefix} 完成！本次处理 {self.processed_since_start} {self.unit}，"
+            f"耗时 {self._format_seconds(elapsed)} ({speed:.1f} {self.unit}/s) {message}",
+            flush=True,
+        )
 
     @staticmethod
     def _format_seconds(sec: float) -> str:
