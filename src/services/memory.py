@@ -85,9 +85,11 @@ class MemoryService:
         # 4. 组装为标准 OpenAI messages 字典列表
         context_messages: list[dict[str, str]] = []
         for item in sorted_items:
-            role = "assistant" if item.get("is_bot_reply") else "user"
+            role = "user"
             timestamp_str = format_datetime_for_chat(item["created_at"], timezone_str)
             speaker = item["speaker"]
+            if item.get("is_bot_reply"):
+                speaker = f"{speaker} [Bot]"
             content = f"[{timestamp_str}] {speaker}: {item['text']}"
             context_messages.append({"role": role, "content": content})
 

@@ -41,8 +41,9 @@ async def test_memory_build_working_memory_merge():
     assert context[0]["role"] == "user"
     assert "Root question" in context[0]["content"]
 
-    assert context[1]["role"] == "assistant"
-    assert "Bot answer" in context[1]["content"]
+    # 验证第三方 Bot 的消息依然作为外部历史事实传入 (role="user")，并在昵称后增加 [Bot] 标识
+    assert context[1]["role"] == "user"
+    assert "Bot [Bot]: Bot answer" in context[1]["content"]
 
     assert context[2]["role"] == "user"
     assert "Followup question" in context[2]["content"]
