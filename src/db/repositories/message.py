@@ -150,7 +150,7 @@ class MessageRepository(BaseRepository[Message]):
             select(Message.full_name, Message.username, Message.text, Message.created_at)
             .where(and_(*conditions))
             .order_by(Message.created_at.asc())
-            .limit(min(limit, 50))
+            .limit(min(limit, 100))
         )
         result = await session.execute(stmt)
         rows = result.fetchall()

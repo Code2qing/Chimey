@@ -42,7 +42,7 @@ TOOLS_SCHEMA = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回消息数量，默认 20，最大 50",
+                        "description": "返回消息数量，默认 20，最大 100",
                     },
                 },
                 "required": ["start_time", "end_time"],
