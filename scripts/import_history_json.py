@@ -316,22 +316,27 @@ async def run_chunking_from_db(
     batch_chunk_size: int = 25,
     timezone_str: str = "Asia/Shanghai",
     max_chunks: int | None = None,
+    start_time: datetime | None = None,
 ) -> int:
-    """从数据库中读取未分块消息并执行批量切片与向量化（天然支持断点续传）"""
+    """从数据库中读取未分块消息并执行批量切片与向量化（天然支持断点续传与起始时间过滤）"""
     embedding_service = EmbeddingService()
 
     async with async_session_factory() as session:
-        unchunked_total, _ = await message_repo.get_unchunked_stats(session, chat_id)
+        unchunked_total, _ = await message_repo.get_unchunked_stats(
+            session, chat_id, start_time=start_time
+        )
 
     if unchunked_total == 0:
-        print(f"💡 数据库中群组 {chat_id} 没有未分块的历史消息。")
+        time_hint = f"（起始时间: {format_datetime_for_chat(start_time, timezone_str)} 之后）" if start_time else ""
+        print(f"💡 数据库中群组 {chat_id} 没有未分块的历史消息{time_hint}。")
         return 0
 
     target_total = unchunked_total
     if max_chunks is not None:
         target_total = min(unchunked_total, max_chunks * batch_chunk_size)
 
-    print(f"\n🧠 开始对数据库中未分块消息执行会话切片与向量化 (待切片: {target_total} 条)...")
+    time_hint = f" (筛选时间 >= {format_datetime_for_chat(start_time, timezone_str)})" if start_time else ""
+    print(f"\n🧠 开始对数据库中未分块消息执行会话切片与向量化{time_hint} (待切片: {target_total} 条)...")
     progress = ProgressBar(
         total=target_total,
         prefix="[2/2] 数据库分块与向量化",
@@ -353,7 +358,7 @@ async def run_chunking_from_db(
 
         async with async_session_factory() as session:
             messages = await message_repo.get_unchunked_batch(
-                session, chat_id, limit=batch_chunk_size
+                session, chat_id, limit=batch_chunk_size, start_time=start_time
             )
 
         if not messages:
@@ -407,18 +412,22 @@ async def run_chunking_from_json(
     timezone_str: str = "Asia/Shanghai",
     max_chunks: int | None = None,
     start_index: int = 0,
+    start_time: datetime | None = None,
 ) -> int:
-    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，支持断点续传）"""
+    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，支持断点续传与起始时间过滤）"""
     embedding_service = EmbeddingService()
 
     parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for item in all_raw_messages:
         u, m = parse_telegram_message(item, chat_id)
         if u and m:
+            if start_time is not None and m["created_at"] < start_time:
+                continue
             parsed_items.append((u, m))
 
     if not parsed_items:
-        print("💡 JSON 文件中未解析到有效的文本消息，跳过切片。")
+        time_hint = f"（起始时间: {format_datetime_for_chat(start_time, timezone_str)} 之后）" if start_time else ""
+        print(f"💡 JSON 文件中未筛选到有效的待切片消息{time_hint}。")
         return 0
 
     total_msgs = len(parsed_items)
@@ -426,7 +435,8 @@ async def run_chunking_from_json(
     if max_chunks is not None:
         target_total = min(total_msgs, start_index + max_chunks * batch_chunk_size)
 
-    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化 (从第 {start_index} 条消息开始，共 {target_total} 条)...")
+    time_hint = f" (筛选时间 >= {format_datetime_for_chat(start_time, timezone_str)})" if start_time else ""
+    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化{time_hint} (从第 {start_index} 条消息开始，共 {target_total} 条)...")
     progress = ProgressBar(
         total=target_total,
         prefix="[只分块] JSON 直接分块与向量化",
@@ -503,6 +513,7 @@ async def import_json_history(
     activate_chat: bool = True,
     max_chunks: int | None = None,
     fresh_start: bool = False,
+    start_time: datetime | None = None,
 ) -> None:
     data: dict[str, Any] = {}
     chat_title = "Telegram Group"
@@ -563,6 +574,8 @@ async def import_json_history(
     print(f"  群组 ID : {chat_id}")
     print(f"  原始消息入库: {'开启' if enable_ingest else '跳过 (只分块)'}")
     print(f"  切片分块向量: {'开启' if enable_chunking else '跳过 (只入库)'}")
+    if start_time is not None:
+        print(f"  起始时间过滤: >= {format_datetime_for_chat(start_time, tz)}")
     if checkpoint:
         print(f"  断点续传: 已激活 (上次暂停在第 {checkpoint.get('last_index', 0)} 条)")
     if max_chunks is not None:
@@ -648,7 +661,9 @@ async def import_json_history(
 
         # 检查数据库中是否存在该群的未分块消息
         async with async_session_factory() as session:
-            unchunked_in_db, _ = await message_repo.get_unchunked_stats(session, chat_id)
+            unchunked_in_db, _ = await message_repo.get_unchunked_stats(
+                session, chat_id, start_time=start_time
+            )
 
         if unchunked_in_db > 0:
             # 模式 A: 数据库已有未分块消息（自带天然断点续传）
@@ -657,6 +672,7 @@ async def import_json_history(
                 batch_chunk_size=chunk_size,
                 timezone_str=tz,
                 max_chunks=max_chunks,
+                start_time=start_time,
             )
         elif all_raw_messages:
             # 模式 B: 数据库中没有原始消息，但传入了 JSON，直接从 JSON 生成分块到 dialogue_chunks
@@ -671,6 +687,7 @@ async def import_json_history(
                 timezone_str=tz,
                 max_chunks=max_chunks,
                 start_index=json_start_idx,
+                start_time=start_time,
             )
         else:
             print(f"💡 数据库群组 {chat_id} 没有未分块消息，且未提供 JSON 文件，无需切片。")
@@ -732,6 +749,12 @@ def main() -> None:
         help="不自动激活该群组（默认会自动激活，使机器人可直接参与回答）",
     )
     parser.add_argument(
+        "--start-time",
+        type=str,
+        default=None,
+        help="指定只切片该时间之后的未分块消息 (ISO-8601 或 'YYYY-MM-DD' / 'YYYY-MM-DD HH:MM:SS'，例如 '2026-01-01')",
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help="忽略已有历史断点记录，从第 0 条全新开始重新导入",
@@ -746,6 +769,17 @@ def main() -> None:
     if not args.only_chunk and not args.json_file:
         parser.error("未指定 --only-chunk 时，必须提供 json_file 文件路径。")
 
+    start_time_dt = None
+    if args.start_time:
+        try:
+            start_time_dt = datetime.fromisoformat(args.start_time)
+            if start_time_dt.tzinfo is None:
+                start_time_dt = start_time_dt.replace(tzinfo=UTC)
+            else:
+                start_time_dt = start_time_dt.astimezone(UTC)
+        except Exception as e:
+            parser.error(f"--start-time 格式无法解析: {e}，请使用 'YYYY-MM-DD' 或 'YYYY-MM-DDTHH:MM:SS'")
+
     asyncio.run(
         import_json_history(
             json_file_path=args.json_file,
@@ -757,6 +791,7 @@ def main() -> None:
             activate_chat=not args.no_activate,
             max_chunks=args.max_chunks,
             fresh_start=args.fresh,
+            start_time=start_time_dt,
         )
     )
 

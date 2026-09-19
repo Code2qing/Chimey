@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -108,7 +109,6 @@ def test_progress_bar():
 
 def test_checkpoint_lifecycle(tmp_path):
     chat_id = -100999888
-    # 测试保存断点
     state = {"stage": "ingest", "last_index": 500}
     save_checkpoint(chat_id, state)
 
@@ -117,7 +117,6 @@ def test_checkpoint_lifecycle(tmp_path):
     assert loaded["stage"] == "ingest"
     assert loaded["last_index"] == 500
 
-    # 测试清除断点
     clear_checkpoint(chat_id)
     assert load_checkpoint(chat_id) is None
 
@@ -209,3 +208,71 @@ async def test_import_only_chunk_from_json(tmp_path):
 
         mock_msg_repo.bulk_insert_idempotent.assert_not_called()
         mock_chunk_repo.create_chunk.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_import_with_start_time_filter(tmp_path):
+    """测试带有 start_time 参数时的分块过滤行为"""
+    sample_data = {
+        "name": "Time Group",
+        "type": "public_supergroup",
+        "id": 55667788,
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-01T10:00:00",
+                "date_unixtime": "1735725600",
+                "from": "Old User",
+                "from_id": "user101",
+                "text": "Old message",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-03-01T10:00:00",
+                "date_unixtime": "1772359200",
+                "from": "New User",
+                "from_id": "user102",
+                "text": "New message",
+            },
+        ],
+    }
+    json_file = tmp_path / "result.json"
+    json_file.write_text(json.dumps(sample_data), encoding="utf-8")
+
+    mock_chat_repo = AsyncMock()
+    mock_user_repo = AsyncMock()
+    mock_msg_repo = AsyncMock()
+    mock_msg_repo.get_unchunked_stats.return_value = (0, None)
+
+    mock_chunk_repo = AsyncMock()
+    mock_embed = AsyncMock()
+    mock_embed.get_embedding.return_value = [0.1] * 1024
+
+    cutoff = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+
+    with (
+        patch("scripts.import_history_json.chat_repo", mock_chat_repo),
+        patch("scripts.import_history_json.user_repo", mock_user_repo),
+        patch("scripts.import_history_json.message_repo", mock_msg_repo),
+        patch("scripts.import_history_json.chunk_repo", mock_chunk_repo),
+        patch("scripts.import_history_json.EmbeddingService", return_value=mock_embed),
+    ):
+        await import_json_history(
+            json_file_path=str(json_file),
+            target_chat_id=-10055667788,
+            enable_ingest=False,
+            enable_chunking=True,
+            start_time=cutoff,
+        )
+
+        assert mock_msg_repo.get_unchunked_stats.call_count == 1
+        call_args, call_kwargs = mock_msg_repo.get_unchunked_stats.call_args
+        assert call_args[1] == -10055667788
+        assert call_kwargs["start_time"] == cutoff
+        assert mock_chunk_repo.create_chunk.call_count == 1
+        created_chunk_call = mock_chunk_repo.create_chunk.call_args
+        # 应该只切片了 2026 年以后的新消息，老消息被过滤
+        assert "New message" in created_chunk_call.kwargs["raw_content"]
+        assert "Old message" not in created_chunk_call.kwargs["raw_content"]

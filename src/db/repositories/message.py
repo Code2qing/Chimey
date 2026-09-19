@@ -237,23 +237,38 @@ class MessageRepository(BaseRepository[Message]):
         return [row[0] for row in res.fetchall()]
 
     async def get_unchunked_stats(
-        self, session: AsyncSession, chat_id: int
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        start_time: datetime | None = None,
     ) -> tuple[int, datetime | None]:
-        """获取某群未分块消息的数量与最新消息时间"""
+        """获取某群未分块消息的数量与最新消息时间（可指定起始时间过滤）"""
+        conditions = [Message.chat_id == chat_id, Message.chunked.is_(False)]
+        if start_time is not None:
+            conditions.append(Message.created_at >= start_time)
+
         stmt = (
             select(func.count(Message.id), func.max(Message.created_at))
-            .where(Message.chat_id == chat_id, Message.chunked.is_(False))
+            .where(*conditions)
         )
         res = await session.execute(stmt)
         return res.fetchone() or (0, None)
 
     async def get_unchunked_batch(
-        self, session: AsyncSession, chat_id: int, limit: int = 30
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        limit: int = 30,
+        start_time: datetime | None = None,
     ) -> list[Message]:
-        """获取某群未分块消息批次"""
+        """获取某群未分块消息批次（可指定起始时间过滤）"""
+        conditions = [Message.chat_id == chat_id, Message.chunked.is_(False)]
+        if start_time is not None:
+            conditions.append(Message.created_at >= start_time)
+
         stmt = (
             select(Message)
-            .where(Message.chat_id == chat_id, Message.chunked.is_(False))
+            .where(*conditions)
             .order_by(Message.created_at.asc())
             .limit(limit)
         )
