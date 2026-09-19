@@ -106,7 +106,7 @@ TOOLS_SCHEMA = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "检索条数，默认 3，最大 5",
+                        "description": "检索条数，默认 5，最大 10",
                     },
                 },
                 "required": ["query"],
@@ -218,7 +218,7 @@ async def exec_search_episodic_memory(
     speaker_name: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
-    limit: int = 3,
+    limit: int = 5,
     timezone_str: str = "Asia/Shanghai",
     search_service: HybridSearchService | None = None,
     user_repo: UserRepository | None = None,
@@ -241,13 +241,18 @@ async def exec_search_episodic_memory(
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
     et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
 
+    # 根据请求的 final_limit，自适应调大第一阶段粗排候选数（取 max(25, limit * 3)）
+    actual_limit = min(limit, 10)
+    first_stage_limit = max(25, actual_limit * 3)
+
     chunks = await service.search(
         session=session,
         chat_id=chat_id,
         query=query,
         participant_user_id=participant_user_id,
         alias_names=alias_names,
-        final_limit=min(limit, 5),
+        first_stage_limit=first_stage_limit,
+        final_limit=actual_limit,
         start_time=st_dt,
         end_time=et_dt,
     )
@@ -314,7 +319,7 @@ async def dispatch_tool_call(
             speaker_name=args.get("speaker_name"),
             start_time=args.get("start_time"),
             end_time=args.get("end_time"),
-            limit=int(args.get("limit", 3)),
+            limit=int(args.get("limit", 5)),
             timezone_str=timezone_str,
             search_service=search_service,
             user_repo=user_repo,

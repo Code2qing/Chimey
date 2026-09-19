@@ -45,8 +45,8 @@ class HybridSearchService:
         query: str,
         participant_user_id: int | None = None,
         alias_names: list[str] | None = None,
-        first_stage_limit: int = 15,
-        final_limit: int = 3,
+        first_stage_limit: int = 25,
+        final_limit: int = 5,
         start_time: Any | None = None,
         end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
