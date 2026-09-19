@@ -1,0 +1,196 @@
+import json
+from unittest.mock import AsyncMock, patch
+import pytest
+
+from scripts.import_history_json import (
+    ProgressBar,
+    extract_rich_text,
+    import_json_history,
+    parse_telegram_message,
+    run_chunking_from_db,
+    run_chunking_from_json,
+)
+
+
+def test_extract_rich_text():
+    # 纯文本
+    assert extract_rich_text("hello world") == "hello world"
+
+    # 富文本数组
+    elements = [
+        "这是",
+        {"type": "bold", "text": "加粗文本"},
+        " 以及一个链接: ",
+        {"type": "link", "text": "https://example.com"},
+    ]
+    assert extract_rich_text(elements) == "这是加粗文本 以及一个链接: https://example.com"
+    assert extract_rich_text(None) == ""
+
+
+def test_parse_telegram_message_text():
+    item = {
+        "id": 1001,
+        "type": "message",
+        "date": "2026-03-20T10:00:00",
+        "date_unixtime": "1774000800",
+        "from": "Alice",
+        "from_id": "user123456",
+        "text": "测试消息内容",
+        "reply_to_message_id": 999,
+    }
+    user_rec, msg_rec = parse_telegram_message(item, chat_id=-100111222)
+    assert user_rec is not None
+    assert user_rec["user_id"] == 123456
+    assert user_rec["full_name"] == "Alice"
+
+    assert msg_rec is not None
+    assert msg_rec["chat_id"] == -100111222
+    assert msg_rec["message_id"] == 1001
+    assert msg_rec["user_id"] == 123456
+    assert msg_rec["text"] == "测试消息内容"
+    assert msg_rec["media_type"] == "text"
+    assert msg_rec["reply_to_message_id"] == 999
+    assert msg_rec["chunked"] is False
+
+
+def test_parse_telegram_message_media():
+    # 图片
+    item_photo = {
+        "id": 1002,
+        "type": "message",
+        "date_unixtime": "1774000800",
+        "from": "Bob",
+        "from_id": "user789012",
+        "photo": "photos/photo_1.jpg",
+        "text": "",
+    }
+    _, msg_photo = parse_telegram_message(item_photo, chat_id=-100111222)
+    assert msg_photo["media_type"] == "photo"
+    assert msg_photo["text"] == "[图片]"
+
+    # 语音
+    item_voice = {
+        "id": 1003,
+        "type": "message",
+        "date_unixtime": "1774000800",
+        "from": "Bob",
+        "from_id": "user789012",
+        "media_type": "voice_message",
+        "duration_seconds": 15,
+        "text": "",
+    }
+    _, msg_voice = parse_telegram_message(item_voice, chat_id=-100111222)
+    assert msg_voice["media_type"] == "voice"
+    assert msg_voice["text"] == "[语音留言]"
+    assert msg_voice["media_meta"]["duration_seconds"] == 15
+
+    # 忽略非消息类型（如加入群聊事件）
+    item_service = {
+        "id": 1004,
+        "type": "service",
+        "action": "join_group_by_link",
+    }
+    user_s, msg_s = parse_telegram_message(item_service, chat_id=-100111222)
+    assert user_s is None
+    assert msg_s is None
+
+
+def test_progress_bar():
+    pb = ProgressBar(total=100, prefix="Testing", length=20)
+    pb.update(10)
+    assert pb.current == 10
+    pb.update(90)
+    assert pb.current == 100
+    pb.finish()
+
+
+@pytest.mark.asyncio
+async def test_import_json_history_mocked(tmp_path):
+    sample_data = {
+        "name": "Dev Group",
+        "type": "public_supergroup",
+        "id": 987654321,
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date_unixtime": "1774000800",
+                "from": "Charlie",
+                "from_id": "user9999",
+                "text": "Hello world",
+            }
+        ],
+    }
+    json_file = tmp_path / "result.json"
+    json_file.write_text(json.dumps(sample_data), encoding="utf-8")
+
+    mock_chat_repo = AsyncMock()
+    mock_user_repo = AsyncMock()
+    mock_msg_repo = AsyncMock()
+
+    with (
+        patch("scripts.import_history_json.chat_repo", mock_chat_repo),
+        patch("scripts.import_history_json.user_repo", mock_user_repo),
+        patch("scripts.import_history_json.message_repo", mock_msg_repo),
+    ):
+        await import_json_history(
+            json_file_path=str(json_file),
+            target_chat_id=-100987654321,
+            batch_size=10,
+            enable_chunking=False,
+        )
+
+        mock_chat_repo.upsert_chats_batch.assert_called_once()
+        mock_user_repo.upsert_users_batch.assert_called_once()
+        mock_msg_repo.bulk_insert_idempotent.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_import_only_chunk_from_json(tmp_path):
+    """测试 --only-chunk 模式下跳过原始消息表写入，直接写入分块"""
+    sample_data = {
+        "name": "Chunk Group",
+        "type": "public_supergroup",
+        "id": 11223344,
+        "messages": [
+            {
+                "id": 10,
+                "type": "message",
+                "date_unixtime": "1774000800",
+                "from": "Alice",
+                "from_id": "user111",
+                "text": "Chunk message test",
+            }
+        ],
+    }
+    json_file = tmp_path / "result.json"
+    json_file.write_text(json.dumps(sample_data), encoding="utf-8")
+
+    mock_chat_repo = AsyncMock()
+    mock_user_repo = AsyncMock()
+    mock_msg_repo = AsyncMock()
+    # 模拟 DB 中无未分块消息
+    mock_msg_repo.get_unchunked_stats.return_value = (0, None)
+
+    mock_chunk_repo = AsyncMock()
+    mock_embed = AsyncMock()
+    mock_embed.get_embedding.return_value = [0.1] * 1024
+
+    with (
+        patch("scripts.import_history_json.chat_repo", mock_chat_repo),
+        patch("scripts.import_history_json.user_repo", mock_user_repo),
+        patch("scripts.import_history_json.message_repo", mock_msg_repo),
+        patch("scripts.import_history_json.chunk_repo", mock_chunk_repo),
+        patch("scripts.import_history_json.EmbeddingService", return_value=mock_embed),
+    ):
+        await import_json_history(
+            json_file_path=str(json_file),
+            target_chat_id=-10011223344,
+            enable_ingest=False,  # 只分块不入库
+            enable_chunking=True,
+        )
+
+        # 验证原始消息表没有被写入！
+        mock_msg_repo.bulk_insert_idempotent.assert_not_called()
+        # 验证分块表被成功调用写入
+        mock_chunk_repo.create_chunk.assert_called_once()

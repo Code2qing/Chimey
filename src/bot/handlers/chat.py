@@ -1,0 +1,120 @@
+import asyncio
+import re
+
+from aiogram import Bot, Router
+from aiogram.types import Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.bot.filters.invocation import BotInvocationFilter
+from src.bot.utils.sender import safe_send_message
+from src.bot.utils.throttler import rate_limit_and_lock
+from src.db.repositories import (
+    ChatRepository,
+)
+from src.db.repositories import (
+    chat_repo as default_chat_repo,
+)
+from src.services.agent import AgentService
+from src.services.memory import MemoryService
+
+chat_router = Router(name="chat_router")
+
+
+async def _keep_typing_alive(bot: Bot, chat_id: int) -> None:
+    """每 4 秒向 Telegram 发送一次 typing 状态以维持客户端界面的输入状态动画"""
+    try:
+        while True:
+            await bot.send_chat_action(chat_id=chat_id, action="typing")
+            await asyncio.sleep(4.0)
+    except asyncio.CancelledError:
+        pass
+
+
+def clean_query_text(raw_text: str, bot_username: str | None) -> str:
+    """清除提问中针对机器人的 @mention 文本"""
+    if not raw_text:
+        return ""
+    text = raw_text
+    if bot_username:
+        text = re.sub(rf"@{re.escape(bot_username)}", "", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
+@chat_router.message(BotInvocationFilter())
+@rate_limit_and_lock()
+async def handle_agent_chat(
+    message: Message,
+    session: AsyncSession,
+    agent_service: AgentService | None = None,
+    memory_service: MemoryService | None = None,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得并发锁且在限流阈值内）
+
+    触发条件：群聊中 @机器人 或 直接回复机器人的发言；且群组 is_active 为 True
+    """
+    if message.chat.type not in ("group", "supergroup"):
+        return
+
+    bot: Bot = message.bot  # type: ignore
+    chat_id = message.chat.id
+    chat_title = message.chat.title or message.chat.full_name or "Telegram Chat"
+
+    bot_info = await bot.get_me()
+    bot_username = bot_info.username
+
+    user_query = clean_query_text(
+        message.text or message.caption or "", bot_username
+    )
+    if not user_query:
+        user_query = "你好！"
+
+    # 查询群组配置（通过仓储层）
+    c_repo = chat_repo or default_chat_repo
+    chat_record = await c_repo.get_chat(session, chat_id)
+
+    timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
+    custom_system_prompt = chat_record.system_prompt if chat_record else None
+
+    # 初始化领域服务
+    mem_svc = memory_service or MemoryService()
+    agt_svc = agent_service or AgentService()
+
+    # 递归装配工作记忆（最近流水 + 回复溯源树）
+    target_reply_id = (
+        message.reply_to_message.message_id if message.reply_to_message else None
+    )
+    recent_context = await mem_svc.build_working_memory(
+        session=session,
+        chat_id=chat_id,
+        reply_to_message_id=target_reply_id,
+        timezone_str=timezone_str,
+    )
+
+    # 启动 Typing 异步保活任务
+    typing_task = asyncio.create_task(_keep_typing_alive(bot, chat_id))
+
+    try:
+        reply_content = await agt_svc.chat(
+            session=session,
+            chat_id=chat_id,
+            chat_title=chat_title,
+            timezone_str=timezone_str,
+            user_query=user_query,
+            recent_context=recent_context,
+            custom_system_prompt=custom_system_prompt,
+        )
+
+        await safe_send_message(
+            bot=bot,
+            chat_id=chat_id,
+            text=reply_content,
+            reply_to_message_id=message.message_id,
+            parse_mode="Markdown",
+        )
+    finally:
+        typing_task.cancel()
+        try:
+            await typing_task
+        except asyncio.CancelledError:
+            pass

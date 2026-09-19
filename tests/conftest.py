@@ -1,0 +1,92 @@
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+
+class FakeRedis:
+    def __init__(self):
+        self.data = {}
+        self.streams = {}
+        self.sorted_sets = {}
+
+    async def get(self, key: str):
+        val = self.data.get(key)
+        if isinstance(val, str):
+            return val.encode()
+        return val
+
+    async def set(self, key: str, value: str, ex=None, nx=False):
+        if nx and key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    async def delete(self, *keys):
+        count = 0
+        for k in keys:
+            if k in self.data:
+                del self.data[k]
+                count += 1
+        return count
+
+    async def xadd(self, stream_key: str, fields: dict):
+        if stream_key not in self.streams:
+            self.streams[stream_key] = []
+        msg_id = f"{len(self.streams[stream_key]) + 1}-0"
+        self.streams[stream_key].append((msg_id, fields))
+        return msg_id
+
+    async def xgroup_create(self, stream_key: str, group_name: str, id="0", mkstream=False):
+        if stream_key not in self.streams and mkstream:
+            self.streams[stream_key] = []
+        return True
+
+    async def xreadgroup(self, groupname: str, consumername: str, streams: dict, count=100, block=1000):
+        res = []
+        for stream_key in streams:
+            messages = self.streams.get(stream_key, [])
+            res.append((stream_key, messages[:count]))
+        return res
+
+    async def xack(self, stream_key: str, group_name: str, *msg_ids):
+        return len(msg_ids)
+
+    def pipeline(self):
+        pipe = MagicMock()
+        pipe.zremrangebyscore = MagicMock(return_value=pipe)
+        pipe.zcard = MagicMock(return_value=pipe)
+        pipe.zadd = MagicMock(return_value=pipe)
+        pipe.expire = MagicMock(return_value=pipe)
+        # Mock execute returning: [rem_count, current_zcard=1, add_count, expire_bool]
+        pipe.execute = AsyncMock(return_value=[0, 1, 1, True])
+        return pipe
+
+    async def eval(self, script: str, numkeys: int, *args):
+        if len(args) >= 2:
+            key, token = args[0], args[1]
+            if self.data.get(key) == token:
+                del self.data[key]
+                return 1
+        return 0
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+def fake_redis():
+    return FakeRedis()
+
+
+@pytest.fixture
+def mock_bot():
+    bot = AsyncMock()
+    bot.id = 123456
+    bot.username = "memoflow_bot"
+    user_mock = MagicMock()
+    user_mock.id = 123456
+    user_mock.username = "memoflow_bot"
+    bot.get_me.return_value = user_mock
+    bot.send_message = AsyncMock(return_value=MagicMock(message_id=999))
+    bot.send_chat_action = AsyncMock(return_value=True)
+    return bot

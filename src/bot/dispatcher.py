@@ -1,0 +1,40 @@
+import redis.asyncio as aioredis
+from aiogram import Dispatcher
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from src.bot.handlers.admin import admin_router
+from src.bot.handlers.chat import chat_router
+from src.bot.middlewares.db import DatabaseSessionMiddleware
+from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
+from src.config import settings
+from src.db.redis import get_redis_client
+from src.db.session import async_session_factory
+
+
+def create_dispatcher(
+    session_factory: async_sessionmaker = async_session_factory,
+    redis_client: aioredis.Redis | None = None,
+) -> Dispatcher:
+    """构建并装配 aiogram 调度器、中间件与路由链"""
+    if redis_client is None:
+        redis_client = get_redis_client()
+
+    dp = Dispatcher()
+    dp["redis_client"] = redis_client
+
+    # 1. 数据库 Session 中间件：注入 session 到所有 handler
+    dp.update.outer_middleware(DatabaseSessionMiddleware(session_factory))
+
+    # 2. 消息持续快轨摄入中间件：拦截所有群聊消息推入 Redis Stream
+    dp.message.outer_middleware(
+        RedisStreamIngestionMiddleware(
+            redis_client=redis_client,
+            stream_key=settings.REDIS_STREAM_KEY,
+        )
+    )
+
+    # 3. 装配业务路由器（并发锁与限流已下沉至 Agent 问答专属 Guard 守卫，零误伤普通闲聊）
+    dp.include_router(admin_router)
+    dp.include_router(chat_router)
+
+    return dp

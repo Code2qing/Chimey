@@ -1,0 +1,161 @@
+from datetime import datetime
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    """全局用户档案与历史别名池（基于不可变 user_id 解决频繁更名问题）"""
+    __tablename__ = "users"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram 全局唯一且不可变 ID
+    current_full_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    current_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    historical_names: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    historical_usernames: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        Index("idx_users_current_full_name", "current_full_name"),
+        Index("idx_users_current_username", "current_username"),
+        Index("idx_users_historical_names_gin", "historical_names", postgresql_using="gin"),
+        Index("idx_users_historical_usernames_gin", "historical_usernames", postgresql_using="gin"),
+    )
+
+
+class Chat(Base):
+    """群组配置与元数据表"""
+    __tablename__ = "chats"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram 群组 ID
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
+    ingestion_source: Mapped[str] = mapped_column(
+        String(16), default="bot", nullable=False
+    )  # 消息导入源: 'bot' (默认) 或 'userbot'
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="chat", cascade="all, delete-orphan"
+    )
+    chunks: Mapped[list["DialogueChunk"]] = relationship(
+        back_populates="chat", cascade="all, delete-orphan"
+    )
+
+
+class Message(Base):
+    """原始消息事实表（支持富媒体多模态元数据与 Reply 引用树）"""
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.chat_id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    full_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    reply_to_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)  # 文本原内容或富媒体语义占位符
+    media_type: Mapped[str] = mapped_column(
+        String(32), default="text", nullable=False
+    )  # text, photo, document, voice, video, sticker
+    media_meta: Mapped[dict] = mapped_column(
+        JSONB, default=dict, nullable=False
+    )  # 存储 file_id, file_name, mime_type, forward 等
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_bot_reply: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    chunked: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )  # 标记是否已被 ChunkerWorker 聚合分块
+
+    chat: Mapped["Chat"] = relationship(back_populates="messages")
+
+    __table_args__ = (
+        UniqueConstraint("chat_id", "message_id", name="uq_chat_message"),
+        Index("idx_messages_chat_created_user", "chat_id", "created_at", "full_name"),
+        Index("idx_messages_chat_user_id", "chat_id", "user_id"),
+        Index("idx_messages_reply", "chat_id", "reply_to_message_id"),
+        Index("idx_messages_media_type", "chat_id", "media_type"),
+        Index(
+            "idx_messages_text_trgm",
+            "text",
+            postgresql_using="gin",
+            postgresql_ops={"text": "gin_trgm_ops"},
+        ),
+    )
+
+
+class DialogueChunk(Base):
+    """会话分块长期记忆表（无 summary 字段，纯规则聚合 raw_content 并整块单次 Embedding）"""
+    __tablename__ = "dialogue_chunks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.chat_id", ondelete="CASCADE"), nullable=False
+    )
+    raw_content: Mapped[str] = mapped_column(
+        Text, nullable=False
+    )  # 对话片段原始内容拼接: "[时间] 发言人: 内容\n..."
+    start_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    end_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(1024), nullable=False
+    )  # 整个分块一体化向量 (Qwen3-Embedding 1024 维，整块计算一次，避免单条碎消息重复 Embedding)
+    # 不可变发言人列表：支持 @> ARRAY[user_id] 毫秒级结构化过滤
+    participant_user_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), default=list, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    chat: Mapped["Chat"] = relationship(back_populates="chunks")
+
+    __table_args__ = (
+        Index(
+            "idx_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("idx_chunks_chat_time", "chat_id", "start_time", "end_time"),
+        Index("idx_chunks_participants_gin", "participant_user_ids", postgresql_using="gin"),
+        Index(
+            "idx_chunks_raw_trgm",
+            "raw_content",
+            postgresql_using="gin",
+            postgresql_ops={"raw_content": "gin_trgm_ops"},
+        ),
+    )

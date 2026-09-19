@@ -1,0 +1,584 @@
+"""Telegram Desktop 导出的 JSON 聊天记录全量导入与切片工具
+
+常用模式：
+    1. 全量导入（入库 + 分块向量化）：
+       uv run python scripts/import_history_json.py result.json
+    2. 只入库不分块（快速落库原始消息）：
+       uv run python scripts/import_history_json.py result.json --no-chunk
+    3. 只分块不入库（跳过入库，直接对已有未分块消息或直接从 JSON 生成长期分块）：
+       uv run python scripts/import_history_json.py result.json --only-chunk
+       uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+# 将项目根目录加入 sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from src.db.repositories import (
+    chat_repo,
+    chunk_repo,
+    message_repo,
+    user_repo,
+)
+from src.db.session import async_session_factory
+from src.services.embedding import EmbeddingService
+from src.utils.timezone import format_datetime_for_chat
+
+# 抑制过量的第三方日志输出，保证终端进度条美观
+logging.basicConfig(level=logging.WARNING)
+logger = logging.getLogger("memoflow.import")
+
+
+class ProgressBar:
+    """平滑易读的终端进度条，支持速度与 ETA 预测"""
+
+    def __init__(self, total: int, prefix: str = "", unit: str = "it", length: int = 30):
+        self.total = max(1, total)
+        self.prefix = prefix
+        self.unit = unit
+        self.length = length
+        self.start_time = time.time()
+        self.last_update_time = self.start_time
+        self.current = 0
+        self.is_tty = sys.stdout.isatty()
+
+    def update(self, delta: int = 1, current: int | None = None) -> None:
+        if current is not None:
+            self.current = current
+        else:
+            self.current += delta
+
+        self.current = min(self.current, self.total)
+        now = time.time()
+        elapsed = now - self.start_time
+        speed = self.current / elapsed if elapsed > 0 else 0
+        remaining = (self.total - self.current) / speed if speed > 0 else 0
+
+        percent = self.current / self.total * 100
+        filled_len = int(self.length * self.current // self.total)
+        bar = "=" * filled_len + (">" if filled_len < self.length else "")
+        bar = bar.ljust(self.length)
+
+        elapsed_str = self._format_seconds(elapsed)
+        eta_str = self._format_seconds(remaining)
+
+        output = (
+            f"\r{self.prefix} [{bar}] {percent:5.1f}% "
+            f"({self.current}/{self.total} {self.unit}) "
+            f"[{elapsed_str}<{eta_str}, {speed:6.1f} {self.unit}/s]"
+        )
+
+        if self.is_tty:
+            sys.stdout.write(output)
+            sys.stdout.flush()
+        elif now - self.last_update_time >= 3.0 or self.current >= self.total:
+            # 非终端环境下（重定向或管道），每 3 秒打印一行
+            print(output.strip())
+            self.last_update_time = now
+
+    def finish(self, message: str = "") -> None:
+        elapsed = time.time() - self.start_time
+        if self.is_tty:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        speed = self.current / elapsed if elapsed > 0 else 0
+        print(f"✨ {self.prefix} 完成！总计 {self.current} {self.unit}，耗时 {self._format_seconds(elapsed)} ({speed:.1f} {self.unit}/s) {message}")
+
+    @staticmethod
+    def _format_seconds(sec: float) -> str:
+        s = int(sec)
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+
+
+def extract_rich_text(raw_text: Any) -> str:
+    """提取 Telegram 导出 JSON 中的文本或富文本段落"""
+    if isinstance(raw_text, str):
+        return raw_text
+    if isinstance(raw_text, list):
+        parts: list[str] = []
+        for item in raw_text:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(item["text"])
+        return "".join(parts)
+    return ""
+
+
+def parse_telegram_message(
+    item: dict[str, Any], chat_id: int
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """解析单条 Telegram 消息为 User 和 Message 实体字典"""
+    if item.get("type") != "message":
+        return None, None
+
+    msg_id = item.get("id")
+    if msg_id is None:
+        return None, None
+
+    # 解析发送者 user_id
+    from_id_raw = str(item.get("from_id", ""))
+    if from_id_raw.startswith("user"):
+        user_id = int(from_id_raw[4:])
+    elif from_id_raw.startswith("channel"):
+        user_id = int(from_id_raw[7:])
+    elif from_id_raw.isdigit():
+        user_id = int(from_id_raw)
+    else:
+        user_id = 0
+
+    if user_id == 0:
+        return None, None
+
+    full_name = item.get("from") or "Unknown"
+
+    # 解析时间戳（优先使用精确的 date_unixtime）
+    if "date_unixtime" in item:
+        try:
+            created_at = datetime.fromtimestamp(int(item["date_unixtime"]), tz=UTC)
+        except Exception:
+            created_at = datetime.fromisoformat(item["date"]).astimezone(UTC)
+    elif "date" in item:
+        created_at = datetime.fromisoformat(item["date"]).astimezone(UTC)
+    else:
+        created_at = datetime.now(UTC)
+
+    # 提取正文
+    text_content = extract_rich_text(item.get("text", ""))
+
+    # 多模态媒体类型与占位符提取
+    media_type = "text"
+    media_meta: dict[str, Any] = {}
+
+    if item.get("photo"):
+        media_type = "photo"
+        text_content = text_content or "[图片]"
+    elif item.get("media_type") == "voice_message":
+        media_type = "voice"
+        duration = item.get("duration_seconds")
+        if duration:
+            media_meta["duration_seconds"] = duration
+        text_content = text_content or "[语音留言]"
+    elif item.get("media_type") == "video_message":
+        media_type = "video"
+        text_content = text_content or "[视频留言]"
+    elif item.get("media_type") == "sticker":
+        media_type = "sticker"
+        thumbnail = item.get("thumbnail")
+        if thumbnail:
+            media_meta["thumbnail"] = thumbnail
+        text_content = text_content or "[贴纸表情]"
+    elif item.get("file"):
+        media_type = "document"
+        file_name = item.get("file_name") or Path(item["file"]).name
+        media_meta["file_name"] = file_name
+        text_content = text_content or f"[文档: {file_name}]"
+
+    reply_to_id = item.get("reply_to_message_id")
+
+    user_record = {
+        "user_id": user_id,
+        "full_name": full_name,
+        "username": None,
+    }
+
+    message_record = {
+        "chat_id": chat_id,
+        "message_id": int(msg_id),
+        "user_id": user_id,
+        "username": None,
+        "full_name": full_name,
+        "reply_to_message_id": int(reply_to_id) if reply_to_id else None,
+        "text": text_content,
+        "media_type": media_type,
+        "media_meta": media_meta,
+        "created_at": created_at,
+        "is_bot_reply": False,
+        "chunked": False,
+    }
+
+    return user_record, message_record
+
+
+async def run_chunking_from_db(
+    chat_id: int,
+    batch_chunk_size: int = 25,
+    timezone_str: str = "Asia/Shanghai",
+    max_chunks: int | None = None,
+) -> int:
+    """从数据库中读取未分块消息并执行批量切片与向量化"""
+    embedding_service = EmbeddingService()
+
+    async with async_session_factory() as session:
+        unchunked_total, _ = await message_repo.get_unchunked_stats(session, chat_id)
+
+    if unchunked_total == 0:
+        print(f"💡 数据库中群组 {chat_id} 没有未分块的历史消息。")
+        return 0
+
+    target_total = unchunked_total
+    if max_chunks is not None:
+        target_total = min(unchunked_total, max_chunks * batch_chunk_size)
+
+    print(f"\n🧠 开始对数据库中未分块消息执行会话切片与向量化 (待切片: {target_total} 条)...")
+    progress = ProgressBar(
+        total=target_total,
+        prefix="[只分块] 数据库未分块切片与向量化",
+        unit="msg",
+    )
+
+    chunks_count = 0
+    while True:
+        if max_chunks is not None and chunks_count >= max_chunks:
+            print(f"⏸️ 已达到指定的最大分块数量限制 ({max_chunks} 块)，停止后续切片。")
+            break
+
+        async with async_session_factory() as session:
+            messages = await message_repo.get_unchunked_batch(
+                session, chat_id, limit=batch_chunk_size
+            )
+
+        if not messages:
+            break
+
+        content_lines: list[str] = []
+        msg_db_ids: list[int] = []
+        for m in messages:
+            msg_db_ids.append(m.id)
+            txt = m.text or ""
+            if len(txt) > 500:
+                txt = txt[:500] + "...[已截断]"
+            t_str = format_datetime_for_chat(m.created_at, timezone_str)
+            content_lines.append(f"[{t_str}] {m.full_name}: {txt}")
+
+        raw_content = "\n".join(content_lines)
+        embedding_vec = await embedding_service.get_embedding(raw_content)
+        participant_user_ids = list({m.user_id for m in messages})
+
+        async with async_session_factory() as session:
+            await chunk_repo.create_chunk(
+                session=session,
+                chat_id=chat_id,
+                raw_content=raw_content,
+                start_message_id=messages[0].message_id,
+                end_message_id=messages[-1].message_id,
+                start_time=messages[0].created_at,
+                end_time=messages[-1].created_at,
+                embedding=embedding_vec,
+                participant_user_ids=participant_user_ids,
+            )
+            await message_repo.mark_messages_chunked(session, msg_db_ids)
+            await session.commit()
+
+        chunks_count += 1
+        progress.update(len(messages))
+
+    progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块")
+    return chunks_count
+
+
+async def run_chunking_from_json(
+    all_raw_messages: list[dict[str, Any]],
+    chat_id: int,
+    batch_chunk_size: int = 25,
+    timezone_str: str = "Asia/Shanghai",
+    max_chunks: int | None = None,
+) -> int:
+    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，节省磁盘）"""
+    embedding_service = EmbeddingService()
+
+    parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for item in all_raw_messages:
+        u, m = parse_telegram_message(item, chat_id)
+        if u and m:
+            parsed_items.append((u, m))
+
+    if not parsed_items:
+        print("💡 JSON 文件中未解析到有效的文本消息，跳过切片。")
+        return 0
+
+    total_msgs = len(parsed_items)
+    target_total = total_msgs
+    if max_chunks is not None:
+        target_total = min(total_msgs, max_chunks * batch_chunk_size)
+
+    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化 (待处理: {target_total} 条消息，不写入 messages 表)...")
+    progress = ProgressBar(
+        total=target_total,
+        prefix="[只分块] JSON 直接分块与向量化",
+        unit="msg",
+    )
+
+    chunks_count = 0
+    for i in range(0, total_msgs, batch_chunk_size):
+        if max_chunks is not None and chunks_count >= max_chunks:
+            print(f"⏸️ 已达到指定的最大分块数量限制 ({max_chunks} 块)，停止后续切片。")
+            break
+
+        chunk_slice = parsed_items[i : i + batch_chunk_size]
+        users_in_chunk = [u for u, _ in chunk_slice]
+        msgs_in_chunk = [m for _, m in chunk_slice]
+
+        content_lines: list[str] = []
+        for m in msgs_in_chunk:
+            txt = m["text"] or ""
+            if len(txt) > 500:
+                txt = txt[:500] + "...[已截断]"
+            t_str = format_datetime_for_chat(m["created_at"], timezone_str)
+            content_lines.append(f"[{t_str}] {m['full_name']}: {txt}")
+
+        raw_content = "\n".join(content_lines)
+        embedding_vec = await embedding_service.get_embedding(raw_content)
+        participant_user_ids = list({m["user_id"] for m in msgs_in_chunk})
+
+        async with async_session_factory() as session:
+            # 维护用户档案以支持发言人消歧过滤
+            await user_repo.upsert_users_batch(session, users_in_chunk)
+            await chunk_repo.create_chunk(
+                session=session,
+                chat_id=chat_id,
+                raw_content=raw_content,
+                start_message_id=msgs_in_chunk[0]["message_id"],
+                end_message_id=msgs_in_chunk[-1]["message_id"],
+                start_time=msgs_in_chunk[0]["created_at"],
+                end_time=msgs_in_chunk[-1]["created_at"],
+                embedding=embedding_vec,
+                participant_user_ids=participant_user_ids,
+            )
+            await session.commit()
+
+        chunks_count += 1
+        progress.update(len(chunk_slice))
+
+    progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块（零原始消息落库）")
+    return chunks_count
+
+
+async def import_json_history(
+    json_file_path: str | None = None,
+    target_chat_id: int | None = None,
+    batch_size: int = 500,
+    enable_ingest: bool = True,
+    enable_chunking: bool = True,
+    chunk_size: int = 25,
+    activate_chat: bool = True,
+    max_chunks: int | None = None,
+) -> None:
+    data: dict[str, Any] = {}
+    chat_title = "Telegram Group"
+    chat_id = target_chat_id
+
+    # 1. 若提供了 JSON 文件，先加载并解析基础元数据
+    if json_file_path:
+        path = Path(json_file_path)
+        if not path.exists():
+            print(f"❌ 错误: 文件不存在: {json_file_path}")
+            sys.exit(1)
+
+        print(f"📂 正在加载读取 JSON 文件: {path.name} ({path.stat().st_size / 1024 / 1024:.2f} MB)...")
+        start_load = time.time()
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        print(f"✅ 文件加载完成，耗时 {time.time() - start_load:.2f} 秒")
+
+        chat_title = data.get("name", chat_title)
+        raw_id = data.get("id")
+
+        if chat_id is None and raw_id is not None:
+            raw_id_int = int(raw_id)
+            chat_id = -int(f"100{raw_id_int}") if raw_id_int > 0 else raw_id_int
+
+    # 2. 如果未提供 JSON 文件，尝试自动推导或使用 target_chat_id
+    if chat_id is None:
+        async with async_session_factory() as session:
+            unchunked_ids = await message_repo.get_unchunked_chat_ids(session)
+        if len(unchunked_ids) == 1:
+            chat_id = unchunked_ids[0]
+            print(f"🔍 自动检测到数据库中唯一包含未分块消息的群组: {chat_id}")
+        else:
+            print("❌ 错误: 无法确定目标群组 ID，请通过 --chat-id 参数手动指定目标群组 ID。")
+            sys.exit(1)
+
+    # 3. 确保群组在 chats 表中存在并标记激活
+    async with async_session_factory() as session:
+        await chat_repo.upsert_chats_batch(
+            session,
+            [{"chat_id": chat_id, "title": chat_title, "is_active": activate_chat}],
+        )
+        await session.commit()
+        chat_rec = await chat_repo.get_chat(session, chat_id)
+        tz = chat_rec.timezone if chat_rec else "Asia/Shanghai"
+
+    all_raw_messages = data.get("messages", [])
+    total_raw_count = len(all_raw_messages)
+
+    print("\n========================================================")
+    print(f"  群组名称: {chat_title}")
+    print(f"  群组 ID : {chat_id}")
+    print(f"  原始消息入库: {'开启' if enable_ingest else '跳过 (只分块)'}")
+    print(f"  切片分块向量: {'开启' if enable_chunking else '跳过 (只入库)'}")
+    if max_chunks is not None:
+        print(f"  切片上限限制: 最多 {max_chunks} 个分块")
+    print("========================================================\n")
+
+    # 4. 执行阶段 [1/2] 原始消息入库
+    if enable_ingest:
+        if not all_raw_messages:
+            print("❌ 错误: 没有可入库的消息数据，请检查 JSON 文件。")
+            sys.exit(1)
+
+        progress = ProgressBar(
+            total=total_raw_count,
+            prefix="[1/2] 原始消息入库",
+            unit="msg",
+        )
+
+        user_batch: list[dict[str, Any]] = []
+        msg_batch: list[dict[str, Any]] = []
+        valid_msg_count = 0
+
+        for item in all_raw_messages:
+            user_record, msg_record = parse_telegram_message(item, chat_id)
+            if user_record and msg_record:
+                user_batch.append(user_record)
+                msg_batch.append(msg_record)
+                valid_msg_count += 1
+
+            if len(msg_batch) >= batch_size:
+                async with async_session_factory() as session:
+                    await user_repo.upsert_users_batch(session, user_batch)
+                    await message_repo.bulk_insert_idempotent(session, msg_batch)
+                    await session.commit()
+                user_batch.clear()
+                msg_batch.clear()
+
+            progress.update(1)
+
+        if msg_batch:
+            async with async_session_factory() as session:
+                await user_repo.upsert_users_batch(session, user_batch)
+                await message_repo.bulk_insert_idempotent(session, msg_batch)
+                await session.commit()
+            user_batch.clear()
+            msg_batch.clear()
+
+        progress.finish(f"| 实际有效聊天记录: {valid_msg_count} 条")
+
+    # 5. 执行切片与向量化
+    if enable_chunking:
+        # 检查数据库中是否存在该群的未分块消息
+        async with async_session_factory() as session:
+            unchunked_in_db, _ = await message_repo.get_unchunked_stats(session, chat_id)
+
+        if unchunked_in_db > 0:
+            # 模式 A: 数据库已有未分块消息（如先执行了 --no-chunk，或刚入库完）
+            await run_chunking_from_db(
+                chat_id=chat_id,
+                batch_chunk_size=chunk_size,
+                timezone_str=tz,
+                max_chunks=max_chunks,
+            )
+        elif all_raw_messages:
+            # 模式 B: 数据库中没有原始消息，但传入了 JSON，直接从 JSON 生成分块到 dialogue_chunks
+            await run_chunking_from_json(
+                all_raw_messages=all_raw_messages,
+                chat_id=chat_id,
+                batch_chunk_size=chunk_size,
+                timezone_str=tz,
+                max_chunks=max_chunks,
+            )
+        else:
+            print(f"💡 数据库群组 {chat_id} 没有未分块消息，且未提供 JSON 文件，无需切片。")
+
+    print("\n🎉 操作已完成！您现在可以在群内通过 @机器人 或回复测试历史提问。")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Memoflow - Telegram Desktop 历史聊天记录 (result.json) 全量导入与切片工具"
+    )
+    parser.add_argument(
+        "json_file",
+        type=str,
+        nargs="?",
+        default=None,
+        help="Telegram Desktop 导出的 result.json 文件路径（使用 --only-chunk 针对数据库已有消息切片时可省略）",
+    )
+    parser.add_argument(
+        "--chat-id",
+        type=int,
+        default=None,
+        help="手动指定目标群组 chat_id (例如 -1001234567890)。若不填则自动推导",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=500,
+        help="写入数据库的批次大小 (默认 500)",
+    )
+    parser.add_argument(
+        "--no-chunk",
+        action="store_true",
+        help="【只入库不分块】仅导入原始消息入库，不立即执行会话切片和 Embedding 向量化",
+    )
+    parser.add_argument(
+        "--only-chunk",
+        action="store_true",
+        help="【只分块不入库】跳过原始消息入库，直接对未分块消息进行会话切片与向量化生成",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=25,
+        help="每个会话分块包含的消息条数 (默认 25)",
+    )
+    parser.add_argument(
+        "--max-chunks",
+        type=int,
+        default=None,
+        help="限制最大切片分块数（例如仅切片前 200 块用于快速验证或应对低限速）",
+    )
+    parser.add_argument(
+        "--no-activate",
+        action="store_true",
+        help="不自动激活该群组（默认会自动激活，使机器人可直接参与回答）",
+    )
+
+    args = parser.parse_args()
+
+    # 参数互斥与校验
+    if args.no_chunk and args.only_chunk:
+        parser.error("参数冲突：--no-chunk (只入库不分块) 与 --only-chunk (只分块不入库) 不能同时使用。")
+
+    if not args.only_chunk and not args.json_file:
+        parser.error("未指定 --only-chunk 时，必须提供 json_file 文件路径。")
+
+    asyncio.run(
+        import_json_history(
+            json_file_path=args.json_file,
+            target_chat_id=args.chat_id,
+            batch_size=args.batch_size,
+            enable_ingest=not args.only_chunk,
+            enable_chunking=not args.no_chunk,
+            chunk_size=args.chunk_size,
+            activate_chat=not args.no_activate,
+            max_chunks=args.max_chunks,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,302 @@
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.db.repositories import (
+    MessageRepository,
+    UserRepository,
+)
+from src.db.repositories import (
+    message_repo as default_message_repo,
+)
+from src.db.repositories import (
+    user_repo as default_user_repo,
+)
+from src.services.search import HybridSearchService
+
+# 标准 OpenAI Tools 声明
+TOOLS_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_chat_history",
+            "description": "按指定时间区间、发言人或关键词检索群内原始聊天记录。必须传入带有当前群时区偏移的绝对 ISO-8601 时间戳。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_time": {
+                        "type": "string",
+                        "description": "起始时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-17T00:00:00+08:00)，由相对时间严格推算",
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "截止时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-17T23:59:59+08:00)",
+                    },
+                    "speaker_name": {
+                        "type": "string",
+                        "description": "发言人的群昵称或用户名（若有明确指代）",
+                    },
+                    "keywords": {
+                        "type": "string",
+                        "description": "搜索的关键词或特定名词",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回消息数量，默认 20，最大 50",
+                    },
+                },
+                "required": ["start_time", "end_time"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "count_messages_or_events",
+            "description": "统计特定发言人在特定时间段内，涉及某些关键词的发言频次及代表性样本（用于判断吃了几次饭、开了几次会等事件计数）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_time": {
+                        "type": "string",
+                        "description": "起始时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-17T00:00:00+08:00)",
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "截止时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-17T23:59:59+08:00)",
+                    },
+                    "keywords": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "同义或相关动作关键词，如统计吃饭传 ['吃', '饭', '午餐', '晚餐', '肯德基', '面']",
+                    },
+                    "speaker_name": {
+                        "type": "string",
+                        "description": "发言人姓名或昵称",
+                    },
+                },
+                "required": ["start_time", "end_time", "keywords"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_episodic_memory",
+            "description": "针对无明确时间段的历史长程话题、技术方案或模糊讨论，在会话分块历史记录中执行向量与全文混合语义搜索。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "语义查询提问",
+                    },
+                    "speaker_name": {
+                        "type": "string",
+                        "description": "特定发言人昵称或用户名（若有明确指代）",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "检索条数，默认 3，最大 5",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
+
+
+async def exec_search_chat_history(
+    session: AsyncSession,
+    chat_id: int,
+    start_time: str,
+    end_time: str,
+    speaker_name: str | None = None,
+    keywords: str | None = None,
+    limit: int = 20,
+    timezone_str: str = "Asia/Shanghai",
+    message_repo: MessageRepository | None = None,
+    user_repo: UserRepository | None = None,
+) -> dict[str, Any]:
+    """检索指定时间区间的原始群聊记录（支持不可变 user_id 实体消歧与时区防呆对齐）"""
+    m_repo = message_repo or default_message_repo
+    u_repo = user_repo or default_user_repo
+
+    matched_user_ids: list[int] = []
+    entity_metadata: dict[str, Any] | None = None
+
+    if speaker_name:
+        resolved_users = await u_repo.resolve_user_by_name(session, speaker_name)
+        if resolved_users:
+            matched_user_ids = [u.user_id for u in resolved_users]
+            primary_user = resolved_users[0]
+            entity_metadata = {
+                "user_id": primary_user.user_id,
+                "current_name": primary_user.current_full_name,
+                "current_username": primary_user.current_username,
+                "historical_names": primary_user.historical_names,
+                "historical_usernames": primary_user.historical_usernames,
+                "notice": f"用户【{primary_user.current_full_name}】的历史发言可能以其曾用名记录，系统已通过不可变 user_id 完整召回。",
+            }
+
+    messages = await m_repo.search_chat_history(
+        session=session,
+        chat_id=chat_id,
+        start_time=start_time,
+        end_time=end_time,
+        user_ids=matched_user_ids if matched_user_ids else None,
+        speaker_name=speaker_name if not matched_user_ids else None,
+        keywords=keywords,
+        limit=limit,
+        timezone_str=timezone_str,
+    )
+
+    return {
+        "entity_resolution": entity_metadata,
+        "messages": messages,
+    }
+
+
+async def exec_count_messages_or_events(
+    session: AsyncSession,
+    chat_id: int,
+    start_time: str,
+    end_time: str,
+    keywords: list[str],
+    speaker_name: str | None = None,
+    timezone_str: str = "Asia/Shanghai",
+    message_repo: MessageRepository | None = None,
+    user_repo: UserRepository | None = None,
+) -> dict[str, Any]:
+    """统计时间段内的关键词匹配频次与样本提取（支持不可变 user_id 穿透改名与时区防呆对齐）"""
+    m_repo = message_repo or default_message_repo
+    u_repo = user_repo or default_user_repo
+
+    matched_user_ids: list[int] = []
+    entity_metadata: dict[str, Any] | None = None
+
+    if speaker_name:
+        resolved_users = await u_repo.resolve_user_by_name(session, speaker_name)
+        if resolved_users:
+            matched_user_ids = [u.user_id for u in resolved_users]
+            primary_user = resolved_users[0]
+            entity_metadata = {
+                "user_id": primary_user.user_id,
+                "current_name": primary_user.current_full_name,
+                "historical_names": primary_user.historical_names,
+            }
+
+    stats = await m_repo.count_messages_or_events(
+        session=session,
+        chat_id=chat_id,
+        start_time=start_time,
+        end_time=end_time,
+        keywords=keywords,
+        user_ids=matched_user_ids if matched_user_ids else None,
+        speaker_name=speaker_name if not matched_user_ids else None,
+        timezone_str=timezone_str,
+    )
+    if entity_metadata:
+        stats["entity_resolution"] = entity_metadata
+    return stats
+
+
+async def exec_search_episodic_memory(
+    session: AsyncSession,
+    chat_id: int,
+    query: str,
+    speaker_name: str | None = None,
+    limit: int = 3,
+    search_service: HybridSearchService | None = None,
+    user_repo: UserRepository | None = None,
+) -> list[dict[str, Any]]:
+    """在长期会话分块中执行向量 + 关键词混合检索并精排（支持参与者 user_id 过滤与别名展开）"""
+    service = search_service or HybridSearchService()
+    u_repo = user_repo or default_user_repo
+
+    participant_user_id: int | None = None
+    alias_names: list[str] | None = None
+
+    if speaker_name:
+        resolved_users = await u_repo.resolve_user_by_name(session, speaker_name)
+        if resolved_users:
+            target_user = resolved_users[0]
+            participant_user_id = target_user.user_id
+            alias_names = [target_user.current_full_name, *(target_user.historical_names or [])]
+
+    chunks = await service.search(
+        session=session,
+        chat_id=chat_id,
+        query=query,
+        participant_user_id=participant_user_id,
+        alias_names=alias_names,
+        final_limit=min(limit, 5),
+    )
+    return [
+        {
+            "chunk_id": c["id"],
+            "raw_content": c["raw_content"],
+            "start_time": c["start_time"].strftime("%Y-%m-%d %H:%M:%S"),
+            "end_time": c["end_time"].strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        for c in chunks
+    ]
+
+
+async def dispatch_tool_call(
+    session: AsyncSession,
+    chat_id: int,
+    func_name: str,
+    args: dict[str, Any],
+    timezone_str: str = "Asia/Shanghai",
+    search_service: HybridSearchService | None = None,
+    message_repo: MessageRepository | None = None,
+    user_repo: UserRepository | None = None,
+) -> Any:
+    """工具调度中心（数据安全沙箱：强制后端绑定 chat_id 与 timezone_str，严禁模型传参越权跨群）"""
+    # 强制清理并隔离 chat_id，杜绝 prompt 注入或参数伪造
+    args.pop("chat_id", None)
+
+    if func_name == "search_chat_history":
+        return await exec_search_chat_history(
+            session=session,
+            chat_id=chat_id,
+            start_time=args.get("start_time", ""),
+            end_time=args.get("end_time", ""),
+            speaker_name=args.get("speaker_name"),
+            keywords=args.get("keywords"),
+            limit=int(args.get("limit", 20)),
+            timezone_str=timezone_str,
+            message_repo=message_repo,
+            user_repo=user_repo,
+        )
+    elif func_name == "count_messages_or_events":
+        raw_kw = args.get("keywords", [])
+        if isinstance(raw_kw, str):
+            keywords = [raw_kw]
+        else:
+            keywords = list(raw_kw)
+        return await exec_count_messages_or_events(
+            session=session,
+            chat_id=chat_id,
+            start_time=args.get("start_time", ""),
+            end_time=args.get("end_time", ""),
+            keywords=keywords,
+            speaker_name=args.get("speaker_name"),
+            timezone_str=timezone_str,
+            message_repo=message_repo,
+            user_repo=user_repo,
+        )
+    elif func_name == "search_episodic_memory":
+        return await exec_search_episodic_memory(
+            session=session,
+            chat_id=chat_id,
+            query=args.get("query", ""),
+            speaker_name=args.get("speaker_name"),
+            limit=int(args.get("limit", 3)),
+            search_service=search_service,
+            user_repo=user_repo,
+        )
+    else:
+        return {"error": f"Unknown tool: {func_name}"}

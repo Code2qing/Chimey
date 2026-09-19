@@ -1,0 +1,133 @@
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.bot.filters.admin import SuperAdminFilter
+from src.bot.filters.invocation import BotInvocationFilter
+
+
+@pytest.mark.asyncio
+async def test_filter_private_chat(mock_bot):
+    filt = BotInvocationFilter()
+
+    msg = MagicMock()
+    msg.from_user.is_bot = False
+    msg.chat.type = "private"
+    msg.text = "Hello"
+    msg.caption = None
+
+    # 新规则：私聊一律不触发智能问答
+    assert await filt(msg, mock_bot) is False
+
+
+@pytest.mark.asyncio
+async def test_filter_group_mention(mock_bot, fake_redis):
+    filt = BotInvocationFilter()
+    chat_id = -100999
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "supergroup"
+    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is True
+
+
+@pytest.mark.asyncio
+async def test_filter_group_mention_inactive(mock_bot, fake_redis):
+    filt = BotInvocationFilter()
+    chat_id = -100999
+    # 未激活群组
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "supergroup"
+    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    # is_active 为 False，不放行
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is False
+
+
+@pytest.mark.asyncio
+async def test_filter_group_reply_to_bot(mock_bot, fake_redis):
+    filt = BotInvocationFilter()
+    chat_id = -100888
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "group"
+    msg.text = "Tell me more"
+    msg.caption = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    reply_mock = MagicMock()
+    reply_mock.from_user.id = 123456  # 与 mock_bot.id 一致
+    msg.reply_to_message = reply_mock
+
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is True
+
+
+@pytest.mark.asyncio
+async def test_filter_group_unrelated_message(mock_bot):
+    filt = BotInvocationFilter()
+
+    msg = MagicMock()
+    msg.from_user.is_bot = False
+    msg.chat.type = "group"
+    msg.text = "Just chatting with others"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    assert await filt(msg, mock_bot) is False
+
+
+@pytest.mark.asyncio
+async def test_filter_ignore_other_bots(mock_bot):
+    filt = BotInvocationFilter()
+
+    msg = MagicMock()
+    msg.from_user.is_bot = True  # 机器人发出的消息
+    msg.chat.type = "group"
+    msg.text = "@memoflow_bot hello"
+
+    assert await filt(msg, mock_bot) is False
+
+
+@pytest.mark.asyncio
+async def test_super_admin_filter():
+    admin_filter = SuperAdminFilter(admin_ids=[111, 222])
+
+    # 1. 群聊场景，即便是超管也不放行管理指令
+    msg_group = MagicMock()
+    msg_group.from_user.id = 111
+    msg_group.chat.type = "group"
+    assert await admin_filter(msg_group) is False
+
+    # 2. 私聊场景，非超管不放行
+    msg_private_user = MagicMock()
+    msg_private_user.from_user.id = 333
+    msg_private_user.chat.type = "private"
+    assert await admin_filter(msg_private_user) is False
+
+    # 3. 私聊场景，超管放行
+    msg_private_admin = MagicMock()
+    msg_private_admin.from_user.id = 111
+    msg_private_admin.chat.type = "private"
+    assert await admin_filter(msg_private_admin) is True

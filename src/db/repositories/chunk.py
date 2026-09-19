@@ -1,0 +1,120 @@
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.db.models import DialogueChunk
+from src.db.repositories.base import BaseRepository
+
+
+class DialogueChunkRepository(BaseRepository[DialogueChunk]):
+    """长期会话分块仓储"""
+
+    def __init__(self):
+        super().__init__(DialogueChunk)
+
+    async def create_chunk(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        raw_content: str,
+        start_message_id: int,
+        end_message_id: int,
+        start_time: datetime,
+        end_time: datetime,
+        embedding: list[float],
+        participant_user_ids: list[int] | None = None,
+    ) -> DialogueChunk:
+        """创建并插入会话分块（记录不可变参与者 ID 列表）"""
+        chunk = DialogueChunk(
+            chat_id=chat_id,
+            raw_content=raw_content,
+            start_message_id=start_message_id,
+            end_message_id=end_message_id,
+            start_time=start_time,
+            end_time=end_time,
+            embedding=embedding,
+            participant_user_ids=participant_user_ids or [],
+        )
+        session.add(chunk)
+        return chunk
+
+    async def vector_search(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        query_vector: list[float],
+        limit: int = 15,
+        participant_user_id: int | None = None,
+    ) -> list[DialogueChunk]:
+        """基于 pgvector 余弦距离 (<=>) 进行向量召回，支持按参与者不可变 user_id 硬过滤"""
+        stmt = (
+            select(
+                DialogueChunk.id,
+                DialogueChunk.raw_content,
+                DialogueChunk.start_time,
+                DialogueChunk.end_time,
+            )
+            .where(DialogueChunk.chat_id == chat_id)
+        )
+        if participant_user_id is not None:
+            # 利用 GIN 包含索引 (@>) 强行限定仅召回该用户参与的分块
+            stmt = stmt.where(DialogueChunk.participant_user_ids.contains([participant_user_id]))
+
+        stmt = stmt.order_by(DialogueChunk.embedding.cosine_distance(query_vector)).limit(limit)
+        res = await session.execute(stmt)
+        return list(res.fetchall())  # type: ignore
+
+    async def trgm_search(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        query: str,
+        limit: int = 15,
+        participant_user_id: int | None = None,
+        alias_names: list[str] | None = None,
+    ) -> list[Any]:
+        """基于 pg_trgm 进行全文与模糊关键词召回，支持别名展开与 user_id 过滤"""
+        # 如果有别名列表，构造别名展开匹配条件
+        params: dict[str, Any] = {
+            "chat_id": chat_id,
+            "kw": f"%{query}%",
+            "query": query,
+            "limit": limit,
+        }
+
+        user_filter_sql = ""
+        if participant_user_id is not None:
+            user_filter_sql = "AND participant_user_ids @> ARRAY[:p_uid]::bigint[]"
+            params["p_uid"] = participant_user_id
+
+        alias_filter_sql = ""
+        if alias_names:
+            alias_clauses = []
+            for i, a in enumerate(alias_names):
+                param_key = f"alias_{i}"
+                params[param_key] = f"%{a}%"
+                alias_clauses.append(f"raw_content ILIKE :{param_key}")
+            if alias_clauses:
+                alias_filter_sql = f"OR ({' OR '.join(alias_clauses)})"
+
+        trgm_stmt = text(
+            f"""
+            SELECT id, raw_content, start_time, end_time
+            FROM dialogue_chunks
+            WHERE chat_id = :chat_id
+              {user_filter_sql}
+              AND (raw_content ILIKE :kw OR raw_content % :query {alias_filter_sql})
+            ORDER BY similarity(raw_content, :query) DESC
+            LIMIT :limit;
+            """
+        )
+        res = await session.execute(trgm_stmt, params)
+        return list(res.fetchall())
+
+    async def count_chunks_by_chat(self, session: AsyncSession, chat_id: int) -> int:
+        """统计某群的分块总数"""
+        stmt = select(func.count(DialogueChunk.id)).where(DialogueChunk.chat_id == chat_id)
+        res = await session.execute(stmt)
+        return res.scalar() or 0

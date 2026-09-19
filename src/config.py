@@ -1,0 +1,109 @@
+from typing import Any
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    # Telegram 配置
+    TELEGRAM_BOT_TOKEN: str = ""
+    SUPER_ADMIN_IDS: list[int] | str = []
+
+    # PostgreSQL 数据库配置
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_DB: str = "memoflow"
+
+    @property
+    def DATABASE_URL(self) -> str:
+        return (
+            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    # Redis 配置
+    REDIS_HOST: str = "localhost"
+    REDIS_PORT: int = 6379
+    REDIS_PASSWORD: str | None = None
+    REDIS_STREAM_KEY: str = "tg:stream:messages"
+
+    @property
+    def REDIS_URL(self) -> str:
+        auth = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
+        return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/0"
+
+    # LLM 推理模型配置 (标准 OpenAI 协议)
+    LLM_MODEL: str = "openai/deepseek-chat"
+    LLM_API_BASE: str = "https://api.deepseek.com/v1"
+    LLM_API_KEY: str = ""
+    LLM_MAX_ITERATIONS: int = 3
+
+    # Embedding 向量模型配置 (标准 OpenAI 协议)
+    EMBEDDING_MODEL: str = "openai/Qwen/Qwen3-Embedding-0.6B"
+    EMBEDDING_API_BASE: str = "https://api.siliconflow.cn/v1"
+    EMBEDDING_API_KEY: str = ""
+    EMBEDDING_DIMENSIONS: int = 1024
+
+    # Rerank 精排模型配置 (标准兼容协议，默认关闭，开箱即用无额外依赖)
+    RERANK_ENABLED: bool = False
+    RERANK_MODEL: str = "siliconflow/BAAI/bge-reranker-v2-m3"
+    RERANK_API_BASE: str = "https://api.siliconflow.cn/v1"
+    RERANK_API_KEY: str = ""
+
+    # Telethon Userbot 可选配置 (MTProto 旁路全量监听)
+    TELETHON_ENABLED: bool = False
+    TELETHON_API_ID: int | None = None
+    TELETHON_API_HASH: str | None = None
+    TELETHON_SESSION: str = "memoflow_userbot"
+    TELETHON_PHONE: str | None = None
+
+    @field_validator(
+        "SUPER_ADMIN_IDS",
+        mode="before",
+    )
+    @classmethod
+    def parse_super_admin_ids(cls, v: Any) -> list[int]:
+        if v is None or v == "":
+            return []
+        if isinstance(v, int):
+            return [v]
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                return []
+            import json
+
+            if v.startswith("[") and v.endswith("]"):
+                try:
+                    parsed = json.loads(v)
+                    return [int(x) for x in parsed]
+                except Exception:
+                    pass
+            return [int(x.strip()) for x in v.split(",") if x.strip()]
+        if isinstance(v, (list, set, tuple)):
+            return [int(x) for x in v]
+        return []
+
+    @field_validator(
+        "REDIS_PASSWORD",
+        "TELETHON_API_ID",
+        "TELETHON_API_HASH",
+        "TELETHON_PHONE",
+        mode="before",
+    )
+    @classmethod
+    def empty_str_to_none(cls, v: Any) -> Any:
+        if v == "" or v is None:
+            return None
+        return v
+
+
+settings = Settings()

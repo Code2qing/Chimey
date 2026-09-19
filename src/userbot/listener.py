@@ -1,0 +1,113 @@
+import json
+
+import redis.asyncio as aioredis
+from telethon import TelegramClient, events
+
+from src.bot.utils.chat_status import is_chat_active
+from src.config import settings
+
+
+class TelethonUserbotListener:
+    """Telethon MTProto 旁路监听器（可捕获第三方 Bot 与全量发言）
+
+    根据群组导入源配置 (tg:chat:{chat_id}:source) 排他监听。
+    若群组源设置为 'userbot'，则捕获该群消息并推入统一 Redis Stream 供入库消费。
+    """
+
+    def __init__(
+        self,
+        redis_client: aioredis.Redis,
+        stream_key: str = "tg:stream:messages",
+        client: TelegramClient | None = None,
+    ):
+        self.redis = redis_client
+        self.stream_key = stream_key
+        if client:
+            self.client = client
+        elif settings.TELETHON_API_ID and settings.TELETHON_API_HASH:
+            self.client = TelegramClient(
+                settings.TELETHON_SESSION,
+                settings.TELETHON_API_ID,
+                settings.TELETHON_API_HASH,
+            )
+        else:
+            self.client = None
+
+    async def start(self) -> None:
+        if not self.client:
+            print("[Userbot Warning] Telethon client is not configured, skipping userbot start.")
+            return
+
+        await self.client.start(phone=settings.TELETHON_PHONE)
+        print("[Userbot] Telethon MTProto listener started successfully.")
+
+        @self.client.on(events.NewMessage)
+        async def on_new_message(event):
+            if not (event.is_group or event.is_channel):
+                return
+
+            chat_id = event.chat_id
+
+            # 检查群组是否激活
+            if not await is_chat_active(self.redis, chat_id):
+                return
+
+            # 检查群组是否指定从 userbot 导入消息
+            source = await self.redis.get(f"tg:chat:{chat_id}:source")
+            if source not in (b"userbot", "userbot"):
+                return
+
+            sender = await event.get_sender()
+            full_name = (
+                f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip()
+                if sender
+                else "Unknown"
+            )
+            username = getattr(sender, "username", "") or ""
+            is_bot = "1" if getattr(sender, "bot", False) else "0"
+
+            media_type = "text"
+            text_content = event.raw_text or ""
+            media_meta = {}
+
+            if event.photo:
+                media_type = "photo"
+                text_content = text_content or "[图片]"
+            elif event.document:
+                media_type = "document"
+                file_name = event.file.name if event.file else "未知文件"
+                media_meta = {
+                    "file_name": file_name,
+                    "file_size": event.file.size if event.file else 0,
+                }
+                text_content = text_content or f"[文档: {file_name}]"
+            elif event.voice:
+                media_type = "voice"
+                text_content = text_content or "[语音留言]"
+
+            if getattr(sender, "bot", False):
+                media_meta["is_external_bot"] = True
+
+            payload = {
+                "chat_id": str(chat_id),
+                "chat_title": getattr(event.chat, "title", "") or "Telegram Group",
+                "message_id": str(event.id),
+                "user_id": str(event.sender_id or 0),
+                "username": username,
+                "full_name": full_name or "Unknown",
+                "reply_to_message_id": (
+                    str(event.reply_to_msg_id) if event.reply_to_msg_id else ""
+                ),
+                "text": text_content,
+                "media_type": media_type,
+                "media_meta": json.dumps(media_meta, ensure_ascii=False),
+                "created_at": event.date.isoformat(),
+                "is_bot_reply": is_bot,
+            }
+
+            # 统一推入同一个 Redis Stream，复用批量持久化流水线
+            await self.redis.xadd(self.stream_key, payload)
+
+    async def stop(self) -> None:
+        if self.client and self.client.is_connected():
+            await self.client.disconnect()

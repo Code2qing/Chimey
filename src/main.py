@@ -1,0 +1,119 @@
+import asyncio
+import logging
+import signal
+import sys
+
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+
+from src.bot.dispatcher import create_dispatcher
+from src.config import settings
+from src.db.redis import close_redis_client, get_redis_client
+from src.db.session import async_session_factory, init_db
+from src.userbot.listener import TelethonUserbotListener
+from src.workers.chunker_worker import ChunkerWorker
+from src.workers.ingestion_worker import StreamIngestionWorker
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("memoflow")
+
+
+async def main() -> None:
+    if not settings.TELEGRAM_BOT_TOKEN:
+        logger.error("TELEGRAM_BOT_TOKEN is not set. Please configure .env file.")
+        sys.exit(1)
+
+    logger.info("Starting Memoflow system...")
+
+    # 1. 确保持久层扩展与表结构就绪
+    try:
+        await init_db()
+        logger.info("Database schema & extensions verified.")
+    except Exception as e:
+        logger.warning(f"Could not auto-initialize database (run Alembic migrations if in production): {e}")
+
+    redis_client = get_redis_client()
+
+    # 2. 启动后台 IngestionWorker (快轨入库消费)
+    ingestion_worker = StreamIngestionWorker(
+        redis_client=redis_client,
+        session_factory=async_session_factory,
+        stream_key=settings.REDIS_STREAM_KEY,
+    )
+    ingest_task = asyncio.create_task(ingestion_worker.run())
+    logger.info("StreamIngestionWorker background task started.")
+
+    # 3. 启动后台 ChunkerWorker (纯规则分块与单次向量化)
+    chunker_worker = ChunkerWorker(
+        session_factory=async_session_factory,
+    )
+    chunker_task = asyncio.create_task(chunker_worker.run())
+    logger.info("ChunkerWorker background task started.")
+
+    # 4. 可选启动 Telethon MTProto Userbot 旁路全量监听
+    userbot_listener = None
+    if settings.TELETHON_ENABLED:
+        try:
+            userbot_listener = TelethonUserbotListener(redis_client=redis_client)
+            await userbot_listener.start()
+            logger.info("Telethon MTProto Userbot listener started.")
+        except Exception as e:
+            logger.error(f"Failed to start Telethon Userbot listener: {e}")
+
+    # 5. 初始化 Bot 客户端与 Dispatcher
+    bot = Bot(
+        token=settings.TELEGRAM_BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    dp = create_dispatcher(
+        session_factory=async_session_factory,
+        redis_client=redis_client,
+    )
+
+    stop_event = asyncio.Event()
+
+    def _signal_handler():
+        logger.info("Received shutdown signal, stopping...")
+        stop_event.set()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _signal_handler)
+        except NotImplementedError:
+            pass
+
+    try:
+        logger.info("Starting aiogram polling loop...")
+        polling_task = asyncio.create_task(dp.start_polling(bot))
+
+        # 等待中断信号或 polling 终止
+        _done, pending = await asyncio.wait(
+            [polling_task, asyncio.create_task(stop_event.wait())],
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+
+        for t in pending:
+            t.cancel()
+
+    finally:
+        logger.info("Shutting down background workers and connections...")
+        ingestion_worker.stop()
+        chunker_worker.stop()
+        ingest_task.cancel()
+        chunker_task.cancel()
+
+        if userbot_listener:
+            await userbot_listener.stop()
+
+        await bot.session.close()
+        await close_redis_client()
+        logger.info("Memoflow gracefully stopped.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

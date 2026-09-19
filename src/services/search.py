@@ -1,0 +1,188 @@
+from typing import Any
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.config import settings
+from src.db.repositories import (
+    DialogueChunkRepository,
+)
+from src.db.repositories import (
+    chunk_repo as default_chunk_repo,
+)
+from src.services.embedding import EmbeddingService
+
+
+class HybridSearchService:
+    """两阶段混合检索与 Rerank 精排服务
+
+    第一阶段：pgvector 余弦向量距离 + pg_trgm 关键词检索，通过 RRF (Reciprocal Rank Fusion) 融合初筛 Top-15
+    第二阶段：Cross-Encoder Reranker 精排获取 Top-3，网络异常或未配置时平滑降级回退
+    """
+
+    def __init__(
+        self,
+        embedding_service: EmbeddingService | None = None,
+        chunk_repo: DialogueChunkRepository | None = None,
+        rerank_enabled: bool = settings.RERANK_ENABLED,
+        rerank_model: str = settings.RERANK_MODEL,
+        rerank_api_base: str = settings.RERANK_API_BASE,
+        rerank_api_key: str = settings.RERANK_API_KEY,
+        rrf_k: int = 60,
+    ):
+        self.embedding_service = embedding_service or EmbeddingService()
+        self.chunk_repo = chunk_repo or default_chunk_repo
+        self.rerank_enabled = rerank_enabled
+        self.rerank_model = rerank_model
+        self.rerank_api_base = rerank_api_base.rstrip("/")
+        self.rerank_api_key = rerank_api_key
+        self.rrf_k = rrf_k
+
+    async def search(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        query: str,
+        participant_user_id: int | None = None,
+        alias_names: list[str] | None = None,
+        first_stage_limit: int = 15,
+        final_limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤与历史别名展开）"""
+        if not query.strip():
+            return []
+
+        # 1. 粗排检索：向量多路 + 关键词检索
+        candidates = await self._first_stage_retrieval(
+            session=session,
+            chat_id=chat_id,
+            query=query,
+            participant_user_id=participant_user_id,
+            alias_names=alias_names,
+            candidate_limit=first_stage_limit,
+        )
+
+        if not candidates:
+            return []
+
+        # 若候选数量小于等于 1，无需重排直接返回
+        if len(candidates) <= 1:
+            return candidates
+
+        # 若未开启 Rerank 或未配置 Rerank API Key，直接返回粗排 Top-N
+        if not self.rerank_enabled or not self.rerank_api_key:
+            return candidates[:final_limit]
+
+        # 2. 精排阶段 (Rerank) 带优雅降级保护
+        try:
+            reranked = await self._second_stage_rerank(
+                query=query,
+                candidates=candidates,
+                top_n=final_limit,
+            )
+            return reranked
+        except Exception as e:
+            # 优雅降级：如果 Rerank 异常或超时，自动回退到 RRF 粗排 Top-N
+            print(f"[Rerank Degradation Warning]: Rerank failed ({e}), falling back to RRF Top-{final_limit}")
+            return candidates[:final_limit]
+
+    async def _first_stage_retrieval(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        query: str,
+        participant_user_id: int | None = None,
+        alias_names: list[str] | None = None,
+        candidate_limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        """执行 pgvector 向量检索与 pg_trgm 关键词检索，并通过 RRF 算法合并排序"""
+        query_vector = await self.embedding_service.get_embedding(query)
+
+        # 1. 向量相似度检索 (余弦距离 <=>)
+        vec_rows = await self.chunk_repo.vector_search(
+            session=session,
+            chat_id=chat_id,
+            query_vector=query_vector,
+            limit=candidate_limit,
+            participant_user_id=participant_user_id,
+        )
+
+        # 2. pg_trgm 全文模糊检索（带别名展开与 user_id 过滤）
+        trgm_rows = await self.chunk_repo.trgm_search(
+            session=session,
+            chat_id=chat_id,
+            query=query,
+            limit=candidate_limit,
+            participant_user_id=participant_user_id,
+            alias_names=alias_names,
+        )
+
+        # 3. RRF (Reciprocal Rank Fusion) 无参数融合
+        rrf_scores: dict[int, float] = {}
+        chunk_data: dict[int, dict[str, Any]] = {}
+
+        for rank, r in enumerate(vec_rows):
+            cid = r.id
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (self.rrf_k + rank + 1))
+            if cid not in chunk_data:
+                chunk_data[cid] = {
+                    "id": cid,
+                    "raw_content": r.raw_content,
+                    "start_time": r.start_time,
+                    "end_time": r.end_time,
+                }
+
+        for rank, r in enumerate(trgm_rows):
+            cid = r.id
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (self.rrf_k + rank + 1))
+            if cid not in chunk_data:
+                chunk_data[cid] = {
+                    "id": cid,
+                    "raw_content": r.raw_content,
+                    "start_time": r.start_time,
+                    "end_time": r.end_time,
+                }
+
+        # 按照 RRF 得分降序排列
+        sorted_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
+        return [chunk_data[cid] for cid in sorted_ids[:candidate_limit]]
+
+    async def _second_stage_rerank(
+        self,
+        query: str,
+        candidates: list[dict[str, Any]],
+        top_n: int = 3,
+    ) -> list[dict[str, Any]]:
+        """调用外部兼容 Rerank API 进行 Cross-Encoder 深度重排"""
+        if not self.rerank_api_key:
+            return candidates[:top_n]
+
+        documents = [c["raw_content"] for c in candidates]
+        endpoint = f"{self.rerank_api_base}/rerank"
+        headers = {
+            "Authorization": f"Bearer {self.rerank_api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.rerank_model,
+            "query": query,
+            "documents": documents,
+            "top_n": top_n,
+            "return_documents": False,
+        }
+
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(endpoint, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+
+        results = data.get("results", [])
+        reranked_chunks: list[dict[str, Any]] = []
+        for r in results:
+            idx = r.get("index")
+            if idx is not None and 0 <= idx < len(candidates):
+                item = dict(candidates[idx])
+                item["relevance_score"] = r.get("relevance_score", 0.0)
+                reranked_chunks.append(item)
+
+        return reranked_chunks if reranked_chunks else candidates[:top_n]

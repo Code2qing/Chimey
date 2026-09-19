@@ -1,0 +1,270 @@
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.db.models import Message
+from src.db.repositories.base import BaseRepository
+from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
+
+
+class MessageRepository(BaseRepository[Message]):
+    """原始消息事实表仓储"""
+
+    def __init__(self):
+        super().__init__(Message)
+
+    async def bulk_insert_idempotent(
+        self,
+        session: AsyncSession,
+        records: list[dict[str, Any]],
+    ) -> None:
+        """批量幂等落库（冲突时跳过）"""
+        if not records:
+            return
+        stmt = insert(Message).values(records)
+        stmt = stmt.on_conflict_do_nothing(index_elements=["chat_id", "message_id"])
+        await session.execute(stmt)
+
+    async def get_reply_tree(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        target_message_id: int,
+        max_depth: int = 5,
+    ) -> list[dict[str, Any]]:
+        """使用递归 CTE 向上回溯消息引用链树"""
+        query = text(
+            """
+            WITH RECURSIVE reply_tree AS (
+                SELECT id, chat_id, message_id, user_id, full_name, text, media_type,
+                       reply_to_message_id, created_at, is_bot_reply, 1 AS depth
+                FROM messages
+                WHERE chat_id = :chat_id AND message_id = :target_message_id
+                UNION ALL
+                SELECT m.id, m.chat_id, m.message_id, m.user_id, m.full_name, m.text,
+                       m.media_type, m.reply_to_message_id, m.created_at, m.is_bot_reply, rt.depth + 1
+                FROM messages m
+                INNER JOIN reply_tree rt ON m.chat_id = rt.chat_id AND m.message_id = rt.reply_to_message_id
+                WHERE rt.depth < :max_depth
+            )
+            SELECT id, chat_id, message_id, user_id, full_name, text, media_type,
+                   reply_to_message_id, created_at, is_bot_reply, depth
+            FROM reply_tree
+            ORDER BY depth DESC, created_at ASC;
+            """
+        )
+        result = await session.execute(
+            query,
+            {
+                "chat_id": chat_id,
+                "target_message_id": target_message_id,
+                "max_depth": max_depth,
+            },
+        )
+        rows = result.fetchall()
+        return [
+            {
+                "id": r.id,
+                "message_id": r.message_id,
+                "user_id": r.user_id,
+                "speaker": r.full_name,
+                "text": r.text,
+                "created_at": r.created_at,
+                "is_bot_reply": r.is_bot_reply,
+            }
+            for r in rows
+        ]
+
+    async def get_recent_messages(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        """拉取本群最近 N 条时间线流水消息（时序正序返回）"""
+        stmt = (
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc())
+            .limit(limit)
+        )
+        result = await session.execute(stmt)
+        messages = list(result.scalars().all())
+        messages.reverse()
+        return [
+            {
+                "id": m.id,
+                "message_id": m.message_id,
+                "user_id": m.user_id,
+                "speaker": m.full_name or m.username or "Unknown",
+                "text": m.text,
+                "created_at": m.created_at,
+                "is_bot_reply": m.is_bot_reply,
+            }
+            for m in messages
+        ]
+
+    async def search_chat_history(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        start_time: str,
+        end_time: str,
+        user_ids: list[int] | None = None,
+        speaker_name: str | None = None,
+        keywords: str | None = None,
+        limit: int = 20,
+        timezone_str: str = "Asia/Shanghai",
+    ) -> list[dict[str, Any]]:
+        """按时间范围、不可变 user_id、或模糊发言人昵称检索群内原始消息"""
+        try:
+            st = parse_iso_with_chat_timezone(start_time, timezone_str)
+            et = parse_iso_with_chat_timezone(end_time, timezone_str)
+        except Exception as e:
+            return [{"error": f"Invalid ISO-8601 timestamp format: {e}"}]
+
+        conditions = [
+            Message.chat_id == chat_id,
+            Message.created_at >= st,
+            Message.created_at <= et,
+        ]
+
+        # 优先使用对齐出的不可变 user_ids，彻底穿透改名
+        if user_ids:
+            conditions.append(Message.user_id.in_(user_ids))
+        elif speaker_name:
+            conditions.append(
+                or_(
+                    Message.full_name.ilike(f"%{speaker_name}%"),
+                    Message.username.ilike(f"%{speaker_name}%"),
+                )
+            )
+
+        if keywords:
+            conditions.append(Message.text.ilike(f"%{keywords}%"))
+
+        stmt = (
+            select(Message.full_name, Message.username, Message.text, Message.created_at)
+            .where(and_(*conditions))
+            .order_by(Message.created_at.asc())
+            .limit(min(limit, 50))
+        )
+        result = await session.execute(stmt)
+        rows = result.fetchall()
+
+        return [
+            {
+                "speaker": r.full_name or r.username or "Unknown",
+                "text": r.text,
+                "time": format_datetime_for_chat(r.created_at, timezone_str),
+            }
+            for r in rows
+        ]
+
+    async def count_messages_or_events(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        start_time: str,
+        end_time: str,
+        keywords: list[str],
+        user_ids: list[int] | None = None,
+        speaker_name: str | None = None,
+        timezone_str: str = "Asia/Shanghai",
+    ) -> dict[str, Any]:
+        """统计时间段内的关键词匹配频次并抽取样本（支持不可变 user_id 穿透改名）"""
+        try:
+            st = parse_iso_with_chat_timezone(start_time, timezone_str)
+            et = parse_iso_with_chat_timezone(end_time, timezone_str)
+        except Exception as e:
+            return {"error": f"Invalid ISO-8601 timestamp format: {e}"}
+
+        base_conditions = [
+            Message.chat_id == chat_id,
+            Message.created_at >= st,
+            Message.created_at <= et,
+        ]
+
+        if user_ids:
+            base_conditions.append(Message.user_id.in_(user_ids))
+        elif speaker_name:
+            base_conditions.append(
+                or_(
+                    Message.full_name.ilike(f"%{speaker_name}%"),
+                    Message.username.ilike(f"%{speaker_name}%"),
+                )
+            )
+
+        kw_conditions = [Message.text.ilike(f"%{kw}%") for kw in keywords if kw]
+        if kw_conditions:
+            base_conditions.append(or_(*kw_conditions))
+
+        # 1. 统计命中总数
+        count_stmt = select(func.count()).select_from(Message).where(and_(*base_conditions))
+        total_count = (await session.execute(count_stmt)).scalar() or 0
+
+        # 2. 抽样供动作校验
+        sample_stmt = (
+            select(Message.full_name, Message.username, Message.text, Message.created_at)
+            .where(and_(*base_conditions))
+            .order_by(Message.created_at.asc())
+            .limit(15)
+        )
+        sample_res = await session.execute(sample_stmt)
+        samples = [
+            {
+                "speaker": r.full_name or r.username,
+                "text": r.text,
+                "time": format_datetime_for_chat(r.created_at, timezone_str),
+            }
+            for r in sample_res.fetchall()
+        ]
+
+        return {
+            "matching_count": total_count,
+            "keywords": keywords,
+            "samples": samples,
+            "note": "请仔细核查 samples 列表中的真实语境，区分'口头谈论'与'实际动作发生'。",
+        }
+
+    async def get_unchunked_chat_ids(self, session: AsyncSession) -> list[int]:
+        """查询所有存在未分块消息的 chat_id"""
+        stmt = select(Message.chat_id).where(Message.chunked.is_(False)).distinct()
+        res = await session.execute(stmt)
+        return [row[0] for row in res.fetchall()]
+
+    async def get_unchunked_stats(
+        self, session: AsyncSession, chat_id: int
+    ) -> tuple[int, datetime | None]:
+        """获取某群未分块消息的数量与最新消息时间"""
+        stmt = (
+            select(func.count(Message.id), func.max(Message.created_at))
+            .where(Message.chat_id == chat_id, Message.chunked.is_(False))
+        )
+        res = await session.execute(stmt)
+        return res.fetchone() or (0, None)
+
+    async def get_unchunked_batch(
+        self, session: AsyncSession, chat_id: int, limit: int = 30
+    ) -> list[Message]:
+        """获取某群未分块消息批次"""
+        stmt = (
+            select(Message)
+            .where(Message.chat_id == chat_id, Message.chunked.is_(False))
+            .order_by(Message.created_at.asc())
+            .limit(limit)
+        )
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def mark_messages_chunked(
+        self, session: AsyncSession, message_db_ids: list[int]
+    ) -> None:
+        """批量标记消息已被分块处理"""
+        if not message_db_ids:
+            return
+        stmt = update(Message).where(Message.id.in_(message_db_ids)).values(chunked=True)
+        await session.execute(stmt)

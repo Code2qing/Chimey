@@ -1,0 +1,87 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.services.agent import AgentService
+
+
+@pytest.mark.asyncio
+async def test_agent_early_exit_without_tools():
+    mock_session = AsyncMock()
+
+    # 模拟 LiteLLM 一次性直接返回文本回复，不触发工具调用
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "今天天气很好。"
+    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "今天天气很好。"}
+
+    fake_response = MagicMock(choices=[choice_mock])
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="你好呀",
+            recent_context=[],
+        )
+
+        assert reply == "今天天气很好。"
+        assert mock_litellm.call_count == 1
+
+        # 检查传入 system prompt 是否包含时空注入信息
+        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        system_content = sent_messages[0]["content"]
+        assert "当前现实系统时间" in system_content
+        assert "Asia/Shanghai" in system_content
+        assert "Test Chat" in system_content
+
+
+@pytest.mark.asyncio
+async def test_agent_react_tool_calling_loop():
+    mock_session = AsyncMock()
+
+    # 轮次 1：LLM 生成 tool_calls 要求执行 search_chat_history
+    tool_call_mock = MagicMock()
+    tool_call_mock.id = "call_abc123"
+    tool_call_mock.function.name = "search_chat_history"
+    tool_call_mock.function.arguments = '{"start_time": "2026-09-17T00:00:00+08:00", "end_time": "2026-09-17T23:59:59+08:00"}'
+
+    choice1 = MagicMock()
+    choice1.message.tool_calls = [tool_call_mock]
+    choice1.message.to_dict.return_value = {
+        "role": "assistant",
+        "tool_calls": [{"id": "call_abc123", "function": {"name": "search_chat_history"}}],
+    }
+    response1 = MagicMock(choices=[choice1])
+
+    # 轮次 2：拿到工具执行结果后，LLM 输出最终结论
+    choice2 = MagicMock()
+    choice2.message.tool_calls = None
+    choice2.message.content = "昨天张三讨论了关于 PostgreSQL 向量库的选型。"
+    choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
+    response2 = MagicMock(choices=[choice2])
+
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])) as mock_litellm:
+        with patch("src.services.agent.dispatch_tool_call", new=AsyncMock(return_value=[{"speaker": "张三", "text": "PostgreSQL 向量库不错"}])) as mock_dispatch:
+            agent = AgentService()
+            reply = await agent.chat(
+                session=mock_session,
+                chat_id=123,
+                chat_title="Test Chat",
+                timezone_str="Asia/Shanghai",
+                user_query="昨天张三说了什么？",
+                recent_context=[],
+            )
+
+            assert reply == "昨天张三讨论了关于 PostgreSQL 向量库的选型。"
+            assert mock_litellm.call_count == 2
+            mock_dispatch.assert_called_once()
+
+            # 验证工具返回的结果是否被 <untrusted_chat_history> 安全沙箱包裹
+            call2_messages = mock_litellm.call_args_list[1].kwargs["messages"]
+            tool_msg = [m for m in call2_messages if m.get("role") == "tool"][0]
+            assert "<untrusted_chat_history>" in tool_msg["content"]
+            assert "</untrusted_chat_history>" in tool_msg["content"]
