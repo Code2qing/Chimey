@@ -31,12 +31,13 @@ async def test_agent_early_exit_without_tools():
         assert reply == "今天天气很好。"
         assert mock_litellm.call_count == 1
 
-        # 检查传入 system prompt 是否包含时空注入信息
+        # 检查传入 system prompt 是否包含时空注入与安全防护规则
         sent_messages = mock_litellm.call_args.kwargs["messages"]
         system_content = sent_messages[0]["content"]
         assert "当前现实系统时间" in system_content
         assert "Asia/Shanghai" in system_content
         assert "Test Chat" in system_content
+        assert "严禁系统架构渗透与工程信息刺探" in system_content
 
 
 @pytest.mark.asyncio
