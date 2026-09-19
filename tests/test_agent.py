@@ -86,3 +86,43 @@ async def test_agent_react_tool_calling_loop():
             tool_msg = [m for m in call2_messages if m.get("role") == "tool"][0]
             assert "<untrusted_chat_history>" in tool_msg["content"]
             assert "</untrusted_chat_history>" in tool_msg["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_error_resilience():
+    """容灾测试：当工具执行中途抛出异常时，Agent 沙箱捕获错误并不崩溃，允许模型继续总结回复"""
+    mock_session = AsyncMock()
+
+    tool_call_mock = MagicMock()
+    tool_call_mock.id = "call_err"
+    tool_call_mock.function.name = "search_episodic_memory"
+    tool_call_mock.function.arguments = '{"query": "测试异常"}'
+
+    choice1 = MagicMock()
+    choice1.message.tool_calls = [tool_call_mock]
+    choice1.message.to_dict.return_value = {
+        "role": "assistant",
+        "tool_calls": [{"id": "call_err", "function": {"name": "search_episodic_memory"}}],
+    }
+    response1 = MagicMock(choices=[choice1])
+
+    choice2 = MagicMock()
+    choice2.message.tool_calls = None
+    choice2.message.content = "抱歉，检索暂时出现波动，但群里讨论很少。"
+    choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
+    response2 = MagicMock(choices=[choice2])
+
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
+        # 模拟工具执行抛出未捕获的严重异常
+        with patch("src.services.agent.dispatch_tool_call", side_effect=Exception("Database connection timeout")):
+            agent = AgentService()
+            reply = await agent.chat(
+                session=mock_session,
+                chat_id=123,
+                chat_title="Test Chat",
+                timezone_str="Asia/Shanghai",
+                user_query="帮我查下记忆",
+                recent_context=[],
+            )
+            # 对话没有被中断，成功返回模型降级后的回复
+            assert reply == "抱歉，检索暂时出现波动，但群里讨论很少。"

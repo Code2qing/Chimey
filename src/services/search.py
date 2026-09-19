@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import httpx
@@ -11,6 +12,8 @@ from src.db.repositories import (
     chunk_repo as default_chunk_repo,
 )
 from src.services.embedding import EmbeddingService
+
+logger = logging.getLogger(__name__)
 
 
 class HybridSearchService:
@@ -87,7 +90,7 @@ class HybridSearchService:
             return reranked
         except Exception as e:
             # 优雅降级：如果 Rerank 异常或超时，自动回退到 RRF 粗排 Top-N
-            print(f"[Rerank Degradation Warning]: Rerank failed ({e}), falling back to RRF Top-{final_limit}")
+            logger.warning("[Rerank Degradation Warning] Rerank failed (%s), falling back to RRF Top-%d", e, final_limit)
             return candidates[:final_limit]
 
     async def _first_stage_retrieval(
@@ -102,18 +105,24 @@ class HybridSearchService:
         end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
         """执行 pgvector 向量检索与 pg_trgm 关键词检索，并通过 RRF 算法合并排序"""
-        query_vector = await self.embedding_service.get_embedding(query)
-
-        # 1. 向量相似度检索 (余弦距离 <=>)
-        vec_rows = await self.chunk_repo.vector_search(
-            session=session,
-            chat_id=chat_id,
-            query_vector=query_vector,
-            limit=candidate_limit,
-            participant_user_id=participant_user_id,
-            start_time=start_time,
-            end_time=end_time,
-        )
+        # 1. 向量相似度检索 (余弦距离 <=>)，附带优雅降级保护
+        vec_rows: list[Any] = []
+        try:
+            query_vector = await self.embedding_service.get_embedding(query)
+            vec_rows = await self.chunk_repo.vector_search(
+                session=session,
+                chat_id=chat_id,
+                query_vector=query_vector,
+                limit=candidate_limit,
+                participant_user_id=participant_user_id,
+                start_time=start_time,
+                end_time=end_time,
+            )
+        except Exception as e:
+            logger.warning(
+                "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_trgm keyword search.",
+                e,
+            )
 
         # 2. pg_trgm 全文模糊检索（带别名展开与 user_id 过滤）
         trgm_rows = await self.chunk_repo.trgm_search(

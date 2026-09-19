@@ -107,6 +107,47 @@ async def test_search_rerank_degradation():
 
 
 @pytest.mark.asyncio
+async def test_embedding_failure_graceful_degradation():
+    """高可用测试：当外部 Embedding API 发生故障或配额耗尽时，系统自动优雅降级为纯 pg_trgm 全文检索"""
+    mock_session = AsyncMock()
+    mock_chunk_repo = AsyncMock()
+    mock_embedding = AsyncMock()
+
+    # 模拟 Embedding 服务彻底宕机或报错
+    mock_embedding.get_embedding.side_effect = RuntimeError("Embedding provider 500 error / Quota exceeded")
+
+    # 模拟 pg_trgm 关键词检索依然能找到结果
+    trgm_chunk = MagicMock()
+    trgm_chunk.id = 100
+    trgm_chunk.raw_content = "PostgreSQL pg_trgm 正常命中的内容"
+    trgm_chunk.start_time = datetime(2026, 9, 15, 10, 0)
+    trgm_chunk.end_time = datetime(2026, 9, 15, 10, 15)
+    mock_chunk_repo.trgm_search.return_value = [trgm_chunk]
+
+    search_service = HybridSearchService(
+        embedding_service=mock_embedding,
+        chunk_repo=mock_chunk_repo,
+        rerank_enabled=False,
+    )
+
+    # 执行检索，确保绝不抛出 RuntimeError 崩溃
+    results = await search_service.search(
+        session=mock_session,
+        chat_id=123,
+        query="关键词检索测试",
+        final_limit=5,
+    )
+
+    # 验证降级成功：成功拿到了 pg_trgm 返回的候选，业务完全不受影响
+    assert len(results) == 1
+    assert results[0]["id"] == 100
+    assert "pg_trgm" in results[0]["raw_content"]
+    # 验证 vector_search 在 embedding 失败时被跳过
+    mock_chunk_repo.vector_search.assert_not_called()
+    mock_chunk_repo.trgm_search.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_search_with_time_range_filter():
     """测试带有 start_time 和 end_time 参数时的向量与文本检索过滤"""
     mock_session = AsyncMock()

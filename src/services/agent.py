@@ -172,14 +172,26 @@ class AgentService:
                 )
 
                 # 执行安全沙箱隔离的工具查询（注入当前群的时区设定）
-                tool_result = await dispatch_tool_call(
-                    session=session,
-                    chat_id=chat_id,
-                    func_name=func_name,
-                    args=args,
-                    timezone_str=timezone_str,
-                    search_service=self.search_service,
-                )
+                try:
+                    tool_result = await dispatch_tool_call(
+                        session=session,
+                        chat_id=chat_id,
+                        func_name=func_name,
+                        args=args,
+                        timezone_str=timezone_str,
+                        search_service=self.search_service,
+                    )
+                except Exception as e:
+                    logger.error(
+                        "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Error: %s",
+                        chat_id,
+                        func_name,
+                        e,
+                        exc_info=True,
+                    )
+                    tool_result = {
+                        "error": f"工具 {func_name} 执行失败 ({e})。请直接根据当前已知信息回答，或尝试其它时间/关键词条件进行查询。"
+                    }
 
                 # 将工具执行结果作为 Observation 注入消息流，使用沙箱标签防注入
                 result_str = json.dumps(tool_result, ensure_ascii=False)
