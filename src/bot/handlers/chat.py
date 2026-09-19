@@ -91,6 +91,9 @@ async def handle_agent_chat(
         timezone_str=timezone_str,
     )
 
+    sender = message.from_user
+    sender_name = (sender.full_name or sender.username or "Unknown") if sender else None
+
     # 启动 Typing 异步保活任务
     typing_task = asyncio.create_task(_keep_typing_alive(bot, chat_id))
 
@@ -103,6 +106,7 @@ async def handle_agent_chat(
             user_query=user_query,
             recent_context=recent_context,
             custom_system_prompt=custom_system_prompt,
+            sender_name=sender_name,
         )
 
         await safe_send_message(

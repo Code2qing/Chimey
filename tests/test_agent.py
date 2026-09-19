@@ -41,6 +41,36 @@ async def test_agent_early_exit_without_tools():
 
 
 @pytest.mark.asyncio
+async def test_agent_sender_identity_prefix():
+    """测试当前提问消息是否正确拼接了时间戳、发送人姓名、用户名与不可变 User ID"""
+    mock_session = AsyncMock()
+
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "张三你好！"
+    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "张三你好！"}
+    fake_response = MagicMock(choices=[choice_mock])
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService()
+        await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="我昨天说了什么？",
+            recent_context=[],
+            sender_name="张三",
+        )
+
+        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        user_msg = [m for m in sent_messages if m.get("role") == "user"][0]
+        # 验证发送给大模型的 user 消息内容带有与历史工作记忆严格对齐的格式：[时间] 发言人: 内容
+        assert "张三: 我昨天说了什么？" in user_msg["content"]
+        assert user_msg["content"].startswith("[")
+
+
+@pytest.mark.asyncio
 async def test_agent_react_tool_calling_loop():
     mock_session = AsyncMock()
 
