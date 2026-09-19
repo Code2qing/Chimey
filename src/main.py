@@ -8,6 +8,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
 from src.bot.dispatcher import create_dispatcher
+from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
 from src.db.redis import close_redis_client, get_redis_client
 from src.db.session import async_session_factory, init_db
@@ -19,6 +20,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+setup_event_logger()
 logger = logging.getLogger("memoflow")
 
 

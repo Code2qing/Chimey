@@ -75,3 +75,35 @@ async def test_update_logging_middleware_lifecycle():
     assert res == "HANDLED"
     # 离开后重置
     assert current_update_ctx.get() is None
+
+
+@pytest.mark.asyncio
+async def test_feed_update_full_lifecycle_logging(caplog):
+    # 模拟真实 Dispatcher feed_update 过程
+    from aiogram import Bot, Dispatcher
+
+    setup_event_logger()
+
+    dp = Dispatcher()
+    dp.update.outer_middleware(UpdateLoggingMiddleware())
+
+    mock_bot = MagicMock(spec=Bot)
+    mock_bot.id = 999888777
+
+    chat = Chat(id=-100888, type="supergroup", title="全生命周期测试群")
+    user = User(id=777666, is_bot=False, first_name="李四", username="lisi_test")
+    msg = Message(message_id=99, date=123456, chat=chat, from_user=user, text="端到端测试消息")
+    update = Update(update_id=99999, message=msg)
+
+    with caplog.at_level(logging.INFO, logger="aiogram.event"):
+        await dp.feed_update(bot=mock_bot, update=update)
+
+    # 验证 caplog 中的日志确实被拦截并改写成功
+    matching_records = [r for r in caplog.records if r.name == "aiogram.event" and "99999" in r.getMessage()]
+    assert len(matching_records) >= 1
+    log_msg = matching_records[0].getMessage()
+    assert "Update id=99999" in log_msg
+    assert "chat=-100888(全生命周期测试群)" in log_msg
+    assert "user=777666(@lisi_test)" in log_msg
+    assert 'text="端到端测试消息"' in log_msg
+    assert "is not handled" in log_msg
