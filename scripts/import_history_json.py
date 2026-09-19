@@ -37,7 +37,7 @@ from src.db.repositories import (
 )
 from src.db.session import async_session_factory
 from src.services.embedding import EmbeddingService
-from src.utils.timezone import format_datetime_for_chat
+from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 # 强制开启 Python 标准输出无缓冲，确保在 Docker 容器及日志重定向中实时刷新
 if hasattr(sys.stdout, "reconfigure"):
@@ -217,7 +217,7 @@ def extract_rich_text(raw_text: Any) -> str:
 
 
 def parse_telegram_message(
-    item: dict[str, Any], chat_id: int
+    item: dict[str, Any], chat_id: int, timezone_str: str = "Asia/Shanghai"
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """解析单条 Telegram 消息为 User 和 Message 实体字典"""
     if item.get("type") != "message":
@@ -243,14 +243,14 @@ def parse_telegram_message(
 
     full_name = item.get("from") or "Unknown"
 
-    # 解析时间戳（优先使用精确的 date_unixtime）
+    # 解析时间戳（优先使用精确的绝对 date_unixtime）
     if "date_unixtime" in item:
         try:
             created_at = datetime.fromtimestamp(int(item["date_unixtime"]), tz=UTC)
         except Exception:
-            created_at = datetime.fromisoformat(item["date"]).astimezone(UTC)
+            created_at = parse_iso_with_chat_timezone(item["date"], timezone_str)
     elif "date" in item:
-        created_at = datetime.fromisoformat(item["date"]).astimezone(UTC)
+        created_at = parse_iso_with_chat_timezone(item["date"], timezone_str)
     else:
         created_at = datetime.now(UTC)
 
@@ -419,7 +419,7 @@ async def run_chunking_from_json(
 
     parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for item in all_raw_messages:
-        u, m = parse_telegram_message(item, chat_id)
+        u, m = parse_telegram_message(item, chat_id, timezone_str)
         if u and m:
             if start_time is not None and m["created_at"] < start_time:
                 continue
@@ -575,7 +575,9 @@ async def import_json_history(
     print(f"  原始消息入库: {'开启' if enable_ingest else '跳过 (只分块)'}")
     print(f"  切片分块向量: {'开启' if enable_chunking else '跳过 (只入库)'}")
     if start_time is not None:
-        print(f"  起始时间过滤: >= {format_datetime_for_chat(start_time, tz)}")
+        utc_str = start_time.strftime("%Y-%m-%d %H:%M:%S UTC")
+        local_str = format_datetime_for_chat(start_time, tz)
+        print(f"  起始时间过滤: >= {local_str} (本地时区: {tz}) | 对应数据库绝对时间: {utc_str}")
     if checkpoint:
         print(f"  断点续传: 已激活 (上次暂停在第 {checkpoint.get('last_index', 0)} 条)")
     if max_chunks is not None:
@@ -614,7 +616,7 @@ async def import_json_history(
                 break
 
             item = all_raw_messages[idx]
-            user_record, msg_record = parse_telegram_message(item, chat_id)
+            user_record, msg_record = parse_telegram_message(item, chat_id, tz)
             if user_record and msg_record:
                 user_batch.append(user_record)
                 msg_batch.append(msg_record)
