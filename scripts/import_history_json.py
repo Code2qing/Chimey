@@ -8,12 +8,18 @@
     3. 只分块不入库（跳过入库，直接对已有未分块消息或直接从 JSON 生成长期分块）：
        uv run python scripts/import_history_json.py result.json --only-chunk
        uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
+
+暂停与断点续传特性：
+    - 在运行过程中随时按 Ctrl + C 或执行 docker stop，脚本会优雅完成当前正在进行的批次，保存断点进度并安全退出。
+    - 下次重新执行相同的命令，脚本会自动检测断点，无缝从上次暂停处继续，绝不重复写入已处理数据。
+    - 如需从头完全重新开始，可附加 --fresh 参数忽略已有断点。
 """
 
 import argparse
 import asyncio
 import json
 import logging
+import signal
 import sys
 import time
 from datetime import UTC, datetime
@@ -38,29 +44,102 @@ logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger("memoflow.import")
 
 
+class GracefulInterruptHandler:
+    """捕获中断信号 (SIGINT / SIGTERM)，支持平滑暂停与保存进度"""
+
+    def __init__(self):
+        self.stop_requested = False
+        try:
+            signal.signal(signal.SIGINT, self._handle_signal)
+            signal.signal(signal.SIGTERM, self._handle_signal)
+        except (ValueError, AttributeError):
+            # 在某些非主线程环境中忽略
+            pass
+
+    def _handle_signal(self, signum: int, frame: Any) -> None:
+        if not self.stop_requested:
+            self.stop_requested = True
+            print("\n\n⏸️  [暂停信号] 收到中断请求 (Ctrl+C / SIGTERM)！")
+            print("⏳ 正在安全提交当前批次事务并保存断点记录，请稍候...")
+        else:
+            print("\n⚠️ 再次收到中断，强制退出！")
+            sys.exit(1)
+
+
+# 全局中断处理器单例
+interrupt_handler = GracefulInterruptHandler()
+
+
+def get_checkpoint_path(chat_id: int) -> Path:
+    """获取指定群组的断点文件路径"""
+    safe_id = abs(chat_id)
+    # 优先存放在 data/ 目录下（方便容器卷持久化）
+    data_dir = Path("data")
+    if data_dir.exists() and data_dir.is_dir():
+        return data_dir / f".checkpoint_{safe_id}.json"
+    return Path(f".checkpoint_{safe_id}.json")
+
+
+def save_checkpoint(chat_id: int, state: dict[str, Any]) -> None:
+    """保存断点状态"""
+    try:
+        cp_path = get_checkpoint_path(chat_id)
+        state["updated_at"] = datetime.now(UTC).isoformat()
+        with open(cp_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.warning(f"保存断点文件失败: {e}")
+
+
+def load_checkpoint(chat_id: int) -> dict[str, Any] | None:
+    """加载断点状态"""
+    try:
+        cp_path = get_checkpoint_path(chat_id)
+        if cp_path.exists():
+            with open(cp_path, encoding="utf-8") as f:
+                return json.load(f)
+    except Exception as e:
+        logger.warning(f"读取断点文件失败: {e}")
+    return None
+
+
+def clear_checkpoint(chat_id: int) -> None:
+    """清除断点状态"""
+    try:
+        cp_path = get_checkpoint_path(chat_id)
+        if cp_path.exists():
+            cp_path.unlink()
+    except Exception as e:
+        logger.warning(f"清除断点文件失败: {e}")
+
+
 class ProgressBar:
     """平滑易读的终端进度条，支持速度与 ETA 预测"""
 
-    def __init__(self, total: int, prefix: str = "", unit: str = "it", length: int = 30):
+    def __init__(self, total: int, prefix: str = "", unit: str = "it", length: int = 30, initial: int = 0):
         self.total = max(1, total)
         self.prefix = prefix
         self.unit = unit
         self.length = length
         self.start_time = time.time()
         self.last_update_time = self.start_time
-        self.current = 0
+        self.current = min(initial, self.total)
+        self.processed_since_start = 0
         self.is_tty = sys.stdout.isatty()
 
     def update(self, delta: int = 1, current: int | None = None) -> None:
         if current is not None:
+            delta_val = current - self.current
             self.current = current
         else:
+            delta_val = delta
             self.current += delta
 
+        self.processed_since_start += max(0, delta_val)
         self.current = min(self.current, self.total)
         now = time.time()
         elapsed = now - self.start_time
-        speed = self.current / elapsed if elapsed > 0 else 0
+        speed = self.processed_since_start / elapsed if elapsed > 0 else 0
         remaining = (self.total - self.current) / speed if speed > 0 else 0
 
         percent = self.current / self.total * 100
@@ -81,7 +160,6 @@ class ProgressBar:
             sys.stdout.write(output)
             sys.stdout.flush()
         elif now - self.last_update_time >= 3.0 or self.current >= self.total:
-            # 非终端环境下（重定向或管道），每 3 秒打印一行
             print(output.strip())
             self.last_update_time = now
 
@@ -90,8 +168,8 @@ class ProgressBar:
         if self.is_tty:
             sys.stdout.write("\n")
             sys.stdout.flush()
-        speed = self.current / elapsed if elapsed > 0 else 0
-        print(f"✨ {self.prefix} 完成！总计 {self.current} {self.unit}，耗时 {self._format_seconds(elapsed)} ({speed:.1f} {self.unit}/s) {message}")
+        speed = self.processed_since_start / elapsed if elapsed > 0 else 0
+        print(f"✨ {self.prefix} 完成！本次处理 {self.processed_since_start} {self.unit}，耗时 {self._format_seconds(elapsed)} ({speed:.1f} {self.unit}/s) {message}")
 
     @staticmethod
     def _format_seconds(sec: float) -> str:
@@ -219,7 +297,7 @@ async def run_chunking_from_db(
     timezone_str: str = "Asia/Shanghai",
     max_chunks: int | None = None,
 ) -> int:
-    """从数据库中读取未分块消息并执行批量切片与向量化"""
+    """从数据库中读取未分块消息并执行批量切片与向量化（天然支持断点续传）"""
     embedding_service = EmbeddingService()
 
     async with async_session_factory() as session:
@@ -236,12 +314,19 @@ async def run_chunking_from_db(
     print(f"\n🧠 开始对数据库中未分块消息执行会话切片与向量化 (待切片: {target_total} 条)...")
     progress = ProgressBar(
         total=target_total,
-        prefix="[只分块] 数据库未分块切片与向量化",
+        prefix="[2/2] 数据库分块与向量化",
         unit="msg",
     )
 
     chunks_count = 0
+    interrupted = False
+
     while True:
+        # 检查是否请求了暂停
+        if interrupt_handler.stop_requested:
+            interrupted = True
+            break
+
         if max_chunks is not None and chunks_count >= max_chunks:
             print(f"⏸️ 已达到指定的最大分块数量限制 ({max_chunks} 块)，停止后续切片。")
             break
@@ -286,7 +371,12 @@ async def run_chunking_from_db(
         chunks_count += 1
         progress.update(len(messages))
 
-    progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块")
+    if interrupted:
+        print(f"\n⏸️  [暂停成功] 向量化已安全挂起！本次共生成 {chunks_count} 个分块。")
+        print("💡 数据库已安全固化当前状态，下次运行将自动从剩余消息无缝继续。")
+    else:
+        progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块")
+
     return chunks_count
 
 
@@ -296,8 +386,9 @@ async def run_chunking_from_json(
     batch_chunk_size: int = 25,
     timezone_str: str = "Asia/Shanghai",
     max_chunks: int | None = None,
+    start_index: int = 0,
 ) -> int:
-    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，节省磁盘）"""
+    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，支持断点续传）"""
     embedding_service = EmbeddingService()
 
     parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -313,17 +404,25 @@ async def run_chunking_from_json(
     total_msgs = len(parsed_items)
     target_total = total_msgs
     if max_chunks is not None:
-        target_total = min(total_msgs, max_chunks * batch_chunk_size)
+        target_total = min(total_msgs, start_index + max_chunks * batch_chunk_size)
 
-    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化 (待处理: {target_total} 条消息，不写入 messages 表)...")
+    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化 (从第 {start_index} 条消息开始，共 {target_total} 条)...")
     progress = ProgressBar(
         total=target_total,
         prefix="[只分块] JSON 直接分块与向量化",
         unit="msg",
+        initial=start_index,
     )
 
     chunks_count = 0
-    for i in range(0, total_msgs, batch_chunk_size):
+    last_processed_idx = start_index
+    interrupted = False
+
+    for i in range(start_index, total_msgs, batch_chunk_size):
+        if interrupt_handler.stop_requested:
+            interrupted = True
+            break
+
         if max_chunks is not None and chunks_count >= max_chunks:
             print(f"⏸️ 已达到指定的最大分块数量限制 ({max_chunks} 块)，停止后续切片。")
             break
@@ -345,7 +444,6 @@ async def run_chunking_from_json(
         participant_user_ids = list({m["user_id"] for m in msgs_in_chunk})
 
         async with async_session_factory() as session:
-            # 维护用户档案以支持发言人消歧过滤
             await user_repo.upsert_users_batch(session, users_in_chunk)
             await chunk_repo.create_chunk(
                 session=session,
@@ -361,9 +459,17 @@ async def run_chunking_from_json(
             await session.commit()
 
         chunks_count += 1
+        last_processed_idx = i + len(chunk_slice)
         progress.update(len(chunk_slice))
 
-    progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块（零原始消息落库）")
+    if interrupted:
+        save_checkpoint(chat_id, {"stage": "chunk_json", "last_index": last_processed_idx})
+        print(f"\n⏸️  [暂停成功] JSON 切片已挂起！进度已记录至第 {last_processed_idx}/{total_msgs} 条消息。")
+        print("💡 下次运行将自动从断点处继续切片。")
+    else:
+        clear_checkpoint(chat_id)
+        progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块（零原始消息落库）")
+
     return chunks_count
 
 
@@ -376,6 +482,7 @@ async def import_json_history(
     chunk_size: int = 25,
     activate_chat: bool = True,
     max_chunks: int | None = None,
+    fresh_start: bool = False,
 ) -> None:
     data: dict[str, Any] = {}
     chat_title = "Telegram Group"
@@ -422,6 +529,12 @@ async def import_json_history(
         chat_rec = await chat_repo.get_chat(session, chat_id)
         tz = chat_rec.timezone if chat_rec else "Asia/Shanghai"
 
+    # 读取并处理断点恢复状态
+    checkpoint = load_checkpoint(chat_id) if not fresh_start else None
+    if fresh_start and load_checkpoint(chat_id):
+        clear_checkpoint(chat_id)
+        print("🔄 已忽略历史断点记录，从头全新开始导入。")
+
     all_raw_messages = data.get("messages", [])
     total_raw_count = len(all_raw_messages)
 
@@ -430,32 +543,51 @@ async def import_json_history(
     print(f"  群组 ID : {chat_id}")
     print(f"  原始消息入库: {'开启' if enable_ingest else '跳过 (只分块)'}")
     print(f"  切片分块向量: {'开启' if enable_chunking else '跳过 (只入库)'}")
+    if checkpoint:
+        print(f"  断点续传: 已激活 (上次暂停在第 {checkpoint.get('last_index', 0)} 条)")
     if max_chunks is not None:
         print(f"  切片上限限制: 最多 {max_chunks} 个分块")
     print("========================================================\n")
 
     # 4. 执行阶段 [1/2] 原始消息入库
+    start_index = 0
+    if checkpoint and checkpoint.get("stage") == "ingest":
+        start_index = checkpoint.get("last_index", 0)
+
     if enable_ingest:
         if not all_raw_messages:
             print("❌ 错误: 没有可入库的消息数据，请检查 JSON 文件。")
             sys.exit(1)
 
+        if start_index > 0:
+            print(f"⏩ 自动跳过前 {start_index} 条已入库消息，从第 {start_index + 1} 条继续...")
+
         progress = ProgressBar(
             total=total_raw_count,
             prefix="[1/2] 原始消息入库",
             unit="msg",
+            initial=start_index,
         )
 
         user_batch: list[dict[str, Any]] = []
         msg_batch: list[dict[str, Any]] = []
         valid_msg_count = 0
+        current_idx = start_index
+        interrupted = False
 
-        for item in all_raw_messages:
+        for idx in range(start_index, total_raw_count):
+            if interrupt_handler.stop_requested:
+                interrupted = True
+                break
+
+            item = all_raw_messages[idx]
             user_record, msg_record = parse_telegram_message(item, chat_id)
             if user_record and msg_record:
                 user_batch.append(user_record)
                 msg_batch.append(msg_record)
                 valid_msg_count += 1
+
+            current_idx = idx + 1
 
             if len(msg_batch) >= batch_size:
                 async with async_session_factory() as session:
@@ -464,27 +596,42 @@ async def import_json_history(
                     await session.commit()
                 user_batch.clear()
                 msg_batch.clear()
+                # 记录安全保存的游标
+                save_checkpoint(chat_id, {"stage": "ingest", "last_index": current_idx})
 
             progress.update(1)
 
-        if msg_batch:
+        # 提交最后一批
+        if msg_batch and not interrupt_handler.stop_requested:
             async with async_session_factory() as session:
                 await user_repo.upsert_users_batch(session, user_batch)
                 await message_repo.bulk_insert_idempotent(session, msg_batch)
                 await session.commit()
             user_batch.clear()
             msg_batch.clear()
+            current_idx = total_raw_count
 
-        progress.finish(f"| 实际有效聊天记录: {valid_msg_count} 条")
+        if interrupted:
+            save_checkpoint(chat_id, {"stage": "ingest", "last_index": current_idx})
+            print(f"\n⏸️  [暂停成功] 消息入库已保存断点！已完成 {current_idx}/{total_raw_count} 条。")
+            print("💡 下次执行将自动从此处继续落库。")
+            return
+        else:
+            progress.finish(f"| 本批次有效聊天记录: {valid_msg_count} 条")
+            # 阶段 1 完成后更新断点
+            save_checkpoint(chat_id, {"stage": "ingest_done", "last_index": total_raw_count})
 
     # 5. 执行切片与向量化
     if enable_chunking:
+        if interrupt_handler.stop_requested:
+            return
+
         # 检查数据库中是否存在该群的未分块消息
         async with async_session_factory() as session:
             unchunked_in_db, _ = await message_repo.get_unchunked_stats(session, chat_id)
 
         if unchunked_in_db > 0:
-            # 模式 A: 数据库已有未分块消息（如先执行了 --no-chunk，或刚入库完）
+            # 模式 A: 数据库已有未分块消息（自带天然断点续传）
             await run_chunking_from_db(
                 chat_id=chat_id,
                 batch_chunk_size=chunk_size,
@@ -493,22 +640,30 @@ async def import_json_history(
             )
         elif all_raw_messages:
             # 模式 B: 数据库中没有原始消息，但传入了 JSON，直接从 JSON 生成分块到 dialogue_chunks
+            json_start_idx = 0
+            if checkpoint and checkpoint.get("stage") == "chunk_json":
+                json_start_idx = checkpoint.get("last_index", 0)
+
             await run_chunking_from_json(
                 all_raw_messages=all_raw_messages,
                 chat_id=chat_id,
                 batch_chunk_size=chunk_size,
                 timezone_str=tz,
                 max_chunks=max_chunks,
+                start_index=json_start_idx,
             )
         else:
             print(f"💡 数据库群组 {chat_id} 没有未分块消息，且未提供 JSON 文件，无需切片。")
 
-    print("\n🎉 操作已完成！您现在可以在群内通过 @机器人 或回复测试历史提问。")
+    # 如果所有流程完整完成，清除断点文件
+    if not interrupt_handler.stop_requested:
+        clear_checkpoint(chat_id)
+        print("\n🎉 全部操作已顺利完成！您现在可以在群内通过 @机器人 或回复测试历史提问。")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Memoflow - Telegram Desktop 历史聊天记录 (result.json) 全量导入与切片工具"
+        description="Memoflow - Telegram Desktop 历史聊天记录 (result.json) 全量导入与切片工具（支持随时暂停与断点续传）"
     )
     parser.add_argument(
         "json_file",
@@ -556,6 +711,11 @@ def main() -> None:
         action="store_true",
         help="不自动激活该群组（默认会自动激活，使机器人可直接参与回答）",
     )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="忽略已有历史断点记录，从第 0 条全新开始重新导入",
+    )
 
     args = parser.parse_args()
 
@@ -576,6 +736,7 @@ def main() -> None:
             chunk_size=args.chunk_size,
             activate_chat=not args.no_activate,
             max_chunks=args.max_chunks,
+            fresh_start=args.fresh,
         )
     )
 

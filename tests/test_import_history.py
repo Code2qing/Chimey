@@ -1,14 +1,16 @@
 import json
 from unittest.mock import AsyncMock, patch
+
 import pytest
 
 from scripts.import_history_json import (
     ProgressBar,
+    clear_checkpoint,
     extract_rich_text,
     import_json_history,
+    load_checkpoint,
     parse_telegram_message,
-    run_chunking_from_db,
-    run_chunking_from_json,
+    save_checkpoint,
 )
 
 
@@ -104,6 +106,22 @@ def test_progress_bar():
     pb.finish()
 
 
+def test_checkpoint_lifecycle(tmp_path):
+    chat_id = -100999888
+    # 测试保存断点
+    state = {"stage": "ingest", "last_index": 500}
+    save_checkpoint(chat_id, state)
+
+    loaded = load_checkpoint(chat_id)
+    assert loaded is not None
+    assert loaded["stage"] == "ingest"
+    assert loaded["last_index"] == 500
+
+    # 测试清除断点
+    clear_checkpoint(chat_id)
+    assert load_checkpoint(chat_id) is None
+
+
 @pytest.mark.asyncio
 async def test_import_json_history_mocked(tmp_path):
     sample_data = {
@@ -169,7 +187,6 @@ async def test_import_only_chunk_from_json(tmp_path):
     mock_chat_repo = AsyncMock()
     mock_user_repo = AsyncMock()
     mock_msg_repo = AsyncMock()
-    # 模拟 DB 中无未分块消息
     mock_msg_repo.get_unchunked_stats.return_value = (0, None)
 
     mock_chunk_repo = AsyncMock()
@@ -190,7 +207,5 @@ async def test_import_only_chunk_from_json(tmp_path):
             enable_chunking=True,
         )
 
-        # 验证原始消息表没有被写入！
         mock_msg_repo.bulk_insert_idempotent.assert_not_called()
-        # 验证分块表被成功调用写入
         mock_chunk_repo.create_chunk.assert_called_once()
