@@ -131,3 +131,27 @@ async def test_super_admin_filter():
     msg_private_admin.from_user.id = 111
     msg_private_admin.chat.type = "private"
     assert await admin_filter(msg_private_admin) is True
+
+    # 4. CallbackQuery 场景测试（按钮点击事件）
+    cb_admin = MagicMock()
+    cb_admin.from_user.id = 111
+    cb_admin.chat = None
+    cb_admin.message = MagicMock()
+    cb_admin.message.chat.type = "private"
+    assert await admin_filter(cb_admin) is True
+
+    # CallbackQuery 非超管拒绝
+    cb_non_admin = MagicMock()
+    cb_non_admin.from_user.id = 999
+    cb_non_admin.chat = None
+    cb_non_admin.message = MagicMock()
+    cb_non_admin.message.chat.type = "private"
+    assert await admin_filter(cb_non_admin) is False
+
+    # CallbackQuery 来自群聊拒绝
+    cb_group = MagicMock()
+    cb_group.from_user.id = 111
+    cb_group.chat = None
+    cb_group.message = MagicMock()
+    cb_group.message.chat.type = "supergroup"
+    assert await admin_filter(cb_group) is False
