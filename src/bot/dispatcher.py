@@ -1,5 +1,8 @@
 import redis.asyncio as aioredis
 from aiogram import Dispatcher
+from aiogram.fsm.storage.base import BaseStorage
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.redis import RedisStorage
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.bot.handlers.admin import admin_router
@@ -15,6 +18,7 @@ from src.db.session import async_session_factory
 def create_dispatcher(
     session_factory: async_sessionmaker = async_session_factory,
     redis_client: aioredis.Redis | None = None,
+    storage: BaseStorage | None = None,
 ) -> Dispatcher:
     """构建并装配 aiogram 调度器、中间件与路由链"""
     if redis_client is None:
@@ -23,7 +27,13 @@ def create_dispatcher(
     # 安装 aiogram.event 日志增强拦截器
     setup_event_logger()
 
-    dp = Dispatcher()
+    if storage is None:
+        if isinstance(redis_client, aioredis.Redis):
+            storage = RedisStorage(redis=redis_client, state_ttl=60 * 60 * 24)
+        else:
+            storage = MemoryStorage()
+
+    dp = Dispatcher(storage=storage)
     dp["redis_client"] = redis_client
 
     # 0. 全局 Update 上下文追踪中间件：赋能日志输出更丰富的 chat_id, user_id 及事件预览

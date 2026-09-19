@@ -4,14 +4,19 @@ import pytest
 from aiogram.filters import CommandObject
 
 from src.bot.handlers.admin import (
+    cb_exit_proxy_chat,
+    cb_select_proxy_chat,
     cmd_admin_start,
     cmd_chats,
+    cmd_exit_proxy,
+    cmd_proxy_chat,
     cmd_set_active,
     cmd_set_prompt,
     cmd_set_source,
     cmd_stats,
     cmd_timezone,
     cmd_user_start,
+    handle_proxy_chat_message,
 )
 
 
@@ -207,3 +212,108 @@ async def test_cmd_admin_and_user_start(mock_bot):
     sent_user = mock_bot.send_message.call_args.kwargs["text"]
     assert "Memoflow" in sent_user
     assert "超级管理员在私聊中使用" in sent_user
+
+
+@pytest.mark.asyncio
+async def test_proxy_chat_fsm_flow(mock_bot):
+    """测试管理员通过 FSM 代理特定群组进行问答的完整生命周期"""
+    mock_session = AsyncMock()
+    mock_state = AsyncMock()
+
+    # 1. 测试 /chat 列出群组列表
+    message = MagicMock()
+    message.bot = mock_bot
+    message.chat.id = 888  # 管理员私聊窗口
+    message.message_id = 200
+    command = CommandObject(prefix="/", command="chat", args="")
+
+    chat1 = MagicMock(chat_id=-100111, title="独立开发者群", is_active=True, timezone="Asia/Shanghai", system_prompt=None)
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.list_all_chats.return_value = [chat1]
+    mock_chat_repo.get_chat.return_value = chat1
+
+    await cmd_proxy_chat(message, command, mock_state, mock_session, chat_repo=mock_chat_repo)
+    mock_bot.send_message.assert_called_once()
+    assert "请选择您要进入对话上下文的目标群组" in mock_bot.send_message.call_args.kwargs["text"]
+    reply_markup = mock_bot.send_message.call_args.kwargs["reply_markup"]
+    assert reply_markup.inline_keyboard[0][0].callback_data == "proxy_chat:-100111"
+
+    # 2. 测试点击按钮进入 FSM 状态
+    mock_bot.send_message.reset_mock()
+    cb = MagicMock()
+    cb.data = "proxy_chat:-100111"
+    cb.message = MagicMock()
+    cb.message.edit_text = AsyncMock()
+    cb.answer = AsyncMock()
+
+    await cb_select_proxy_chat(cb, mock_state, mock_session, chat_repo=mock_chat_repo)
+    mock_state.set_state.assert_called_once()
+    mock_state.update_data.assert_called_once_with(
+        target_chat_id=-100111,
+        target_chat_title="独立开发者群",
+        timezone="Asia/Shanghai",
+        custom_prompt=None,
+    )
+    assert "已进入【独立开发者群】的代理会话模式" in cb.message.edit_text.call_args.args[0]
+
+    # 3. 模拟在 FSM chatting 状态下发送普通文本，触发智能体代聊
+    mock_state.get_data.return_value = {
+        "target_chat_id": -100111,
+        "target_chat_title": "独立开发者群",
+        "timezone": "Asia/Shanghai",
+        "custom_prompt": "极简技术导师",
+    }
+
+    mock_agent = AsyncMock()
+    mock_agent.chat.return_value = "独立开发者群今天讨论了自动化构建部署。"
+    mock_memory = AsyncMock()
+    mock_memory.build_working_memory.return_value = [{"role": "user", "content": "张三: CI/CD 怎么配？"}]
+
+    query_msg = MagicMock()
+    query_msg.bot = mock_bot
+    query_msg.chat.id = 888  # 发在私聊
+    query_msg.message_id = 205
+    query_msg.text = "今天群里聊了什么？"
+    query_msg.from_user = MagicMock(full_name="管理员大佬", username="admin_boss")
+
+    await handle_proxy_chat_message(
+        message=query_msg,
+        state=mock_state,
+        session=mock_session,
+        agent_service=mock_agent,
+        memory_service=mock_memory,
+    )
+
+    # 验证检索了目标群的目标上下文，并使用了正确的发送者
+    mock_memory.build_working_memory.assert_called_once_with(
+        session=mock_session,
+        chat_id=-100111,
+        timezone_str="Asia/Shanghai",
+    )
+    mock_agent.chat.assert_called_once_with(
+        session=mock_session,
+        chat_id=-100111,
+        chat_title="独立开发者群",
+        timezone_str="Asia/Shanghai",
+        user_query="今天群里聊了什么？",
+        recent_context=[{"role": "user", "content": "张三: CI/CD 怎么配？"}],
+        custom_system_prompt="极简技术导师",
+        sender_name="管理员大佬",
+    )
+    # 验证回答严格发回管理员的私聊窗口 (888)，未打扰目标群 (-100111)
+    mock_bot.send_message.assert_called_once()
+    assert mock_bot.send_message.call_args.kwargs["chat_id"] == 888
+    assert "自动化构建部署" in mock_bot.send_message.call_args.kwargs["text"]
+
+    # 4. 测试退出代理状态
+    from src.bot.states import AdminProxyChatState
+    mock_state.get_state.return_value = AdminProxyChatState.chatting
+    exit_msg = MagicMock()
+    exit_msg.bot = mock_bot
+    exit_msg.chat.id = 888
+    exit_msg.message_id = 210
+
+    mock_bot.send_message.reset_mock()
+    await cmd_exit_proxy(exit_msg, mock_state)
+    mock_state.clear.assert_called_once()
+    assert "已退出【独立开发者群】的代理会话模式" in mock_bot.send_message.call_args.kwargs["text"]

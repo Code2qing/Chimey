@@ -1,12 +1,20 @@
+import asyncio
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import redis.asyncio as aioredis
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
+from src.bot.states import AdminProxyChatState
 from src.bot.utils.sender import safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import (
@@ -15,8 +23,20 @@ from src.db.repositories import (
 from src.db.repositories import (
     chat_repo as default_chat_repo,
 )
+from src.services.agent import AgentService
+from src.services.memory import MemoryService
 
 admin_router = Router(name="admin_router")
+
+
+async def _keep_typing_alive(bot, chat_id: int) -> None:
+    """每 4 秒向 Telegram 发送一次 typing 状态以维持客户端界面的输入状态动画"""
+    try:
+        while True:
+            await bot.send_chat_action(chat_id=chat_id, action="typing")
+            await asyncio.sleep(4.0)
+    except asyncio.CancelledError:
+        pass
 
 
 def parse_chat_id_and_arg(args_str: str | None) -> tuple[int | None, str | None]:
@@ -40,6 +60,8 @@ async def cmd_admin_start(message: Message) -> None:
         "您已登录超管后台，可在此私聊对已接入的群组进行配置。\n\n"
         "🛠 **管理指令列表**：\n"
         "- `/chats` - 列出所有已记录群组及其配置状态\n"
+        "- `/chat [chat_id]` - 💬 选择或指定群组，在私聊中发起代理对话\n"
+        "- `/exit` - 🔴 退出当前的群组代理对话模式\n"
         "- `/set_active <chat_id> <true|false>` - 启用或停用指定群组\n"
         "- `/timezone <chat_id> <时区>` - 设定群组时区 (如 `Asia/Shanghai`, `UTC`)\n"
         "- `/set_prompt <chat_id> [人设]` - 自定义群组人设 (不填人设则清除)\n"
@@ -301,6 +323,288 @@ async def cmd_stats(
         f"- **长期分块记忆数**：`{chunk_count}` 块"
     )
     await safe_send_message(bot, message.chat.id, stats_text, reply_to_message_id=message.message_id)
+
+
+def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:
+    """构建用于选择代理群组的内联键盘"""
+    buttons = []
+    for c in chats:
+        status_icon = "🟢" if c.is_active else "🔴"
+        btn_text = f"{status_icon} {c.title or f'Chat {c.chat_id}'}"
+        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"proxy_chat:{c.chat_id}")])
+    buttons.append([InlineKeyboardButton(text="❌ 取消", callback_data="proxy_cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@admin_router.message(Command("chat"), SuperAdminFilter(), F.chat.type == "private")
+async def cmd_proxy_chat(
+    message: Message,
+    command: CommandObject,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """在私聊中发起指定群组的代理问答会话（基于 FSM 有限状态机）"""
+    bot = message.bot
+    repo = chat_repo or default_chat_repo
+    chat_id, _ = parse_chat_id_and_arg(command.args)
+
+    if chat_id is not None:
+        chat_rec = await repo.get_chat(session, chat_id)
+        if not chat_rec:
+            await safe_send_message(
+                bot,
+                message.chat.id,
+                f"❌ 未找到群组 `{chat_id}` 的记录。请先发送 `/chats` 查看已接入的群组列表。",
+                reply_to_message_id=message.message_id,
+            )
+            return
+
+        await state.set_state(AdminProxyChatState.chatting)
+        await state.update_data(
+            target_chat_id=chat_rec.chat_id,
+            target_chat_title=chat_rec.title or f"Chat {chat_rec.chat_id}",
+            timezone=chat_rec.timezone or "Asia/Shanghai",
+            custom_prompt=chat_rec.system_prompt,
+        )
+
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="❌ 退出会话", callback_data="proxy_exit"),
+                    InlineKeyboardButton(text="🔄 切换群组", callback_data="proxy_switch"),
+                ]
+            ]
+        )
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"🟢 **已进入【{chat_rec.title}】的代理会话模式！**\n\n"
+            f"- **目标群 ID**：`{chat_rec.chat_id}`\n"
+            f"- **群组时区**：`{chat_rec.timezone}`\n"
+            f"- **自定义人设**：{'已生效' if chat_rec.system_prompt else '默认'}\n\n"
+            f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答（绝对不会打扰真实群聊）。\n\n"
+            f"👉 发送 `/exit` 或点击下方按钮随时退出。",
+            reply_to_message_id=message.message_id,
+        )
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text="快捷操作面板：",
+            reply_markup=kb,
+        )
+        return
+
+    # 未指定具体 chat_id 时，列出所有群组供管理员选择
+    chats = await repo.list_all_chats(session)
+    if not chats:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 当前数据库中尚无任何群组记录。请先将 Bot 添加到目标群组中。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    kb = _build_proxy_chat_keyboard(chats)
+    await bot.send_message(
+        chat_id=message.chat.id,
+        text="👑 **请选择您要进入对话上下文的目标群组：**",
+        reply_markup=kb,
+    )
+
+
+@admin_router.callback_query(F.data.startswith("proxy_chat:"), SuperAdminFilter())
+async def cb_select_proxy_chat(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """响应内联按钮点击，进入指定群组的代理会话状态"""
+    try:
+        target_chat_id = int(callback.data.split(":")[1])
+    except (ValueError, IndexError):
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+
+    repo = chat_repo or default_chat_repo
+    chat_rec = await repo.get_chat(session, target_chat_id)
+    if not chat_rec:
+        await callback.answer("未找到该群组记录", show_alert=True)
+        return
+
+    await state.set_state(AdminProxyChatState.chatting)
+    await state.update_data(
+        target_chat_id=chat_rec.chat_id,
+        target_chat_title=chat_rec.title or f"Chat {chat_rec.chat_id}",
+        timezone=chat_rec.timezone or "Asia/Shanghai",
+        custom_prompt=chat_rec.system_prompt,
+    )
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="❌ 退出会话", callback_data="proxy_exit"),
+                InlineKeyboardButton(text="🔄 切换群组", callback_data="proxy_switch"),
+            ]
+        ]
+    )
+
+    confirm_text = (
+        f"🟢 **已进入【{chat_rec.title}】的代理会话模式！**\n\n"
+        f"- **目标群 ID**：`{chat_rec.chat_id}`\n"
+        f"- **群组时区**：`{chat_rec.timezone}`\n"
+        f"- **自定义人设**：{'已生效' if chat_rec.system_prompt else '默认'}\n\n"
+        f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答。\n\n"
+        f"👉 发送 `/exit` 或点击下方按钮随时退出。"
+    )
+    if callback.message:
+        await callback.message.edit_text(confirm_text, reply_markup=kb)
+    await callback.answer(f"已切换至 {chat_rec.title}")
+
+
+@admin_router.callback_query(F.data == "proxy_exit", SuperAdminFilter())
+async def cb_exit_proxy_chat(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    """通过按钮退出代理会话模式"""
+    data = await state.get_data()
+    title = data.get("target_chat_title", "群组")
+    await state.clear()
+    if callback.message:
+        await callback.message.edit_text(f"🔴 已退出【{title}】的代理会话模式，恢复管理员普通控制台。")
+    await callback.answer("已退出会话模式")
+
+
+@admin_router.callback_query(F.data == "proxy_switch", SuperAdminFilter())
+async def cb_switch_proxy_chat(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """重新展示群组列表供管理员切换"""
+    repo = chat_repo or default_chat_repo
+    chats = await repo.list_all_chats(session)
+    if not chats:
+        await callback.answer("无可用群组", show_alert=True)
+        return
+    kb = _build_proxy_chat_keyboard(chats)
+    if callback.message:
+        await callback.message.edit_text("👑 **请选择要切换进入的目标群组：**", reply_markup=kb)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == "proxy_cancel", SuperAdminFilter())
+async def cb_cancel_proxy_chat(callback: CallbackQuery) -> None:
+    """取消群组选择"""
+    if callback.message:
+        await callback.message.edit_text("已取消选择。")
+    await callback.answer()
+
+
+@admin_router.message(Command("exit"), SuperAdminFilter(), F.chat.type == "private")
+async def cmd_exit_proxy(
+    message: Message,
+    state: FSMContext,
+) -> None:
+    """通过 /exit 命令退出群组代理对话模式"""
+    bot = message.bot
+    current_state = await state.get_state()
+    if current_state != AdminProxyChatState.chatting:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "ℹ️ 您当前未处于任何群组的代理会话模式中。\n发送 `/chat` 可选择目标群组进入会话。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    data = await state.get_data()
+    title = data.get("target_chat_title", "群组")
+    await state.clear()
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        f"🔴 已退出【{title}】的代理会话模式，恢复超级管理员控制台。",
+        reply_to_message_id=message.message_id,
+    )
+
+
+@admin_router.message(
+    AdminProxyChatState.chatting,
+    SuperAdminFilter(),
+    F.chat.type == "private",
+    F.text,
+    ~F.text.startswith("/"),
+)
+async def handle_proxy_chat_message(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    agent_service: AgentService | None = None,
+    memory_service: MemoryService | None = None,
+) -> None:
+    """处于群组代理状态下，将管理员在私聊的发言代入目标群组执行问答，并严格将结果发回私聊"""
+    bot = message.bot
+    data = await state.get_data()
+    target_chat_id = data.get("target_chat_id")
+    target_chat_title = data.get("target_chat_title", "群聊")
+    timezone_str = data.get("timezone", "Asia/Shanghai")
+    custom_system_prompt = data.get("custom_prompt")
+
+    if not target_chat_id:
+        await state.clear()
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 会话状态已失效，已退出代理模式。请重新发送 `/chat` 选择群组。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    mem_svc = memory_service or MemoryService()
+    agt_svc = agent_service or AgentService()
+
+    # 1. 获取目标群的记忆流水
+    recent_context = await mem_svc.build_working_memory(
+        session=session,
+        chat_id=target_chat_id,
+        timezone_str=timezone_str,
+    )
+
+    # 2. 启动私聊 Typing 动画保活
+    typing_task = asyncio.create_task(_keep_typing_alive(bot, message.chat.id))
+
+    sender = message.from_user
+    sender_name = (sender.full_name or sender.username or "Admin") if sender else "Admin"
+
+    try:
+        reply_content = await agt_svc.chat(
+            session=session,
+            chat_id=target_chat_id,
+            chat_title=target_chat_title,
+            timezone_str=timezone_str,
+            user_query=message.text,
+            recent_context=recent_context,
+            custom_system_prompt=custom_system_prompt,
+            sender_name=sender_name,
+        )
+
+        # 3. 严格发回管理员私聊窗口，绝不打扰真实群聊
+        await safe_send_message(
+            bot=bot,
+            chat_id=message.chat.id,
+            text=reply_content,
+            reply_to_message_id=message.message_id,
+            parse_mode="HTML",
+        )
+    finally:
+        typing_task.cancel()
+        try:
+            await typing_task
+        except asyncio.CancelledError:
+            pass
 
 
 @admin_router.message(F.chat.type == "private")
