@@ -47,8 +47,10 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         query_vector: list[float],
         limit: int = 15,
         participant_user_id: int | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> list[DialogueChunk]:
-        """基于 pgvector 余弦距离 (<=>) 进行向量召回，支持按参与者不可变 user_id 硬过滤"""
+        """基于 pgvector 余弦距离 (<=>) 进行向量召回，支持按参与者不可变 user_id 与时间范围硬过滤"""
         stmt = (
             select(
                 DialogueChunk.id,
@@ -62,6 +64,11 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
             # 利用 GIN 包含索引 (@>) 强行限定仅召回该用户参与的分块
             stmt = stmt.where(DialogueChunk.participant_user_ids.contains([participant_user_id]))
 
+        if start_time is not None:
+            stmt = stmt.where(DialogueChunk.end_time >= start_time)
+        if end_time is not None:
+            stmt = stmt.where(DialogueChunk.start_time <= end_time)
+
         stmt = stmt.order_by(DialogueChunk.embedding.cosine_distance(query_vector)).limit(limit)
         res = await session.execute(stmt)
         return list(res.fetchall())  # type: ignore
@@ -74,8 +81,10 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         limit: int = 15,
         participant_user_id: int | None = None,
         alias_names: list[str] | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> list[Any]:
-        """基于 pg_trgm 进行全文与模糊关键词召回，支持别名展开与 user_id 过滤"""
+        """基于 pg_trgm 进行全文与模糊关键词召回，支持别名展开、user_id 过滤与时间范围过滤"""
         # 如果有别名列表，构造别名展开匹配条件
         params: dict[str, Any] = {
             "chat_id": chat_id,
@@ -88,6 +97,14 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         if participant_user_id is not None:
             user_filter_sql = "AND participant_user_ids @> ARRAY[:p_uid]::bigint[]"
             params["p_uid"] = participant_user_id
+
+        time_filter_sql = ""
+        if start_time is not None:
+            time_filter_sql += " AND end_time >= :start_time"
+            params["start_time"] = start_time
+        if end_time is not None:
+            time_filter_sql += " AND start_time <= :end_time"
+            params["end_time"] = end_time
 
         alias_filter_sql = ""
         if alias_names:
@@ -105,6 +122,7 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
             FROM dialogue_chunks
             WHERE chat_id = :chat_id
               {user_filter_sql}
+              {time_filter_sql}
               AND (raw_content ILIKE :kw OR raw_content % :query {alias_filter_sql})
             ORDER BY similarity(raw_content, :query) DESC
             LIMIT :limit;

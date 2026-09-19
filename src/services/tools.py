@@ -13,6 +13,7 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.search import HybridSearchService
+from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 # 标准 OpenAI Tools 声明
 TOOLS_SCHEMA = [
@@ -83,17 +84,25 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "search_episodic_memory",
-            "description": "针对无明确时间段的历史长程话题、技术方案或模糊讨论，在会话分块历史记录中执行向量与全文混合语义搜索。",
+            "description": "在长期会话分块中执行向量与全文混合语义搜索。适用于宏观长程话题、技术方案选型、讨论总结或模糊事件回忆。可结合可选的时间范围进行高效区间收敛。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "语义查询提问",
+                        "description": "语义查询提问或核心话题",
                     },
                     "speaker_name": {
                         "type": "string",
-                        "description": "特定发言人昵称或用户名（若有明确指代）",
+                        "description": "特定发言人昵称或用户名（若有明确指代，可选）",
+                    },
+                    "start_time": {
+                        "type": "string",
+                        "description": "起始时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-01T00:00:00+08:00，可选，用于锁定话题时间段)",
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "截止时间 (ISO-8601，必须带有当前群时区偏移，如 2026-09-17T23:59:59+08:00，可选)",
                     },
                     "limit": {
                         "type": "integer",
@@ -207,11 +216,14 @@ async def exec_search_episodic_memory(
     chat_id: int,
     query: str,
     speaker_name: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
     limit: int = 3,
+    timezone_str: str = "Asia/Shanghai",
     search_service: HybridSearchService | None = None,
     user_repo: UserRepository | None = None,
 ) -> list[dict[str, Any]]:
-    """在长期会话分块中执行向量 + 关键词混合检索并精排（支持参与者 user_id 过滤与别名展开）"""
+    """在长期会话分块中执行向量 + 关键词混合检索并精排（支持参与者 user_id、别名展开与时间范围过滤）"""
     service = search_service or HybridSearchService()
     u_repo = user_repo or default_user_repo
 
@@ -225,6 +237,10 @@ async def exec_search_episodic_memory(
             participant_user_id = target_user.user_id
             alias_names = [target_user.current_full_name, *(target_user.historical_names or [])]
 
+    # 解析带时区的时间戳为 UTC Datetime
+    st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
+    et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
+
     chunks = await service.search(
         session=session,
         chat_id=chat_id,
@@ -232,13 +248,15 @@ async def exec_search_episodic_memory(
         participant_user_id=participant_user_id,
         alias_names=alias_names,
         final_limit=min(limit, 5),
+        start_time=st_dt,
+        end_time=et_dt,
     )
     return [
         {
             "chunk_id": c["id"],
             "raw_content": c["raw_content"],
-            "start_time": c["start_time"].strftime("%Y-%m-%d %H:%M:%S"),
-            "end_time": c["end_time"].strftime("%Y-%m-%d %H:%M:%S"),
+            "start_time": format_datetime_for_chat(c["start_time"], timezone_str),
+            "end_time": format_datetime_for_chat(c["end_time"], timezone_str),
         }
         for c in chunks
     ]
@@ -294,7 +312,10 @@ async def dispatch_tool_call(
             chat_id=chat_id,
             query=args.get("query", ""),
             speaker_name=args.get("speaker_name"),
+            start_time=args.get("start_time"),
+            end_time=args.get("end_time"),
             limit=int(args.get("limit", 3)),
+            timezone_str=timezone_str,
             search_service=search_service,
             user_repo=user_repo,
         )

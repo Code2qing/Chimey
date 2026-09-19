@@ -47,8 +47,10 @@ class HybridSearchService:
         alias_names: list[str] | None = None,
         first_stage_limit: int = 15,
         final_limit: int = 3,
+        start_time: Any | None = None,
+        end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
-        """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤与历史别名展开）"""
+        """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤、别名展开与时间范围过滤）"""
         if not query.strip():
             return []
 
@@ -60,6 +62,8 @@ class HybridSearchService:
             participant_user_id=participant_user_id,
             alias_names=alias_names,
             candidate_limit=first_stage_limit,
+            start_time=start_time,
+            end_time=end_time,
         )
 
         if not candidates:
@@ -94,6 +98,8 @@ class HybridSearchService:
         participant_user_id: int | None = None,
         alias_names: list[str] | None = None,
         candidate_limit: int = 15,
+        start_time: Any | None = None,
+        end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
         """执行 pgvector 向量检索与 pg_trgm 关键词检索，并通过 RRF 算法合并排序"""
         query_vector = await self.embedding_service.get_embedding(query)
@@ -105,6 +111,8 @@ class HybridSearchService:
             query_vector=query_vector,
             limit=candidate_limit,
             participant_user_id=participant_user_id,
+            start_time=start_time,
+            end_time=end_time,
         )
 
         # 2. pg_trgm 全文模糊检索（带别名展开与 user_id 过滤）
@@ -115,6 +123,8 @@ class HybridSearchService:
             limit=candidate_limit,
             participant_user_id=participant_user_id,
             alias_names=alias_names,
+            start_time=start_time,
+            end_time=end_time,
         )
 
         # 3. RRF (Reciprocal Rank Fusion) 无参数融合

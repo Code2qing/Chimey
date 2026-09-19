@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.search import HybridSearchService
+from src.services.tools import exec_search_episodic_memory
 
 
 @pytest.mark.asyncio
@@ -103,3 +104,83 @@ async def test_search_rerank_degradation():
         # 降级成功，返回了粗排结果，没有抛出异常崩溃
         assert len(results) == 1
         assert results[0]["id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_search_with_time_range_filter():
+    """测试带有 start_time 和 end_time 参数时的向量与文本检索过滤"""
+    mock_session = AsyncMock()
+    mock_chunk_repo = AsyncMock()
+    mock_embedding = AsyncMock()
+    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
+
+    mock_chunk_repo.vector_search.return_value = []
+    mock_chunk_repo.trgm_search.return_value = []
+
+    search_service = HybridSearchService(
+        embedding_service=mock_embedding,
+        chunk_repo=mock_chunk_repo,
+        rerank_enabled=False,
+    )
+
+    st = datetime(2026, 9, 1, 0, 0)
+    et = datetime(2026, 9, 10, 23, 59)
+
+    await search_service.search(
+        session=mock_session,
+        chat_id=999,
+        query="Docker 优化",
+        start_time=st,
+        end_time=et,
+    )
+
+    mock_chunk_repo.vector_search.assert_called_once_with(
+        session=mock_session,
+        chat_id=999,
+        query_vector=[0.1] * 1024,
+        limit=15,
+        participant_user_id=None,
+        start_time=st,
+        end_time=et,
+    )
+    mock_chunk_repo.trgm_search.assert_called_once_with(
+        session=mock_session,
+        chat_id=999,
+        query="Docker 优化",
+        limit=15,
+        participant_user_id=None,
+        alias_names=None,
+        start_time=st,
+        end_time=et,
+    )
+
+
+@pytest.mark.asyncio
+async def test_exec_search_episodic_memory_tool_with_time():
+    """测试 exec_search_episodic_memory 工具层传递时间参数"""
+    mock_session = AsyncMock()
+    mock_search = AsyncMock()
+    mock_search.search.return_value = [
+        {
+            "id": 10,
+            "raw_content": "[2026-09-02 10:00:00] Alice: Docker",
+            "start_time": datetime(2026, 9, 2, 10, 0),
+            "end_time": datetime(2026, 9, 2, 10, 5),
+        }
+    ]
+
+    res = await exec_search_episodic_memory(
+        session=mock_session,
+        chat_id=123,
+        query="Docker",
+        start_time="2026-09-01T00:00:00+08:00",
+        end_time="2026-09-05T23:59:59+08:00",
+        search_service=mock_search,
+    )
+
+    assert len(res) == 1
+    assert res[0]["chunk_id"] == 10
+    mock_search.search.assert_called_once()
+    kwargs = mock_search.search.call_args.kwargs
+    assert kwargs["start_time"] is not None
+    assert kwargs["end_time"] is not None
