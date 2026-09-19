@@ -105,5 +105,24 @@ class Settings(BaseSettings):
             return None
         return v
 
+    @field_validator(
+        "LLM_MAX_ITERATIONS",
+        "POSTGRES_PORT",
+        "REDIS_PORT",
+        "EMBEDDING_DIMENSIONS",
+        mode="before",
+    )
+    @classmethod
+    def empty_str_to_default_int(cls, v: Any, info: Any) -> Any:
+        if v == "" or v is None:
+            defaults = {
+                "LLM_MAX_ITERATIONS": 3,
+                "POSTGRES_PORT": 5432,
+                "REDIS_PORT": 6379,
+                "EMBEDDING_DIMENSIONS": 1024,
+            }
+            return defaults.get(info.field_name, v)
+        return v
+
 
 settings = Settings()

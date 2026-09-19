@@ -6,6 +6,7 @@ from src.bot.handlers.admin import admin_router
 from src.bot.handlers.chat import chat_router
 from src.bot.middlewares.db import DatabaseSessionMiddleware
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
+from src.bot.middlewares.logging import UpdateLoggingMiddleware, setup_event_logger
 from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.session import async_session_factory
@@ -19,8 +20,14 @@ def create_dispatcher(
     if redis_client is None:
         redis_client = get_redis_client()
 
+    # 安装 aiogram.event 日志增强拦截器
+    setup_event_logger()
+
     dp = Dispatcher()
     dp["redis_client"] = redis_client
+
+    # 0. 全局 Update 上下文追踪中间件：赋能日志输出更丰富的 chat_id, user_id 及事件预览
+    dp.update.outer_middleware(UpdateLoggingMiddleware())
 
     # 1. 数据库 Session 中间件：注入 session 到所有 handler
     dp.update.outer_middleware(DatabaseSessionMiddleware(session_factory))

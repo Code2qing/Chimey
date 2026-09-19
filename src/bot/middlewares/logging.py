@@ -1,0 +1,100 @@
+import logging
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from typing import Any
+
+from aiogram import BaseMiddleware
+from aiogram.types import Update
+
+logger = logging.getLogger(__name__)
+
+# 用于在单个异步 Update 处理协程内传递当前 Update 实例
+current_update_ctx: ContextVar[Update | None] = ContextVar("current_update_ctx", default=None)
+
+
+def extract_update_info(update: Update) -> str:
+    """从 Telegram Update 中提取事件类型、chat_id、user_id 以及可读描述信息"""
+    event = getattr(update, update.event_type, None)
+    if not event:
+        return f"type={update.event_type}"
+
+    # 尝试解析 chat 属性
+    chat = getattr(event, "chat", None)
+    if not chat and hasattr(event, "message") and event.message:
+        chat = getattr(event.message, "chat", None)
+
+    # 尝试解析 user 属性（from_user 或 user）
+    user = getattr(event, "from_user", None) or getattr(event, "user", None)
+
+    parts: list[str] = [f"type={update.event_type}"]
+
+    if chat:
+        chat_desc = f"chat={chat.id}"
+        title = getattr(chat, "title", None) or getattr(chat, "username", None)
+        if title:
+            chat_desc += f"({title})"
+        parts.append(chat_desc)
+
+    if user:
+        user_desc = f"user={user.id}"
+        if getattr(user, "username", None):
+            user_desc += f"(@{user.username})"
+        elif getattr(user, "full_name", None):
+            user_desc += f"({user.full_name})"
+        parts.append(user_desc)
+
+    # 如果是文本类消息，追加简短预览（截取前 20 字符），方便实时排查
+    text = getattr(event, "text", None) or getattr(event, "caption", None)
+    if text:
+        clean_text = text.replace("\n", " ").strip()
+        preview = clean_text[:20] + "..." if len(clean_text) > 20 else clean_text
+        parts.append(f'text="{preview}"')
+
+    return ", ".join(parts)
+
+
+class AiogramEventLogFilter(logging.Filter):
+    """日志过滤器：拦截 aiogram.event 的默认日志并自动丰富附加信息（chat_id, user_id 等）"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # aiogram 默认格式：Update id=%s is %s. Duration %d ms by bot id=%d
+        if (
+            record.name == "aiogram.event"
+            and isinstance(record.args, tuple)
+            and len(record.args) >= 4
+        ):
+            update = current_update_ctx.get()
+            if update:
+                extra_info = extract_update_info(update)
+                update_id, status, duration, bot_id = record.args[:4]
+                record.msg = "Update id=%s [%s] is %s. Duration %d ms by bot id=%d"
+                record.args = (update_id, extra_info, status, duration, bot_id)
+        return True
+
+
+class UpdateLoggingMiddleware(BaseMiddleware):
+    """全局 Update 日志增强中间件：捕获当前协程处理的 Update，向全局提供上下文"""
+
+    async def __call__(
+        self,
+        handler: Callable[[Update, dict[str, Any]], Awaitable[Any]],
+        event: Update,
+        data: dict[str, Any],
+    ) -> Any:
+        token = current_update_ctx.set(event)
+        try:
+            return await handler(event, data)
+        finally:
+            current_update_ctx.reset(token)
+
+
+_filter_installed = False
+
+
+def setup_event_logger() -> None:
+    """初始化 aiogram.event 日志增强拦截器"""
+    global _filter_installed
+    if not _filter_installed:
+        aiogram_event_logger = logging.getLogger("aiogram.event")
+        aiogram_event_logger.addFilter(AiogramEventLogFilter())
+        _filter_installed = True
