@@ -4,6 +4,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 
 from src.bot.utils.sender import (
+    close_unclosed_tags,
     markdown_to_telegram_html,
     safe_send_message,
     split_message_text,
@@ -43,6 +44,53 @@ def test_markdown_to_telegram_html_conversion():
     assert "<code>行内代码</code>" in html_text
     assert '<pre><code class="language-python">' in html_text
     assert '<a href="https://telegram.org">官网</a>' in html_text
+
+
+def test_markdown_to_telegram_html_advanced():
+    # 测试用户真实场景：列表、波浪号、标题加粗
+    user_sample = (
+        "### 1. 外形身材\n"
+        "* **外貌/风格**：身高约 150~153 cm 的可爱萝莉型妹妹；\n"
+        "* **素颜加分**：皮肤滑嫩。\n"
+        "\n"
+        "> 引用内容第一行\n"
+        "> 引用内容第二行\n"
+        "\n"
+        "||剧透内容||\n"
+        "***\n"
+        "***粗斜体*** 与 **粗体** 与 *斜体* 与 _下划线斜体_\n"
+        "下划线变量名 user_id_test 与乘法 2 * 3 = 6 不应破坏"
+    )
+    result = markdown_to_telegram_html(user_sample)
+
+    assert "<b>1. 外形身材</b>" in result
+    assert "• <b>外貌/风格</b>" in result
+    assert "<blockquote>引用内容第一行\n引用内容第二行</blockquote>" in result
+    assert "<tg-spoiler>剧透内容</tg-spoiler>" in result
+    assert "——————" in result
+    assert ("<b><i>粗斜体</i></b>" in result) or ("<i><b>粗斜体</b></i>" in result)
+    assert "<b>粗体</b>" in result
+    assert "<i>斜体</i>" in result
+    assert "<i>下划线斜体</i>" in result
+    assert "user_id_test" in result
+    assert "2 * 3 = 6" in result
+
+
+def test_markdown_to_telegram_html_escaped_characters():
+    # 测试 CommonMark 反斜杠转义原生支持：大模型输出 \* 不应破坏格式，应显示为普通字符 *
+    escaped_md = r"这里是普通星号 \*非斜体\*，普通下划线 \_非斜体\_，以及真正的 **加粗**"
+    result = markdown_to_telegram_html(escaped_md)
+    assert "*非斜体*" in result
+    assert "_非斜体_" in result
+    assert "<b>加粗</b>" in result
+    assert "\\" not in result
+
+
+def test_close_unclosed_tags():
+    # 测试标签截断自闭合保护
+    unclosed = "<b>未闭合加粗<i>未闭合斜体"
+    fixed = close_unclosed_tags(unclosed)
+    assert fixed == "<b>未闭合加粗<i>未闭合斜体</i></b>"
 
 
 @pytest.mark.asyncio

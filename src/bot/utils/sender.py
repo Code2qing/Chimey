@@ -1,15 +1,40 @@
 import html
 import logging
 import re
+from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message
+from markdown_it import MarkdownIt
+from markdown_it.renderer import RendererHTML
+from markdown_it.token import Token
 
-MAX_MESSAGE_LENGTH = 4096
+MAX_MESSAGE_LENGTH = 4000
 
 
 logger = logging.getLogger(__name__)
+
+
+def close_unclosed_tags(html_text: str) -> str:
+    """自动闭合未配对的 HTML 标签，防止因截断或漏标导致 Telegram 报 400 Bad Request"""
+    tag_pattern = re.compile(r"<(/?)([a-zA-Z0-9-]+)(?:\s+[^>]*)?>")
+    stack: list[str] = []
+
+    for m in tag_pattern.finditer(html_text):
+        is_closing, tag_name = m.group(1), m.group(2).lower()
+        if not is_closing:
+            stack.append(tag_name)
+        else:
+            if tag_name in stack:
+                for i in range(len(stack) - 1, -1, -1):
+                    if stack[i] == tag_name:
+                        stack.pop(i)
+                        break
+
+    for unclosed_tag in reversed(stack):
+        html_text += f"</{unclosed_tag}>"
+    return html_text
 
 
 def split_message_text(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str]:
@@ -57,76 +82,162 @@ def split_message_text(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[
     return chunks if chunks else [text[:max_length]]
 
 
-def markdown_to_telegram_html(text: str) -> str:
-    """将标准 GitHub 风格 Markdown 转换为 Telegram 官方兼容的 HTML 格式
+class TelegramHTMLRenderer(RendererHTML):
+    r"""基于 markdown-it-py 规范化抽象语法树（AST）的 Telegram 专属 HTML 渲染器
 
-    Telegram 的 Markdown/MarkdownV2 语法极其严苛且极易报错（如未转义的点号或下划线）。
-    转换为 HTML 模式是 Telegram 官方 Bot 生态中最稳定、表现力最丰富的排版方式。
+    1. 严格遵循 CommonMark 规范，原生自动处理各类反斜杠转义（如 \* 还原为纯字符 *，不破坏排版）；
+    2. 只输出 Telegram 官方 Bot API 白名单允许的 HTML 子集标签（<b>, <i>, <s>, <u>, <code>, <pre>, <blockquote>, <a>, <tg-spoiler>）；
+    3. 避免生成未受支持的网页标签（如 <p>, <ul>, <li>, <h1> 等），防止 Telegram 报 400 实体解析异常。
     """
+
+    def __init__(self, parser: Any = None) -> None:
+        super().__init__(parser)
+        self.list_stack: list[str | int] = []
+
+    def render(self, tokens: list[Token], options: Any, env: Any) -> str:
+        self.list_stack = []
+        result = super().render(tokens, options, env)
+        # 清除 blockquote 标签前多余的段落末尾换行
+        result = re.sub(r"\s+</blockquote>", "</blockquote>", result)
+        result = re.sub(r"\n{3,}", "\n\n", result).strip()
+        return result
+
+    def paragraph_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return ""
+
+    def paragraph_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "\n" if self.list_stack else "\n\n"
+
+    def heading_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "<b>"
+
+    def heading_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</b>\n\n"
+
+    def bullet_list_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        self.list_stack.append("bullet")
+        return ""
+
+    def bullet_list_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        self.list_stack.pop()
+        return "\n" if not self.list_stack else ""
+
+    def ordered_list_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        start = tokens[idx].attrs.get("start", 1) if tokens[idx].attrs else 1
+        try:
+            start_num = int(start)
+        except (ValueError, TypeError):
+            start_num = 1
+        self.list_stack.append(start_num)
+        return ""
+
+    def ordered_list_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        self.list_stack.pop()
+        return "\n" if not self.list_stack else ""
+
+    def list_item_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        indent_level = len(self.list_stack) - 1
+        indent = "  " * indent_level if indent_level > 0 else ""
+        if not self.list_stack:
+            return "• "
+        curr = self.list_stack[-1]
+        if curr == "bullet":
+            prefix = "• "
+        else:
+            prefix = f"{curr}. "
+            self.list_stack[-1] = int(curr) + 1
+        return f"{indent}{prefix}"
+
+    def list_item_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return ""
+
+    def blockquote_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "<blockquote>"
+
+    def blockquote_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</blockquote>\n\n"
+
+    def hr(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "——————\n\n"
+
+    def code_inline(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return f"<code>{html.escape(tokens[idx].content)}</code>"
+
+    def fence(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        token = tokens[idx]
+        info = token.info.strip() if token.info else ""
+        lang = info.split()[0] if info else ""
+        code = html.escape(token.content.rstrip("\n"))
+        if lang:
+            return f'<pre><code class="language-{lang}">{code}</code></pre>\n\n'
+        return f"<pre>{code}</pre>\n\n"
+
+    def code_block(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return self.fence(tokens, idx, options, env)
+
+    def strong_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "<b>"
+
+    def strong_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</b>"
+
+    def em_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "<i>"
+
+    def em_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</i>"
+
+    def s_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "<s>"
+
+    def s_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</s>"
+
+    def link_open(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        attrs = dict(tokens[idx].attrs) if tokens[idx].attrs else {}
+        href = attrs.get("href", "")
+        escaped_href = html.escape(href, quote=True)
+        return f'<a href="{escaped_href}">'
+
+    def link_close(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "</a>"
+
+    def softbreak(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "\n"
+
+    def hardbreak(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return "\n"
+
+    def text(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return html.escape(tokens[idx].content)
+
+    def html_inline(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        content = tokens[idx].content
+        if content.startswith("<tg-spoiler>") or content.startswith("</tg-spoiler>"):
+            return content
+        return html.escape(content)
+
+    def html_block(self, tokens: list[Token], idx: int, options: Any, env: Any) -> str:
+        return html.escape(tokens[idx].content) + "\n\n"
+
+
+_telegram_md_parser = (
+    MarkdownIt("commonmark", renderer_cls=TelegramHTMLRenderer)
+    .enable("strikethrough")
+)
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """使用 markdown-it-py 官方标准 AST 解析引擎将 Markdown 转换为 Telegram 规范 HTML"""
     if not text:
         return ""
 
-    # 1. 抽取并保护多行代码块 ```lang\ncode```
-    code_blocks: list[str] = []
+    # 支持 Markdown 剧透标记 ||spoiler|| 为 Telegram 原生标签 <tg-spoiler>
+    text = re.sub(r"\|\|(.+?)\|\|", r"<tg-spoiler>\1</tg-spoiler>", text)
 
-    def _code_block_sub(match: re.Match) -> str:
-        lang = match.group(1) or ""
-        code = match.group(2)
-        idx = len(code_blocks)
-        escaped_code = html.escape(code.strip("\n"))
-        if lang:
-            tag = f'<pre><code class="language-{lang}">{escaped_code}</code></pre>'
-        else:
-            tag = f"<pre>{escaped_code}</pre>"
-        code_blocks.append(tag)
-        return f"\x00CB{idx}\x00"
-
-    text = re.sub(
-        r"```([a-zA-Z0-9_-]*)\n?(.*?)```",
-        _code_block_sub,
-        text,
-        flags=re.DOTALL,
-    )
-
-    # 2. 抽取并保护单行行内代码 `code`
-    inline_codes: list[str] = []
-
-    def _inline_code_sub(match: re.Match) -> str:
-        code = match.group(1)
-        idx = len(inline_codes)
-        tag = f"<code>{html.escape(code)}</code>"
-        inline_codes.append(tag)
-        return f"\x00IC{idx}\x00"
-
-    text = re.sub(r"`([^`\n]+)`", _inline_code_sub, text)
-
-    # 3. 对正文文本中剩余的特殊 HTML 字符进行安全转义
-    text = html.escape(text)
-
-    # 4. 转换标题 (#, ##, ### 等转换为加粗标题)
-    text = re.sub(r"^(#{1,6})\s+(.+)$", r"<b>\2</b>", text, flags=re.MULTILINE)
-
-    # 5. 转换粗体 **text** 或 __text__
-    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
-    text = re.sub(r"__(.+?)__", r"<b>\1</b>", text)
-
-    # 6. 转换删除线 ~~text~~
-    text = re.sub(r"~~(.+?)~~", r"<s>\1</s>", text)
-
-    # 7. 转换链接 [text](url)
-    text = re.sub(
-        r"\[(.+?)\]\((https?://[^\s)]+)\)",
-        r'<a href="\2">\1</a>',
-        text,
-    )
-
-    # 8. 还原代码块
-    for i, cb in enumerate(code_blocks):
-        text = text.replace(f"\x00CB{i}\x00", cb)
-    for i, ic in enumerate(inline_codes):
-        text = text.replace(f"\x00IC{i}\x00", ic)
-
-    return text
+    rendered = _telegram_md_parser.render(text)
+    # 最后做未配对标签自闭合防御
+    return close_unclosed_tags(rendered)
 
 
 async def safe_send_message(

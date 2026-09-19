@@ -110,7 +110,7 @@ async def handle_agent_chat(
             chat_id=chat_id,
             text=reply_content,
             reply_to_message_id=message.message_id,
-            parse_mode="Markdown",
+            parse_mode="HTML",
         )
     finally:
         typing_task.cancel()
