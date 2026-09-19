@@ -6,8 +6,9 @@ services:
     image: pgvector/pgvector:pg16
     container_name: memoflow-postgres
     restart: unless-stopped
-    ports:
-      - "5432:5432"
+    # 仅在 Docker 内部网络通信，不向宿主机暴露端口（如需宿主机客户端调试直连可取消注释）
+    # ports:
+    #   - "5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -28,8 +29,9 @@ services:
     container_name: memoflow-redis
     restart: unless-stopped
     command: redis-server --appendonly yes
-    ports:
-      - "6379:6379"
+    # 仅在 Docker 内部网络通信，不向宿主机暴露端口
+    # ports:
+    #   - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
