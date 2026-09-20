@@ -61,10 +61,14 @@ class MemoryService:
         session: AsyncSession,
         chat_id: int,
         reply_to_message_id: int | None = None,
+        current_message_id: int | None = None,
         timezone_str: str = "Asia/Shanghai",
         bot_id: int | None = None,
     ) -> list[dict[str, str]]:
-        """整合 Reply 引用链树与最近对话流水，合并去重后组装为 LLM 对话上下文（时区感知本地化）"""
+        """整合 Reply 引用链树与最近对话流水，合并去重后组装为 LLM 对话上下文（时区感知本地化）
+
+        自动排除当前正在处理的提问消息 (current_message_id)，彻底防止因异步入库竞态导致 Prompt 中出现重复提问。
+        """
         msg_map: dict[int, dict[str, Any]] = {}
 
         # 1. 如果有回复链，优先提取递归树
@@ -80,10 +84,14 @@ class MemoryService:
         for item in recent_msgs:
             msg_map[item["message_id"]] = item
 
-        # 3. 按时间正序重排
+        # 3. 严格剔除当前提问消息本身（当前提问由 AgentService 在末尾作为唯一最新 user 消息传入）
+        if current_message_id:
+            msg_map.pop(current_message_id, None)
+
+        # 4. 按时间正序重排
         sorted_items = sorted(msg_map.values(), key=lambda x: x["created_at"])
 
-        # 4. 组装为标准 OpenAI messages 字典列表，清晰区分普通群友、外部Bot与本助手三类角色
+        # 5. 组装为标准 OpenAI messages 字典列表，清晰区分普通群友、外部Bot与本助手三类角色
         context_messages: list[dict[str, str]] = []
         for item in sorted_items:
             timestamp_str = format_datetime_for_chat(item["created_at"], timezone_str)

@@ -119,8 +119,8 @@ def rate_limit_and_lock(
             if not message or not hasattr(message, "chat"):
                 return await func(*args, **kwargs)
 
-            # 2. 获取 Redis 客户端与上下文 ID
-            client = redis_client or get_redis_client()
+            # 2. 获取 Redis 客户端与上下文 ID (优先读取 kwargs 中的 redis_client 依赖注入，其次使用装饰器配置或全局单例)
+            client = kwargs.get("redis_client") or redis_client or get_redis_client()
             chat_id = message.chat.id
             user_id = message.from_user.id if message.from_user else 0
 

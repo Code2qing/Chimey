@@ -84,7 +84,7 @@ async def handle_agent_chat(
     mem_svc = memory_service or MemoryService()
     agt_svc = agent_service or AgentService()
 
-    # 递归装配工作记忆（最近流水 + 回复溯源树，透传 bot_id 精准区分三类角色）
+    # 递归装配工作记忆（最近流水 + 回复溯源树，剔除当前提问并透传 bot_id 精准区分角色）
     target_reply_id = (
         message.reply_to_message.message_id if message.reply_to_message else None
     )
@@ -92,6 +92,7 @@ async def handle_agent_chat(
         session=session,
         chat_id=chat_id,
         reply_to_message_id=target_reply_id,
+        current_message_id=message.message_id,
         timezone_str=timezone_str,
         bot_id=bot_info.id,
     )

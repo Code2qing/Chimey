@@ -95,3 +95,38 @@ async def test_memory_build_working_memory_with_self_bot():
     # 4. 普通用户
     assert context[3]["role"] == "user"
     assert "Bob: 收到谢谢" in context[3]["content"]
+
+
+@pytest.mark.asyncio
+async def test_memory_filters_current_message_id():
+    """测试 build_working_memory 能够精准过滤掉当前正在处理的提问消息，防止 Prompt 重复"""
+    mock_session = AsyncMock()
+
+    t1 = datetime(2026, 9, 18, 10, 0, 0)
+    t2 = datetime(2026, 9, 18, 10, 1, 0)
+    t3 = datetime(2026, 9, 18, 10, 2, 0)
+
+    # 模拟 IngestionWorker 极速落库：messages 表里已经有了当前触发提问的消息 (message_id: 103)
+    msg1 = MagicMock(id=1, message_id=101, user_id=1, full_name="Alice", username="alice", text="历史问题", created_at=t1, is_bot=False, is_self=False)
+    msg2 = MagicMock(id=2, message_id=102, user_id=999, full_name="Memoflow", username="memoflow", text="历史回答", created_at=t2, is_bot=True, is_self=True)
+    msg3 = MagicMock(id=3, message_id=103, user_id=2, full_name="Bob", username="bob", text="当前最新提问", created_at=t3, is_bot=False, is_self=False)
+
+    recent_res = MagicMock()
+    recent_res.scalars.return_value.all.return_value = [msg3, msg2, msg1]
+    mock_session.execute.return_value = recent_res
+
+    service = MemoryService()
+    # 指定 current_message_id=103
+    context = await service.build_working_memory(
+        session=mock_session,
+        chat_id=123,
+        reply_to_message_id=None,
+        current_message_id=103,
+        bot_id=999,
+    )
+
+    # 验证 msg3 (message_id: 103) 被严格剔除，只保留之前的真实历史
+    assert len(context) == 2
+    assert "历史问题" in context[0]["content"]
+    assert "历史回答" in context[1]["content"]
+    assert not any("当前最新提问" in item["content"] for item in context)

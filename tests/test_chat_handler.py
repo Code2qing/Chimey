@@ -7,7 +7,7 @@ from src.bot.handlers.chat import handle_agent_chat
 
 
 @pytest.mark.asyncio
-async def test_handle_agent_chat_pushes_bot_reply_to_stream():
+async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
     # 构造用户输入消息
     message = MagicMock()
     message.chat.type = "supergroup"
@@ -35,9 +35,6 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream():
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
 
-    # 构造 mock redis
-    mock_redis = AsyncMock()
-
     # 模拟 safe_send_message 返回发送成功的 bot message
     bot_sent_msg = MagicMock()
     bot_sent_msg.chat.id = -100123456789
@@ -64,25 +61,26 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream():
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
-            redis_client=mock_redis,
+            redis_client=fake_redis,
         )
 
         # 验证发送成功
         mock_send.assert_called_once()
 
-        # 验证透传了 bot_id=999 给 build_working_memory
+        # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
         mock_mem_svc.build_working_memory.assert_called_once_with(
             session=mock_session,
             chat_id=-100123456789,
             reply_to_message_id=None,
+            current_message_id=1001,
             timezone_str="Asia/Shanghai",
             bot_id=999,
         )
 
         # 验证机器人自身的消息被推入 Redis Stream
-        mock_redis.xadd.assert_called_once()
-        stream_key, stream_data = mock_redis.xadd.call_args[0]
-        assert stream_key == "tg:stream:messages"
+        assert "tg:stream:messages" in fake_redis.streams
+        assert len(fake_redis.streams["tg:stream:messages"]) == 1
+        _, stream_data = fake_redis.streams["tg:stream:messages"][0]
         assert stream_data["chat_id"] == "-100123456789"
         assert stream_data["message_id"] == "1002"
         assert stream_data["reply_to_message_id"] == "1001"
