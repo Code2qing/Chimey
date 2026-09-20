@@ -112,7 +112,8 @@ async def test_ingestion_worker_process_batch(fake_redis):
             "media_type": "text",
             "media_meta": "{}",
             "created_at": "2026-09-18T10:00:00",
-            "is_bot_reply": "0",
+            "is_bot": "0",
+            "is_self": "0",
         },
     )
 

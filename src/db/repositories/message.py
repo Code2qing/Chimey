@@ -40,18 +40,18 @@ class MessageRepository(BaseRepository[Message]):
             """
             WITH RECURSIVE reply_tree AS (
                 SELECT id, chat_id, message_id, user_id, full_name, text, media_type,
-                       reply_to_message_id, created_at, is_bot_reply, 1 AS depth
+                       reply_to_message_id, created_at, is_bot, is_self, 1 AS depth
                 FROM messages
                 WHERE chat_id = :chat_id AND message_id = :target_message_id
                 UNION ALL
                 SELECT m.id, m.chat_id, m.message_id, m.user_id, m.full_name, m.text,
-                       m.media_type, m.reply_to_message_id, m.created_at, m.is_bot_reply, rt.depth + 1
+                       m.media_type, m.reply_to_message_id, m.created_at, m.is_bot, m.is_self, rt.depth + 1
                 FROM messages m
                 INNER JOIN reply_tree rt ON m.chat_id = rt.chat_id AND m.message_id = rt.reply_to_message_id
                 WHERE rt.depth < :max_depth
             )
             SELECT id, chat_id, message_id, user_id, full_name, text, media_type,
-                   reply_to_message_id, created_at, is_bot_reply, depth
+                   reply_to_message_id, created_at, is_bot, is_self, depth
             FROM reply_tree
             ORDER BY depth DESC, created_at ASC;
             """
@@ -73,7 +73,8 @@ class MessageRepository(BaseRepository[Message]):
                 "speaker": r.full_name,
                 "text": r.text,
                 "created_at": r.created_at,
-                "is_bot_reply": r.is_bot_reply,
+                "is_bot": r.is_bot,
+                "is_self": r.is_self,
             }
             for r in rows
         ]
@@ -102,7 +103,8 @@ class MessageRepository(BaseRepository[Message]):
                 "speaker": m.full_name or m.username or "Unknown",
                 "text": m.text,
                 "created_at": m.created_at,
-                "is_bot_reply": m.is_bot_reply,
+                "is_bot": m.is_bot,
+                "is_self": m.is_self,
             }
             for m in messages
         ]

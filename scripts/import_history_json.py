@@ -304,7 +304,8 @@ def parse_telegram_message(
         "media_type": media_type,
         "media_meta": media_meta,
         "created_at": created_at,
-        "is_bot_reply": False,
+        "is_bot": False,
+        "is_self": False,
         "chunked": False,
     }
 

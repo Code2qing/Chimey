@@ -76,5 +76,6 @@ async def test_userbot_listener_routing(fake_redis):
     _, fields = fake_redis.streams["tg:stream:messages"][0]
     assert fields["chat_id"] == str(chat_id)
     assert fields["text"] == "Message from external bot"
-    assert fields["is_bot_reply"] == "1"
+    assert fields["is_bot"] == "1"
+    assert fields["is_self"] == "0"
     assert '"is_external_bot": true' in fields["media_meta"].lower()

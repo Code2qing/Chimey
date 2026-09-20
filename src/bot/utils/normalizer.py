@@ -1,9 +1,12 @@
+import json
 from typing import Any
 
 from aiogram.types import Message as TgMessage
 
 
-def extract_message_payload(event: TgMessage) -> dict[str, Any]:
+def extract_message_payload(
+    event: TgMessage, is_self: bool = False
+) -> dict[str, Any]:
     """提取 Telegram 消息并标准化为持久化字典格式，支持富媒体与转发多模态元数据提取"""
     media_type = "text"
     text = event.text or event.caption or ""
@@ -68,5 +71,19 @@ def extract_message_payload(event: TgMessage) -> dict[str, Any]:
         "media_type": media_type,
         "media_meta": media_meta,
         "created_at": event.date.isoformat(),
-        "is_bot_reply": "1" if from_user and from_user.is_bot else "0",
+        "is_bot": "1" if (from_user and from_user.is_bot) or is_self else "0",
+        "is_self": "1" if is_self else "0",
     }
+
+
+def serialize_stream_payload(payload: dict[str, Any]) -> dict[str, str]:
+    """将标准化消息字典序列化为 Redis Stream 兼容的纯字符串键值映射（纯数据处理，无网络I/O）"""
+    stream_data: dict[str, str] = {}
+    for k, v in payload.items():
+        if isinstance(v, (dict, list)):
+            stream_data[k] = json.dumps(v, ensure_ascii=False)
+        elif isinstance(v, str):
+            stream_data[k] = v
+        else:
+            stream_data[k] = str(v)
+    return stream_data

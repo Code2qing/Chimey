@@ -56,14 +56,16 @@ async def test_message_repository_operations():
     mock_session.execute.assert_called_once()
 
     # get_reply_tree
-    row1 = MagicMock(id=1, message_id=10, full_name="Alice", text="Root", created_at=datetime.now(UTC), is_bot_reply=False)
+    row1 = MagicMock(id=1, message_id=10, full_name="Alice", text="Root", created_at=datetime.now(UTC), is_bot=False, is_self=False)
     mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[row1]))
     tree = await repo.get_reply_tree(mock_session, 123, 10)
     assert len(tree) == 1
     assert tree[0]["speaker"] == "Alice"
+    assert tree[0]["is_bot"] is False
+    assert tree[0]["is_self"] is False
 
     # get_recent_messages
-    msg1 = MagicMock(id=1, message_id=10, full_name="Alice", username="alice", text="Recent", created_at=datetime.now(UTC), is_bot_reply=False)
+    msg1 = MagicMock(id=1, message_id=10, full_name="Alice", username="alice", text="Recent", created_at=datetime.now(UTC), is_bot=False, is_self=False)
     mock_session.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg1]))))
     recent = await repo.get_recent_messages(mock_session, 123, 10)
     assert len(recent) == 1

@@ -92,7 +92,8 @@ class Message(Base):
         JSONB, default=dict, nullable=False
     )  # 存储 file_id, file_name, mime_type, forward 等
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    is_bot_reply: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_bot: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_self: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     chunked: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )  # 标记是否已被 ChunkerWorker 聚合分块

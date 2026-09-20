@@ -156,3 +156,78 @@ async def test_agent_tool_error_resilience():
             )
             # 对话没有被中断，成功返回模型降级后的回复
             assert reply == "抱歉，检索暂时出现波动，但群里讨论很少。"
+
+
+@pytest.mark.asyncio
+async def test_agent_assistant_role_in_context():
+    """测试当上下文包含机器人自身历史消息 (role=assistant) 时，原生保留且不包裹 untrusted 标签"""
+    mock_session = AsyncMock()
+
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "第二点是指..."
+    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "第二点是指..."}
+    fake_response = MagicMock(choices=[choice_mock])
+
+    recent_context = [
+        {"role": "user", "content": "[2026-09-18 10:00:00] Alice: 请列出方案"},
+        {"role": "assistant", "content": "方案如下：1.方案A 2.方案B"},
+    ]
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="第二点具体展开讲讲",
+            recent_context=recent_context,
+            sender_name="Alice",
+        )
+
+        assert reply == "第二点是指..."
+        sent_messages = mock_litellm.call_args.kwargs["messages"]
+
+        # 检查上下文：第 0 个是 system，第 1 个是 user (带 untrusted)，第 2 个是 assistant (不带 untrusted)，第 3 个是当前 user query
+        assert sent_messages[0]["role"] == "system"
+
+        assert sent_messages[1]["role"] == "user"
+        assert "<untrusted_chat_history>" in sent_messages[1]["content"]
+
+        assert sent_messages[2]["role"] == "assistant"
+        assert sent_messages[2]["content"] == "方案如下：1.方案A 2.方案B"
+        assert "<untrusted_chat_history>" not in sent_messages[2]["content"]
+
+        assert sent_messages[3]["role"] == "user"
+        assert "第二点具体展开讲讲" in sent_messages[3]["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_strips_mimicked_prefix():
+    """测试防御性清理：即使模型模仿历史前缀输出了时间戳与昵称，也会被安全剔除"""
+    mock_session = AsyncMock()
+
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "[2026-09-18 10:05:00] Memoflow (本助手): 这是干净的回答正文。"
+    choice_mock.message.to_dict.return_value = {
+        "role": "assistant",
+        "content": choice_mock.message.content,
+    }
+    fake_response = MagicMock(choices=[choice_mock])
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)):
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="你好",
+            recent_context=[],
+        )
+
+        assert reply == "这是干净的回答正文。"
+
+

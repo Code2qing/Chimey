@@ -1,0 +1,91 @@
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.bot.handlers.chat import handle_agent_chat
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_pushes_bot_reply_to_stream():
+    # 构造用户输入消息
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 1001
+    message.text = "@test_bot 帮我总结一下"
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+
+    # 构造 Bot
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    # 构造 Session 与 Service mocks
+    mock_session = AsyncMock()
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = "这是我的回答内容。"
+
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    # 构造 mock redis
+    mock_redis = AsyncMock()
+
+    # 模拟 safe_send_message 返回发送成功的 bot message
+    bot_sent_msg = MagicMock()
+    bot_sent_msg.chat.id = -100123456789
+    bot_sent_msg.chat.title = "Test Group"
+    bot_sent_msg.message_id = 1002
+    bot_sent_msg.from_user = MagicMock(id=999, full_name="Test Bot", username="test_bot", is_bot=True)
+    bot_sent_msg.text = "这是我的回答内容。"
+    bot_sent_msg.caption = None
+    bot_sent_msg.photo = None
+    bot_sent_msg.document = None
+    bot_sent_msg.voice = None
+    bot_sent_msg.sticker = None
+    bot_sent_msg.video = None
+    bot_sent_msg.forward_origin = None
+    bot_sent_msg.reply_to_message = message
+    bot_sent_msg.date = datetime(2026, 9, 18, 12, 0, 0)
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])) as mock_send, \
+         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+
+        await handle_agent_chat(
+            message=message,
+            session=mock_session,
+            agent_service=mock_agent_svc,
+            memory_service=mock_mem_svc,
+            chat_repo=mock_chat_repo,
+            redis_client=mock_redis,
+        )
+
+        # 验证发送成功
+        mock_send.assert_called_once()
+
+        # 验证透传了 bot_id=999 给 build_working_memory
+        mock_mem_svc.build_working_memory.assert_called_once_with(
+            session=mock_session,
+            chat_id=-100123456789,
+            reply_to_message_id=None,
+            timezone_str="Asia/Shanghai",
+            bot_id=999,
+        )
+
+        # 验证机器人自身的消息被推入 Redis Stream
+        mock_redis.xadd.assert_called_once()
+        stream_key, stream_data = mock_redis.xadd.call_args[0]
+        assert stream_key == "tg:stream:messages"
+        assert stream_data["chat_id"] == "-100123456789"
+        assert stream_data["message_id"] == "1002"
+        assert stream_data["reply_to_message_id"] == "1001"
+        assert stream_data["is_bot"] == "1"
+        assert stream_data["is_self"] == "1"
+        assert stream_data["text"] == "这是我的回答内容。"

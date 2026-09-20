@@ -102,7 +102,8 @@ class TelethonUserbotListener:
                 "media_type": media_type,
                 "media_meta": json.dumps(media_meta, ensure_ascii=False),
                 "created_at": event.date.isoformat(),
-                "is_bot_reply": is_bot,
+                "is_bot": is_bot,
+                "is_self": "0",
             }
 
             # 统一推入同一个 Redis Stream，复用批量持久化流水线

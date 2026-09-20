@@ -33,7 +33,8 @@ def test_extract_plain_text():
     assert payload["full_name"] == "Alice Wonder"
     assert payload["text"] == "Hello world"
     assert payload["media_type"] == "text"
-    assert payload["is_bot_reply"] == "0"
+    assert payload["is_bot"] == "0"
+    assert payload["is_self"] == "0"
 
 
 def test_extract_photo_with_caption():
@@ -118,3 +119,29 @@ def test_extract_voice_and_reply():
     assert payload["text"] == "[语音留言]"
     assert payload["reply_to_message_id"] == "101"
     assert payload["media_meta"]["duration"] == 15
+
+
+def test_extract_self_bot_reply():
+    event = MagicMock()
+    event.chat.id = -100123456789
+    event.chat.title = "Test Group"
+    event.message_id = 105
+    event.from_user.id = 99999
+    event.from_user.username = "memoflow_bot"
+    event.from_user.full_name = "Memoflow"
+    event.from_user.is_bot = True
+    event.reply_to_message = MagicMock(message_id=101)
+    event.text = "Hello, this is my answer"
+    event.caption = None
+    event.photo = None
+    event.document = None
+    event.voice = None
+    event.sticker = None
+    event.video = None
+    event.forward_origin = None
+    event.date = datetime(2026, 9, 18, 12, 20, 0)
+
+    payload = extract_message_payload(event, is_self=True)
+    assert payload["is_bot"] == "1"
+    assert payload["is_self"] == "1"
+    assert payload["reply_to_message_id"] == "101"

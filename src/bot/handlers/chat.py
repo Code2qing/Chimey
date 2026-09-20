@@ -1,6 +1,7 @@
 import asyncio
 import re
 
+import redis.asyncio as aioredis
 from aiogram import Bot, Router
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.bot.filters.invocation import BotInvocationFilter
 from src.bot.utils.sender import safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
+from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
 )
@@ -15,6 +17,7 @@ from src.db.repositories import (
     chat_repo as default_chat_repo,
 )
 from src.services.agent import AgentService
+from src.services.ingestion import push_message_to_stream
 from src.services.memory import MemoryService
 
 chat_router = Router(name="chat_router")
@@ -48,6 +51,7 @@ async def handle_agent_chat(
     agent_service: AgentService | None = None,
     memory_service: MemoryService | None = None,
     chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
 ) -> None:
     """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得并发锁且在限流阈值内）
 
@@ -80,7 +84,7 @@ async def handle_agent_chat(
     mem_svc = memory_service or MemoryService()
     agt_svc = agent_service or AgentService()
 
-    # 递归装配工作记忆（最近流水 + 回复溯源树）
+    # 递归装配工作记忆（最近流水 + 回复溯源树，透传 bot_id 精准区分三类角色）
     target_reply_id = (
         message.reply_to_message.message_id if message.reply_to_message else None
     )
@@ -89,6 +93,7 @@ async def handle_agent_chat(
         chat_id=chat_id,
         reply_to_message_id=target_reply_id,
         timezone_str=timezone_str,
+        bot_id=bot_info.id,
     )
 
     sender = message.from_user
@@ -109,13 +114,25 @@ async def handle_agent_chat(
             sender_name=sender_name,
         )
 
-        await safe_send_message(
+        sent_messages = await safe_send_message(
             bot=bot,
             chat_id=chat_id,
             text=reply_content,
             reply_to_message_id=message.message_id,
             parse_mode="HTML",
         )
+
+        # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库，实现上下文与 Reply 链闭环
+        if sent_messages:
+            r = redis_client or get_redis_client()
+            for idx, sent_msg in enumerate(sent_messages):
+                fallback_reply_id = message.message_id if idx == 0 else None
+                await push_message_to_stream(
+                    redis_client=r,
+                    message=sent_msg,
+                    is_self=True,
+                    reply_to_message_id=fallback_reply_id,
+                )
     finally:
         typing_task.cancel()
         try:

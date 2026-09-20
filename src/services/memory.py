@@ -62,6 +62,7 @@ class MemoryService:
         chat_id: int,
         reply_to_message_id: int | None = None,
         timezone_str: str = "Asia/Shanghai",
+        bot_id: int | None = None,
     ) -> list[dict[str, str]]:
         """整合 Reply 引用链树与最近对话流水，合并去重后组装为 LLM 对话上下文（时区感知本地化）"""
         msg_map: dict[int, dict[str, Any]] = {}
@@ -82,15 +83,28 @@ class MemoryService:
         # 3. 按时间正序重排
         sorted_items = sorted(msg_map.values(), key=lambda x: x["created_at"])
 
-        # 4. 组装为标准 OpenAI messages 字典列表
+        # 4. 组装为标准 OpenAI messages 字典列表，清晰区分普通群友、外部Bot与本助手三类角色
         context_messages: list[dict[str, str]] = []
         for item in sorted_items:
-            role = "user"
             timestamp_str = format_datetime_for_chat(item["created_at"], timezone_str)
             speaker = item["speaker"]
-            if item.get("is_bot_reply"):
-                speaker = f"{speaker} [Bot]"
-            content = f"[{timestamp_str}] {speaker}: {item['text']}"
+            is_self = bool(
+                item.get("is_self")
+                or (bot_id is not None and item.get("user_id") == bot_id)
+            )
+            is_bot = bool(item.get("is_bot") or item.get("is_bot_reply"))
+
+            if is_self:
+                role = "assistant"
+                content = f"[{timestamp_str}] {speaker} (本助手): {item['text']}"
+            elif is_bot:
+                role = "user"
+                speaker = f"{speaker} [外部Bot]"
+                content = f"[{timestamp_str}] {speaker}: {item['text']}"
+            else:
+                role = "user"
+                content = f"[{timestamp_str}] {speaker}: {item['text']}"
+
             context_messages.append({"role": role, "content": content})
 
         return context_messages

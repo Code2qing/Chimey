@@ -1,4 +1,3 @@
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -7,7 +6,7 @@ from aiogram import BaseMiddleware
 from aiogram.types import Message
 
 from src.bot.utils.chat_status import is_chat_active
-from src.bot.utils.normalizer import extract_message_payload
+from src.services.ingestion import push_message_to_stream
 
 
 class RedisStreamIngestionMiddleware(BaseMiddleware):
@@ -40,17 +39,12 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
                 # 由 Userbot 负责入库，Bot 接入层跳过防重
                 return await handler(event, data)
 
-            payload = extract_message_payload(event)
-            stream_data = {}
-            for k, v in payload.items():
-                if isinstance(v, (dict, list)):
-                    stream_data[k] = json.dumps(v, ensure_ascii=False)
-                elif isinstance(v, str):
-                    stream_data[k] = v
-                else:
-                    stream_data[k] = str(v)
-
-            # 极速写入 Redis Stream (<1ms)，依赖 Redis AOF 磁盘持久化保障
-            await self.redis.xadd(self.stream_key, stream_data)
+            # 极速推入 Redis Stream (<1ms)，依赖 Redis AOF 磁盘持久化保障
+            await push_message_to_stream(
+                redis_client=self.redis,
+                message=event,
+                stream_key=self.stream_key,
+                is_self=False,
+            )
 
         return await handler(event, data)

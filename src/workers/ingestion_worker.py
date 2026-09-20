@@ -134,7 +134,11 @@ class StreamIngestionWorker:
                     "media_type": fields.get("media_type", "text"),
                     "media_meta": media_meta,
                     "created_at": datetime.fromisoformat(fields["created_at"]),
-                    "is_bot_reply": fields.get("is_bot_reply") in ("1", "True", True),
+                    "is_bot": (
+                        fields.get("is_bot") in ("1", "True", True)
+                        or fields.get("is_bot_reply") in ("1", "True", True)
+                    ),
+                    "is_self": fields.get("is_self") in ("1", "True", True),
                     "chunked": False,
                 })
 

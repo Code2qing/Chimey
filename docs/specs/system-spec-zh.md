@@ -172,7 +172,8 @@ class Message(Base):
     media_type: Mapped[str] = mapped_column(String(32), default="text", nullable=False)  # text, photo, document, voice, video, sticker
     media_meta: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)  # 存储 file_id, file_name, mime_type, forward 等
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    is_bot_reply: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_bot: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # 发言者是否为任意 Telegram Bot
+    is_self: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # 标记是否为本智能体自身发出的回复
     chunked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # 标记是否已被 ChunkerWorker 聚合分块
 
     chat: Mapped["Chat"] = relationship(back_populates="messages")
@@ -266,7 +267,8 @@ def extract_message_payload(event: TgMessage) -> Dict[str, Any]:
         "media_type": media_type,
         "media_meta": media_meta,
         "created_at": event.date.isoformat(),
-        "is_bot_reply": "1" if event.from_user.is_bot else "0"
+        "is_bot": "1" if event.from_user.is_bot else "0",
+        "is_self": "0",
     }
 ```
 
@@ -362,7 +364,8 @@ class StreamIngestionWorker:
                             "media_type": fields.get("media_type", "text"),
                             "media_meta": media_meta,
                             "created_at": datetime.fromisoformat(fields["created_at"]),
-                            "is_bot_reply": fields.get("is_bot_reply") == "1",
+                            "is_bot": fields.get("is_bot") == "1",
+                            "is_self": fields.get("is_self") == "1",
                             "chunked": False
                         })
 
@@ -472,7 +475,8 @@ class TelethonUserbotListener:
                 "media_type": media_type,
                 "media_meta": media_meta,
                 "created_at": event.date.isoformat(),
-                "is_bot_reply": is_bot
+                "is_bot": is_bot,
+                "is_self": "0",
             }
 
             # 统一推入同一个 Redis Stream，完全复用后端的批量持久化流水线
