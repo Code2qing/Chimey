@@ -43,6 +43,7 @@ class AgentService:
         api_base: str = settings.LLM_API_BASE,
         api_key: str = settings.LLM_API_KEY,
         max_iterations: int = settings.LLM_MAX_ITERATIONS,
+        reasoning_effort: str | None = settings.LLM_REASONING_EFFORT,
         search_service: HybridSearchService | None = None,
     ):
         # LiteLLM Provider 格式防呆：若未带 "/" 且配置了自定义兼容 API Base，自动补全 "openai/"
@@ -58,6 +59,7 @@ class AgentService:
         self.api_base = api_base
         self.api_key = api_key
         self.max_iterations = max_iterations
+        self.reasoning_effort = reasoning_effort
         self.search_service = search_service
 
     async def chat(
@@ -155,14 +157,18 @@ class AgentService:
         # Bounded ReAct Loop (受控循环机制，最多 max_iterations 轮)
         for _ in range(self.max_iterations):
             rounds_executed += 1
-            response = await litellm.acompletion(
-                model=self.model,
-                messages=messages,
-                tools=TOOLS_SCHEMA,
-                tool_choice="auto",
-                api_base=self.api_base,
-                api_key=self.api_key or "sk-dummy",
-            )
+            call_kwargs: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "tools": TOOLS_SCHEMA,
+                "tool_choice": "auto",
+                "api_base": self.api_base,
+                "api_key": self.api_key or "sk-dummy",
+            }
+            if self.reasoning_effort:
+                call_kwargs["reasoning_effort"] = self.reasoning_effort
+
+            response = await litellm.acompletion(**call_kwargs)
             # 累加 Token 消耗
             if hasattr(response, "usage") and response.usage:
                 total_prompt_tokens += getattr(response.usage, "prompt_tokens", 0) or 0
@@ -238,12 +244,16 @@ class AgentService:
                 })
 
         # 达到最大迭代轮次后，进行最终无工具总结作答
-        final_summary = await litellm.acompletion(
-            model=self.model,
-            messages=messages,
-            api_base=self.api_base,
-            api_key=self.api_key or "sk-dummy",
-        )
+        final_kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "api_base": self.api_base,
+            "api_key": self.api_key or "sk-dummy",
+        }
+        if self.reasoning_effort:
+            final_kwargs["reasoning_effort"] = self.reasoning_effort
+
+        final_summary = await litellm.acompletion(**final_kwargs)
         if hasattr(final_summary, "usage") and final_summary.usage:
             total_prompt_tokens += getattr(final_summary.usage, "prompt_tokens", 0) or 0
             total_completion_tokens += getattr(final_summary.usage, "completion_tokens", 0) or 0

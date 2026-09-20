@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     LLM_API_BASE: str = "https://api.deepseek.com/v1"
     LLM_API_KEY: str = ""
     LLM_MAX_ITERATIONS: int = 3
+    LLM_REASONING_EFFORT: str | None = None  # 思考等级，支持 low / medium / high / None (关闭或模型默认)
 
     # Embedding 向量模型配置 (标准 OpenAI 协议)
     EMBEDDING_MODEL: str = "openai/Qwen/Qwen3-Embedding-0.6B"

@@ -231,3 +231,44 @@ async def test_agent_strips_mimicked_prefix():
         assert reply == "这是干净的回答正文。"
 
 
+@pytest.mark.asyncio
+async def test_agent_reasoning_effort_configurable():
+    """测试思考等级 (reasoning_effort) 可配置化并正确透传给 litellm.acompletion"""
+    mock_session = AsyncMock()
+
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "思考完成后的结论。"
+    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "思考完成后的结论。"}
+    fake_response = MagicMock(choices=[choice_mock])
+
+    # 1. 配置 reasoning_effort="high"
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService(reasoning_effort="high")
+        await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="复杂逻辑推理",
+            recent_context=[],
+        )
+        assert mock_litellm.call_count == 1
+        assert mock_litellm.call_args.kwargs.get("reasoning_effort") == "high"
+
+    # 2. 默认 None 时不污染额外参数
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService(reasoning_effort=None)
+        await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="常规问答",
+            recent_context=[],
+        )
+        assert mock_litellm.call_count == 1
+        assert "reasoning_effort" not in mock_litellm.call_args.kwargs
+
+
+
