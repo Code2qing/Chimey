@@ -7,6 +7,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
+from src.bot.commands import setup_bot_commands
 from src.bot.dispatcher import create_dispatcher
 from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
@@ -75,6 +76,9 @@ async def main() -> None:
         session_factory=async_session_factory,
         redis_client=redis_client,
     )
+
+    # 6. 自动注册 Telegram 快捷命令菜单 (/ask 等)
+    await setup_bot_commands(bot)
 
     stop_event = asyncio.Event()
 

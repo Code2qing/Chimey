@@ -34,12 +34,20 @@ async def _keep_typing_alive(bot: Bot, chat_id: int) -> None:
 
 
 def clean_query_text(raw_text: str, bot_username: str | None) -> str:
-    """清除提问中针对机器人的 @mention 文本"""
+    """清除提问中针对机器人的 /ask 命令前缀以及 @mention 文本"""
     if not raw_text:
         return ""
-    text = raw_text
+    text = raw_text.strip()
     if bot_username:
+        text = re.sub(
+            rf"^/ask(?:@{re.escape(bot_username)})?(?:\s+|$)",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
         text = re.sub(rf"@{re.escape(bot_username)}", "", text, flags=re.IGNORECASE)
+    else:
+        text = re.sub(r"^/ask(?:\s+|$)", "", text, flags=re.IGNORECASE)
     return text.strip()
 
 
@@ -55,7 +63,7 @@ async def handle_agent_chat(
 ) -> None:
     """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得并发锁且在限流阈值内）
 
-    触发条件：群聊中 @机器人 或 直接回复机器人的发言；且群组 is_active 为 True
+    触发条件：群聊中 /ask 命令、@机器人 或 直接回复机器人的发言；且群组 is_active 为 True
     """
     if message.chat.type not in ("group", "supergroup"):
         return

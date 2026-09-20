@@ -83,6 +83,42 @@ async def test_filter_group_reply_to_bot(mock_bot, fake_redis):
 
 
 @pytest.mark.asyncio
+async def test_filter_group_ask_command(mock_bot, fake_redis):
+    filt = BotInvocationFilter()
+    chat_id = -100777
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    # 1. 普通 /ask 命令
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "supergroup"
+    msg.text = "/ask 帮我总结一下"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is True
+
+    # 2. 带当前机器人 username 的 /ask@memoflow_bot
+    msg.text = "/ask@memoflow_bot 帮我总结一下"
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is True
+
+    # 3. 仅发送 /ask 无额外文本
+    msg.text = "/ask"
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is True
+
+    # 4. 指向其他机器人的 /ask@other_bot 不触发
+    msg.text = "/ask@other_bot 帮我总结一下"
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is False
+
+    # 5. 非独立命令（如 /asking）不触发
+    msg.text = "/asking 帮我总结一下"
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is False
+
+
+@pytest.mark.asyncio
 async def test_filter_group_unrelated_message(mock_bot):
     filt = BotInvocationFilter()
 
