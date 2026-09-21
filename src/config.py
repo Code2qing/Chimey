@@ -5,11 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # Telegram 配置
     TELEGRAM_BOT_TOKEN: str = ""
@@ -45,13 +41,19 @@ class Settings(BaseSettings):
     LLM_API_BASE: str = "https://api.deepseek.com/v1"
     LLM_API_KEY: str = ""
     LLM_MAX_ITERATIONS: int = 3
-    LLM_REASONING_EFFORT: str | None = None  # 思考等级，支持 low / medium / high / None (关闭或模型默认)
+    LLM_REASONING_EFFORT: str | None = (
+        None  # 思考等级，支持 low / medium / high / None (关闭或模型默认)
+    )
 
     # Embedding 向量模型配置 (标准 OpenAI 协议)
     EMBEDDING_MODEL: str = "openai/Qwen/Qwen3-Embedding-0.6B"
     EMBEDDING_API_BASE: str = "https://api.siliconflow.cn/v1"
     EMBEDDING_API_KEY: str = ""
     EMBEDDING_DIMENSIONS: int = 1024
+    # 检索侧 Query 指令前缀 (Qwen3-Embedding 推荐添加以避免 1%~5% 检索性能损失；更换为无需 Instruct 的模型时可置空)
+    EMBEDDING_QUERY_INSTRUCTION: str = (
+        "Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
+    )
 
     # Rerank 精排模型配置 (标准兼容协议，默认关闭，开箱即用无额外依赖)
     RERANK_ENABLED: bool = False
@@ -92,6 +94,19 @@ class Settings(BaseSettings):
         if isinstance(v, (list, set, tuple)):
             return [int(x) for x in v]
         return []
+
+    @field_validator(
+        "EMBEDDING_QUERY_INSTRUCTION",
+        mode="before",
+    )
+    @classmethod
+    def parse_query_instruction(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        if isinstance(v, str):
+            # 支持将环境变量中的字面量 \n 还原为真实换行符，并保留结尾空格
+            return v.replace("\\n", "\n")
+        return str(v)
 
     @field_validator(
         "REDIS_PASSWORD",

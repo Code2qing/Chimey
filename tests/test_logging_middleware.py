@@ -1,5 +1,5 @@
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from aiogram.types import Chat, Message, Update, User
@@ -27,7 +27,6 @@ def test_extract_update_info_message():
 
 
 def test_aiogram_event_log_filter():
-    logger = logging.getLogger("aiogram.event")
     setup_event_logger()
 
     chat = Chat(id=-100999, type="group", title="测试群")
@@ -61,7 +60,6 @@ def test_aiogram_event_log_filter():
 @pytest.mark.asyncio
 async def test_update_logging_middleware_lifecycle():
     middleware = UpdateLoggingMiddleware()
-    handler = AsyncMock(return_value="OK")
 
     dummy_update = Update(update_id=123)
 

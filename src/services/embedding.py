@@ -7,11 +7,13 @@ from src.config import settings
 
 
 def clean_embedding_text(text: str) -> str:
-    """清理多余空白与连续换行符，避免无效 Token 浪费"""
+    """清理多余空白与冗余换行符，避免无效 Token 浪费，同时保留必要的行结构"""
     if not text:
         return " "
-    # 将多个连续空白或换行符压缩为单个空格
-    cleaned = re.sub(r"\s+", " ", text).strip()
+    # 去除每行首尾空白并将行内多个连续空白压缩为单空格
+    lines = [re.sub(r"[^\S\r\n]+", " ", line).strip() for line in text.splitlines()]
+    # 保留非空行，以单个换行符拼接
+    cleaned = "\n".join(line for line in lines if line)
     return cleaned if cleaned else " "
 
 
@@ -24,6 +26,7 @@ class EmbeddingService:
         api_base: str = settings.EMBEDDING_API_BASE,
         api_key: str = settings.EMBEDDING_API_KEY,
         dimensions: int = settings.EMBEDDING_DIMENSIONS,
+        query_instruction: str = settings.EMBEDDING_QUERY_INSTRUCTION,
         batch_size: int = 32,
         max_retries: int = 3,
     ):
@@ -34,8 +37,26 @@ class EmbeddingService:
         self.api_base = api_base
         self.api_key = api_key
         self.dimensions = dimensions
+        self.query_instruction = query_instruction
         self.batch_size = batch_size
         self.max_retries = max_retries
+
+    def format_query_text(self, query: str, instruction: str | None = None) -> str:
+        """针对非对称检索模型（如 Qwen3-Embedding、BGE）在 Query 端添加前缀指令。
+
+        官方提示：在大部分检索场景下，Query 端缺少 Instruct 会导致 1%~5% 的召回精度下降。
+        文档侧（Chunk 分块入库）保持原文直接 Embedding，仅在检索端对 Query 添加任务 Instruct。
+        """
+        inst = self.query_instruction if instruction is None else instruction
+        cleaned_query = query.strip()
+        if inst:
+            return f"{inst}{cleaned_query}"
+        return cleaned_query
+
+    async def get_query_embedding(self, query: str, instruction: str | None = None) -> list[float]:
+        """专门用于检索侧 Query 的向量化，根据配置自动补充任务 Instruct 前缀"""
+        formatted = self.format_query_text(query, instruction=instruction)
+        return await self.get_embedding(formatted)
 
     async def get_embedding(self, text: str) -> list[float]:
         """单条文本向量化"""

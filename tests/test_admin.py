@@ -4,7 +4,6 @@ import pytest
 from aiogram.filters import CommandObject
 
 from src.bot.handlers.admin import (
-    cb_exit_proxy_chat,
     cb_select_proxy_chat,
     cmd_admin_start,
     cmd_chats,

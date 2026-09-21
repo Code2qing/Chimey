@@ -520,8 +520,9 @@ class TelethonUserbotListener:
    - 通过配置注入 `EMBEDDING_API_BASE`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL` 与 `EMBEDDING_DIMENSIONS`（默认 1024）。
    - 默认采用 `Qwen/Qwen3-Embedding-0.6B`（维度 1024），同时零改动兼容 OpenAI（`text-embedding-3-small`）、SiliconFlow、本地 Ollama、vLLM 等兼容端点。
 2. **非功能性与预处理要求**：
-   - **文本清洗**：在调用模型前必须统一对换行符做空字符清洗与前后空格裁剪，避免无效 Token 浪费；
-   - **批量与自动切块**：同时提供单条 `get_embedding(text)` 与批量 `get_embeddings(texts)` 异步接口，批量调用需支持自动分批（Chunking），防止超出 Provider 单次请求的最大 Payload 限制；
+   - **非对称检索 Instruct 优化**：遵循 Qwen3-Embedding / BGE 等先进模型的最佳实践，分块入库（Document 侧）直接对 `raw_content` 计算 Embedding；检索时（Query 侧）通过 `get_query_embedding` 自动附带 `EMBEDDING_QUERY_INSTRUCTION` 前缀指令，避免召回性能下降 1%~5%（若换用无需指令的模型可配置留空）；
+   - **文本清洗**：在调用模型前统一清洗多余空字符并裁剪行尾空格，保留必要换行结构的同时避免无效 Token 浪费；
+   - **批量与自动切块**：同时提供单条 `get_embedding(text)`、检索专用的 `get_query_embedding(query)` 与批量 `get_embeddings(texts)` 异步接口，批量调用需支持自动分批（Chunking），防止超出 Provider 单次请求的最大 Payload 限制；
    - **网络韧性**：集成指数退避重试（Exponential Backoff）机制。
 
 ### 5.2 两阶段长程记忆检索与自定义 Rerank 机制 (`src/services/search.py`)
@@ -902,6 +903,9 @@ class Settings(BaseSettings):
     EMBEDDING_API_BASE: str = "https://api.siliconflow.cn/v1"
     EMBEDDING_API_KEY: str
     EMBEDDING_DIMENSIONS: int = 1024
+    EMBEDDING_QUERY_INSTRUCTION: str = (
+        "Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
+    )
 
     # Rerank 精排模型配置 (标准兼容协议)
     RERANK_MODEL: str = "siliconflow/BAAI/bge-reranker-v2-m3"

@@ -177,6 +177,8 @@ EMBEDDING_MODEL=openai/Qwen/Qwen3-Embedding-0.6B
 EMBEDDING_API_BASE=https://api.siliconflow.cn/v1
 EMBEDDING_API_KEY=sk-your-siliconflow-api-key
 EMBEDDING_DIMENSIONS=1024
+# 检索端 Query 指令 (Qwen3-Embedding 推荐添加以避免 1%~5% 召回损失；换用无 Instruct 模型如 text-embedding-3-small 可留空)
+EMBEDDING_QUERY_INSTRUCTION="Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
 
 # Rerank 精排模型 (兼容端点)
 RERANK_MODEL=siliconflow/BAAI/bge-reranker-v2-m3

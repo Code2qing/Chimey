@@ -90,7 +90,11 @@ class HybridSearchService:
             return reranked
         except Exception as e:
             # 优雅降级：如果 Rerank 异常或超时，自动回退到 RRF 粗排 Top-N
-            logger.warning("[Rerank Degradation Warning] Rerank failed (%s), falling back to RRF Top-%d", e, final_limit)
+            logger.warning(
+                "[Rerank Degradation Warning] Rerank failed (%s), falling back to RRF Top-%d",
+                e,
+                final_limit,
+            )
             return candidates[:final_limit]
 
     async def _first_stage_retrieval(
@@ -108,7 +112,8 @@ class HybridSearchService:
         # 1. 向量相似度检索 (余弦距离 <=>)，附带优雅降级保护
         vec_rows: list[Any] = []
         try:
-            query_vector = await self.embedding_service.get_embedding(query)
+            # 调用 get_query_embedding 以注入任务 Instruct 前缀，提升检索精度
+            query_vector = await self.embedding_service.get_query_embedding(query)
             vec_rows = await self.chunk_repo.vector_search(
                 session=session,
                 chat_id=chat_id,
