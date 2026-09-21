@@ -68,6 +68,14 @@ class Settings(BaseSettings):
     TELETHON_SESSION: str = "memoflow_userbot"
     TELETHON_PHONE: str | None = None
 
+    # 外部网络搜索配置 (Web Search)
+    WEB_SEARCH_ENABLED: bool = False
+    WEB_SEARCH_PROVIDER: str = "auto"  # 支持 "auto", "tavily", "duckduckgo" 及自定义注册扩展
+    TAVILY_API_KEY: str | None = None
+    WEB_SEARCH_MAX_RESULTS: int = 5
+    WEB_SEARCH_TIMEOUT: float = 8.0
+    WEB_SEARCH_CONTENT_MAX_LENGTH: int = 500
+
     @field_validator(
         "SUPER_ADMIN_IDS",
         mode="before",
@@ -113,6 +121,7 @@ class Settings(BaseSettings):
         "TELETHON_API_ID",
         "TELETHON_API_HASH",
         "TELETHON_PHONE",
+        "TAVILY_API_KEY",
         mode="before",
     )
     @classmethod
@@ -126,6 +135,7 @@ class Settings(BaseSettings):
         "POSTGRES_PORT",
         "REDIS_PORT",
         "EMBEDDING_DIMENSIONS",
+        "WEB_SEARCH_MAX_RESULTS",
         mode="before",
     )
     @classmethod
@@ -136,6 +146,7 @@ class Settings(BaseSettings):
                 "POSTGRES_PORT": 5432,
                 "REDIS_PORT": 6379,
                 "EMBEDDING_DIMENSIONS": 1024,
+                "WEB_SEARCH_MAX_RESULTS": 5,
             }
             return defaults.get(info.field_name, v)
         return v

@@ -2,6 +2,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.db.repositories import (
     MessageRepository,
     UserRepository,
@@ -13,6 +14,7 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.search import HybridSearchService
+from src.services.web_search import WebSearchService
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 # 标准 OpenAI Tools 声明
@@ -114,6 +116,39 @@ TOOLS_SCHEMA = [
         },
     },
 ]
+
+WEB_SEARCH_TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": "通过网络搜索引擎检索互联网最新的外部公共信息、客观事实、新闻时事、技术文档等。当群内历史记录无法满足或问题涉及群外未知知识时调用。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "提炼后的搜索关键词或短语，避免口语化修饰，可包含核心实体名词或年份以提升准确度",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "期望返回的检索条数，默认 5，最大 10",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+
+def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, Any]]:
+    """根据配置或入参动态获取工具清单"""
+    is_search_enabled = (
+        settings.WEB_SEARCH_ENABLED if enable_web_search is None else enable_web_search
+    )
+    tools = list(TOOLS_SCHEMA)
+    if is_search_enabled:
+        tools.append(WEB_SEARCH_TOOL_SCHEMA)
+    return tools
 
 
 async def exec_search_chat_history(
@@ -267,6 +302,16 @@ async def exec_search_episodic_memory(
     ]
 
 
+async def exec_web_search(
+    query: str,
+    max_results: int = 5,
+    web_search_service: WebSearchService | None = None,
+) -> dict[str, Any]:
+    """执行网络搜索引擎检索"""
+    service = web_search_service or WebSearchService()
+    return await service.search(query=query, max_results=max_results)
+
+
 async def dispatch_tool_call(
     session: AsyncSession,
     chat_id: int,
@@ -274,6 +319,7 @@ async def dispatch_tool_call(
     args: dict[str, Any],
     timezone_str: str = "Asia/Shanghai",
     search_service: HybridSearchService | None = None,
+    web_search_service: WebSearchService | None = None,
     message_repo: MessageRepository | None = None,
     user_repo: UserRepository | None = None,
 ) -> Any:
@@ -323,6 +369,16 @@ async def dispatch_tool_call(
             timezone_str=timezone_str,
             search_service=search_service,
             user_repo=user_repo,
+        )
+    elif func_name == "web_search":
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return {"error": "搜索查询词 (query) 不能为空。"}
+        max_results = int(args.get("max_results", settings.WEB_SEARCH_MAX_RESULTS))
+        return await exec_web_search(
+            query=query,
+            max_results=max_results,
+            web_search_service=web_search_service,
         )
     else:
         return {"error": f"Unknown tool: {func_name}"}
