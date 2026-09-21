@@ -530,8 +530,10 @@ class TelethonUserbotListener:
 1. **粗排阶段 (First-Stage Retrieval - PostgreSQL `dialogue_chunks` 表)**：
    - **多路召回**：在 `dialogue_chunks` 表上结合 pgvector 余弦距离 (`<=>`) 向量相似度查询与 PostgreSQL 原生 `pg_trgm` 对 `raw_content` 的关键词全文检索；
    - **排名融合**：基于 RRF (Reciprocal Rank Fusion, $RRF\_Score = \sum \frac{1}{60 + rank}$) 算法无权重超参合并两路结果，初筛出 **15 条** 最相关会话分块候选集。
-2. **精排阶段 (Second-Stage Rerank - LiteLLM / 兼容协议)**：
-   - **标准化 Endpoint**：统一支持配置 `RERANK_API_BASE`、`RERANK_API_KEY` 与 `RERANK_MODEL`，兼容硅基流动 `BAAI/bge-reranker-v2-m3`、Cohere `rerank-v3.5` 或本地自建的 TEI（Text Embeddings Inference）服务；
+2. **精排阶段 (Second-Stage Rerank - 多协议自适应)**：
+   - **双协议自适应**：统一支持配置 `RERANK_API_BASE`、`RERANK_API_KEY` 与 `RERANK_MODEL`，同时原生兼容两类主流规范：
+     - **行业标准协议**（硅基流动 `BAAI/bge-reranker-v2-m3`、Cohere `rerank-v3.5`、本地 TEI）：调用 `/rerank`，使用 `documents` 列表与 `results` 格式；
+     - **Cloudflare Workers AI 协议**（如 `@cf/baai/bge-reranker-base`）：自动检测 `@cf/` 模型与 Cloudflare 路由，转换入参为 `contexts` 对象列表，兼容解析 `result` 响应结构与 `id`/`score` 字段；
    - **Cross-Encoder 深度打分**：对候选会话分块的 `raw_content` 原始对话进行上下文深度交叉比对，截取相关度最高的 **Top-3** 个完整对话片段注入 LLM 上下文，彻底消灭中间摘要带来的信息失真，同时大幅降低 Token 消耗并抑制幻觉。
 3. **高可用降级保护 (Graceful Degradation)**：
    - 若外部 Rerank 网络波动或超时，系统必须**自动无缝降级回退至 RRF 粗排 Top-3**，确保群聊机器人始终能够稳定响应，严禁阻断用户会话。

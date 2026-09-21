@@ -310,3 +310,133 @@ async def test_embedding_service_query_instruction_formatting():
         res = await service.get_query_embedding("测试查询")
         mock_get_emb.assert_called_once_with("Instruct: 检索相关对话分块\nQuery: 测试查询")
         assert len(res) == 1024
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_workers_ai_rerank():
+    """验证 Cloudflare Workers AI Rerank 协议适配 (URL、contexts 结构、result/id/score 解析与截断)"""
+    mock_embedding = AsyncMock()
+    mock_embedding.get_query_embedding = AsyncMock(return_value=[0.1] * 1024)
+
+    search_service = HybridSearchService(
+        embedding_service=mock_embedding,
+        rerank_api_base="https://api.cloudflare.com/client/v4/accounts/test-account/ai/run",
+        rerank_model="@cf/baai/bge-reranker-base",
+        rerank_api_key="cf-test-token",
+        rerank_enabled=True,
+    )
+
+    candidates = [
+        {"id": 101, "raw_content": "文档 0：关于机器学习"},
+        {"id": 102, "raw_content": "文档 1：关于网络爬虫"},
+        {"id": 103, "raw_content": "文档 2：关于 PostgreSQL 数据库"},
+    ]
+
+    # 模拟 Cloudflare Workers AI 返回格式：result 为列表，字段为 id 和 score
+    fake_cf_response = {
+        "result": [
+            {"id": 2, "score": 0.98},  # 文档 2 最相关
+            {"id": 0, "score": 0.45},  # 文档 0 次之
+            {"id": 1, "score": 0.12},  # 文档 1 最不相关
+        ],
+        "success": True,
+        "errors": [],
+        "messages": [],
+    }
+
+    mock_client = AsyncMock()
+    mock_post_resp = MagicMock()
+    mock_post_resp.raise_for_status = MagicMock()
+    mock_post_resp.json = MagicMock(return_value=fake_cf_response)
+    mock_client.post.return_value = mock_post_resp
+
+    class MockAsyncClientContext:
+        async def __aenter__(self):
+            return mock_client
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    with patch("httpx.AsyncClient", return_value=MockAsyncClientContext()):
+        reranked = await search_service._second_stage_rerank(
+            query="数据库优化",
+            candidates=candidates,
+            top_n=2,
+        )
+
+        # 1. 验证发出的请求参数是否符合 Cloudflare 规范
+        mock_client.post.assert_called_once()
+        call_args, call_kwargs = mock_client.post.call_args
+        called_url = call_args[0]
+        called_json = call_kwargs["json"]
+        called_headers = call_kwargs["headers"]
+
+        # 验证 URL 包含模型路径
+        assert (
+            called_url
+            == "https://api.cloudflare.com/client/v4/accounts/test-account/ai/run/@cf/baai/bge-reranker-base"
+        )
+        # 验证 Authorization Header
+        assert called_headers["Authorization"] == "Bearer cf-test-token"
+        # 验证 payload 结构是 query + contexts: [{"text": ...}]，且无标准协议的 documents/model
+        assert called_json["query"] == "数据库优化"
+        assert called_json["contexts"] == [
+            {"text": "文档 0：关于机器学习"},
+            {"text": "文档 1：关于网络爬虫"},
+            {"text": "文档 2：关于 PostgreSQL 数据库"},
+        ]
+        assert "documents" not in called_json
+        assert "model" not in called_json
+
+        # 2. 验证结果解析：正确映射回 candidates 并按 score 降序截断为 top_n=2
+        assert len(reranked) == 2
+        assert reranked[0]["id"] == 103  # id 2 对应的文档 2
+        assert reranked[0]["relevance_score"] == 0.98
+        assert reranked[1]["id"] == 101  # id 0 对应的文档 0
+        assert reranked[1]["relevance_score"] == 0.45
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_workers_ai_url_normalization():
+    """验证不同格式的 Cloudflare api_base URL 均能正确标准化拼装"""
+    mock_embedding = AsyncMock()
+
+    # Case A: api_base 仅写到 /accounts/{id}/ai
+    service_a = HybridSearchService(
+        embedding_service=mock_embedding,
+        rerank_api_base="https://api.cloudflare.com/client/v4/accounts/my-acc/ai",
+        rerank_model="@cf/baai/bge-reranker-base",
+        rerank_api_key="token",
+    )
+    # Case B: api_base 已经包含完整模型
+    service_b = HybridSearchService(
+        embedding_service=mock_embedding,
+        rerank_api_base="https://api.cloudflare.com/client/v4/accounts/my-acc/ai/run/@cf/baai/bge-reranker-base",
+        rerank_model="@cf/baai/bge-reranker-base",
+        rerank_api_key="token",
+    )
+
+    mock_client = AsyncMock()
+    mock_resp = MagicMock(raise_for_status=MagicMock(), json=MagicMock(return_value={"result": []}))
+    mock_client.post.return_value = mock_resp
+
+    class MockCtx:
+        async def __aenter__(self):
+            return mock_client
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    with patch("httpx.AsyncClient", return_value=MockCtx()):
+        await service_a._second_stage_rerank("q", [{"id": 1, "raw_content": "c"}])
+        assert (
+            mock_client.post.call_args[0][0]
+            == "https://api.cloudflare.com/client/v4/accounts/my-acc/ai/run/@cf/baai/bge-reranker-base"
+        )
+
+        mock_client.post.reset_mock()
+        await service_b._second_stage_rerank("q", [{"id": 1, "raw_content": "c"}])
+        assert (
+            mock_client.post.call_args[0][0]
+            == "https://api.cloudflare.com/client/v4/accounts/my-acc/ai/run/@cf/baai/bge-reranker-base"
+        )

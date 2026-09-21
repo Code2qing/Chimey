@@ -177,36 +177,81 @@ class HybridSearchService:
         candidates: list[dict[str, Any]],
         top_n: int = 3,
     ) -> list[dict[str, Any]]:
-        """调用外部兼容 Rerank API 进行 Cross-Encoder 深度重排"""
+        """调用外部兼容 Rerank API 进行 Cross-Encoder 深度重排。
+
+        同时原生兼容：
+        1. 行业标准 Cohere/SiliconFlow/TEI 协议 (POST /rerank, payload: {model, query, documents, top_n})
+        2. Cloudflare Workers AI 协议 (POST .../ai/run/{model}, payload: {query, contexts: [{text}]})
+        """
         if not self.rerank_api_key:
             return candidates[:top_n]
 
         documents = [c["raw_content"] for c in candidates]
-        endpoint = f"{self.rerank_api_base}/rerank"
         headers = {
             "Authorization": f"Bearer {self.rerank_api_key}",
             "Content-Type": "application/json",
         }
-        payload = {
-            "model": self.rerank_model,
-            "query": query,
-            "documents": documents,
-            "top_n": top_n,
-            "return_documents": False,
-        }
+
+        # 智能识别 Cloudflare Workers AI 与通用标准协议
+        is_cloudflare = "api.cloudflare.com" in self.rerank_api_base or (
+            bool(self.rerank_model and self.rerank_model.startswith("@cf/"))
+        )
+
+        if is_cloudflare:
+            base = self.rerank_api_base.rstrip("/")
+            model = (self.rerank_model or "").strip()
+            if model and base.endswith(model):
+                endpoint = base
+            elif model and base.endswith("/run"):
+                endpoint = f"{base}/{model}"
+            elif model and base.endswith("/ai"):
+                endpoint = f"{base}/run/{model}"
+            elif model:
+                endpoint = f"{base}/{model}"
+            else:
+                endpoint = base
+
+            payload = {
+                "query": query,
+                "contexts": [{"text": doc} for doc in documents],
+            }
+        else:
+            endpoint = f"{self.rerank_api_base.rstrip('/')}/rerank"
+            payload = {
+                "model": self.rerank_model,
+                "query": query,
+                "documents": documents,
+                "top_n": top_n,
+                "return_documents": False,
+            }
 
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.post(endpoint, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
 
-        results = data.get("results", [])
+        # 兼容标准协议 data["results"] 与 Cloudflare Workers AI data["result"]
+        raw_results = data.get("results")
+        if raw_results is None:
+            raw_results = data.get("result", [])
+        if not isinstance(raw_results, list):
+            raw_results = []
+
         reranked_chunks: list[dict[str, Any]] = []
-        for r in results:
-            idx = r.get("index")
-            if idx is not None and 0 <= idx < len(candidates):
+        for r in raw_results:
+            if not isinstance(r, dict):
+                continue
+            # 兼容 index 与 Cloudflare 的 id
+            idx = r.get("index") if r.get("index") is not None else r.get("id")
+            # 兼容 relevance_score 与 Cloudflare 的 score
+            score = (
+                r.get("relevance_score") if r.get("relevance_score") is not None else r.get("score")
+            )
+            if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
                 item = dict(candidates[idx])
-                item["relevance_score"] = r.get("relevance_score", 0.0)
+                item["relevance_score"] = float(score) if score is not None else 0.0
                 reranked_chunks.append(item)
 
-        return reranked_chunks if reranked_chunks else candidates[:top_n]
+        # 确保按重排得分降序排序，并严格截取 top_n 个候选
+        reranked_chunks.sort(key=lambda x: x.get("relevance_score", 0.0), reverse=True)
+        return reranked_chunks[:top_n] if reranked_chunks else candidates[:top_n]

@@ -180,10 +180,15 @@ EMBEDDING_DIMENSIONS=1024
 # 检索端 Query 指令 (Qwen3-Embedding 推荐添加以避免 1%~5% 召回损失；换用无 Instruct 模型如 text-embedding-3-small 可留空)
 EMBEDDING_QUERY_INSTRUCTION="Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
 
-# Rerank 精排模型 (兼容端点)
+# Rerank 精排模型 (支持标准 Cohere/硅基流动 协议与 Cloudflare Workers AI 协议)
+# 选项 A: 硅基流动 / 本地 TEI / Cohere
 RERANK_MODEL=siliconflow/BAAI/bge-reranker-v2-m3
 RERANK_API_BASE=https://api.siliconflow.cn/v1
 RERANK_API_KEY=sk-your-siliconflow-api-key
+# 选项 B: Cloudflare Workers AI (系统自动识别适配)
+# RERANK_MODEL=@cf/baai/bge-reranker-base
+# RERANK_API_BASE=https://api.cloudflare.com/client/v4/accounts/<YOUR_ACCOUNT_ID>/ai/run
+# RERANK_API_KEY=your-cloudflare-auth-token
 ```
 
 ### 3. Telegram 机器人前置设置 (非常重要)
