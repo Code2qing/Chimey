@@ -230,33 +230,37 @@ class HybridSearchService:
             resp.raise_for_status()
             data = resp.json()
 
-        # 兼容标准协议 data["results"] 与 Cloudflare Workers AI data["result"] (可能是 list 或 {"response": list})
-        raw_results = data.get("results")
-        if raw_results is None:
-            res_val = data.get("result")
-            if isinstance(res_val, dict):
-                # Cloudflare 真实返回结构: {"result": {"response": [{"id": ..., "score": ...}], "usage": ...}}
-                raw_results = res_val.get("response")
-            elif isinstance(res_val, list):
-                raw_results = res_val
-
-        if not isinstance(raw_results, list):
-            raw_results = []
-
         reranked_chunks: list[dict[str, Any]] = []
-        for r in raw_results:
-            if not isinstance(r, dict):
-                continue
-            # 兼容 index 与 Cloudflare 的 id
-            idx = r.get("index") if r.get("index") is not None else r.get("id")
-            # 兼容 relevance_score 与 Cloudflare 的 score
-            score = (
-                r.get("relevance_score") if r.get("relevance_score") is not None else r.get("score")
-            )
-            if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
-                item = dict(candidates[idx])
-                item["relevance_score"] = float(score) if score is not None else 0.0
-                reranked_chunks.append(item)
+
+        if is_cloudflare:
+            # Cloudflare Workers AI 解析协议:
+            # 真实返回: {"result": {"response": [{"id": 0, "score": 0.0004}], "usage": ...}, "success": true}
+            res_val = data.get("result")
+            raw_list = res_val.get("response") if isinstance(res_val, dict) else res_val
+            if isinstance(raw_list, list):
+                for r in raw_list:
+                    if not isinstance(r, dict):
+                        continue
+                    idx = r.get("id")
+                    score = r.get("score")
+                    if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
+                        item = dict(candidates[idx])
+                        item["relevance_score"] = float(score) if score is not None else 0.0
+                        reranked_chunks.append(item)
+        else:
+            # 行业标准 Cohere / SiliconFlow / TEI 解析协议:
+            # 真实返回: {"results": [{"index": 0, "relevance_score": 0.95}]}
+            raw_list = data.get("results")
+            if isinstance(raw_list, list):
+                for r in raw_list:
+                    if not isinstance(r, dict):
+                        continue
+                    idx = r.get("index")
+                    score = r.get("relevance_score")
+                    if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
+                        item = dict(candidates[idx])
+                        item["relevance_score"] = float(score) if score is not None else 0.0
+                        reranked_chunks.append(item)
 
         # 确保按重排得分降序排序，并严格截取 top_n 个候选
         reranked_chunks.sort(key=lambda x: x.get("relevance_score", 0.0), reverse=True)
