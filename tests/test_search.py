@@ -332,13 +332,21 @@ async def test_cloudflare_workers_ai_rerank():
         {"id": 103, "raw_content": "文档 2：关于 PostgreSQL 数据库"},
     ]
 
-    # 模拟 Cloudflare Workers AI 返回格式：result 为列表，字段为 id 和 score
+    # 模拟 Cloudflare Workers AI 实测真实返回格式：result 包含 response 列表与 usage 字段
     fake_cf_response = {
-        "result": [
-            {"id": 2, "score": 0.98},  # 文档 2 最相关
-            {"id": 0, "score": 0.45},  # 文档 0 次之
-            {"id": 1, "score": 0.12},  # 文档 1 最不相关
-        ],
+        "result": {
+            "response": [
+                {"id": 2, "score": 0.98},  # 文档 2 最相关
+                {"id": 0, "score": 0.45},  # 文档 0 次之
+                {"id": 1, "score": 0.12},  # 文档 1 最不相关
+            ],
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 0,
+                "total_tokens": 30,
+                "neurons": 0.0084,
+            },
+        },
         "success": True,
         "errors": [],
         "messages": [],

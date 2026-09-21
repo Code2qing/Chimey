@@ -230,10 +230,16 @@ class HybridSearchService:
             resp.raise_for_status()
             data = resp.json()
 
-        # 兼容标准协议 data["results"] 与 Cloudflare Workers AI data["result"]
+        # 兼容标准协议 data["results"] 与 Cloudflare Workers AI data["result"] (可能是 list 或 {"response": list})
         raw_results = data.get("results")
         if raw_results is None:
-            raw_results = data.get("result", [])
+            res_val = data.get("result")
+            if isinstance(res_val, dict):
+                # Cloudflare 真实返回结构: {"result": {"response": [{"id": ..., "score": ...}], "usage": ...}}
+                raw_results = res_val.get("response")
+            elif isinstance(res_val, list):
+                raw_results = res_val
+
         if not isinstance(raw_results, list):
             raw_results = []
 
