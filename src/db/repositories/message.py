@@ -250,9 +250,16 @@ class MessageRepository(BaseRepository[Message]):
             "note": "请仔细核查 samples 列表中的真实语境，区分'口头谈论'与'实际动作发生'。",
         }
 
-    async def get_unchunked_chat_ids(self, session: AsyncSession) -> list[int]:
-        """查询所有存在未分块消息的 chat_id"""
-        stmt = select(Message.chat_id).where(Message.chunked.is_(False)).distinct()
+    async def get_unchunked_chat_ids(
+        self,
+        session: AsyncSession,
+        start_time: datetime | None = None,
+    ) -> list[int]:
+        """查询所有存在未分块消息的 chat_id（可指定起始时间过滤）"""
+        conditions = [Message.chunked.is_(False)]
+        if start_time is not None:
+            conditions.append(Message.created_at >= start_time)
+        stmt = select(Message.chat_id).where(*conditions).distinct()
         res = await session.execute(stmt)
         return [row[0] for row in res.fetchall()]
 

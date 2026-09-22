@@ -211,3 +211,77 @@ async def test_chunker_message_id_and_reply_to_in_raw_content():
     # 验证 m2 包含 [message_id: 5002] [reply_to: 5001]
     assert "[message_id: 5002] [reply_to: 5001] [2026-09-18 18:01:00] Bob: 吃火锅吧！" in embedded_content
 
+
+@pytest.mark.asyncio
+async def test_chunker_recent_days_filter():
+    """测试指定 recent_days 时，过滤掉超出时间窗口的历史未分块消息"""
+    chat_id = -100123
+
+    mock_session = AsyncMock()
+    mock_msg_repo = AsyncMock()
+    mock_chunk_repo = AsyncMock()
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai")
+
+    class SessionContext:
+        async def __aenter__(self):
+            return mock_session
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    session_factory = MagicMock(return_value=SessionContext())
+    mock_embedding = AsyncMock()
+    mock_embedding.get_embedding.return_value = [0.1] * 1024
+
+    # 1. 模拟统计：在最近 7 天内有 25 条消息
+    latest_time = datetime.now(UTC)
+    mock_msg_repo.get_unchunked_stats.return_value = (25, latest_time)
+    mock_msg_repo.get_unchunked_chat_ids.return_value = [chat_id]
+
+    messages = [
+        MagicMock(
+            id=i,
+            chat_id=chat_id,
+            message_id=i + 100,
+            user_id=1,
+            full_name="User",
+            username="user",
+            text="Msg",
+            created_at=latest_time,
+            chunked=False,
+            reply_to_message_id=None,
+        )
+        for i in range(25)
+    ]
+    mock_msg_repo.get_unchunked_batch.return_value = messages
+
+    worker = ChunkerWorker(
+        session_factory=session_factory,
+        embedding_service=mock_embedding,
+        message_repo=mock_msg_repo,
+        chunk_repo=mock_chunk_repo,
+        chat_repo=mock_chat_repo,
+        recent_days=7,
+    )
+
+    created = await worker.run_once()
+    assert created == 1
+
+    # 验证 get_unchunked_chat_ids 传了 start_time
+    assert mock_msg_repo.get_unchunked_chat_ids.call_count == 1
+    call_start_time = mock_msg_repo.get_unchunked_chat_ids.call_args.kwargs["start_time"]
+    assert call_start_time is not None
+    # 验证 start_time 大约在 7 天前
+    time_diff = (datetime.now(UTC) - call_start_time).total_seconds()
+    assert 6.9 * 86400 <= time_diff <= 7.1 * 86400
+
+    # 验证 get_unchunked_stats 也携带了 start_time
+    mock_msg_repo.get_unchunked_stats.assert_called_once()
+    assert mock_msg_repo.get_unchunked_stats.call_args.kwargs["start_time"] is not None
+
+    # 验证 get_unchunked_batch 也携带了 start_time
+    mock_msg_repo.get_unchunked_batch.assert_called_once()
+    assert mock_msg_repo.get_unchunked_batch.call_args.kwargs["start_time"] is not None
+
+

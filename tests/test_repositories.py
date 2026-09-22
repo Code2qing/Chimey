@@ -114,3 +114,25 @@ async def test_chunk_repository_operations():
     mock_session.execute.return_value = MagicMock(scalar=MagicMock(return_value=12))
     cnt = await repo.count_chunks_by_chat(mock_session, 123)
     assert cnt == 12
+
+
+@pytest.mark.asyncio
+async def test_message_repository_get_unchunked_chat_ids_with_start_time():
+    """测试 get_unchunked_chat_ids 携带 start_time 过滤条件"""
+    repo = MessageRepository()
+    mock_session = AsyncMock()
+    mock_res = MagicMock()
+    mock_res.fetchall.return_value = [(-100111,), (-100222,)]
+    mock_session.execute.return_value = mock_res
+
+    cutoff = datetime(2026, 9, 1, 0, 0, 0, tzinfo=UTC)
+    chat_ids = await repo.get_unchunked_chat_ids(mock_session, start_time=cutoff)
+
+    assert chat_ids == [-100111, -100222]
+    mock_session.execute.assert_called_once()
+    # 验证执行的 SQL 包含条件
+    stmt = mock_session.execute.call_args[0][0]
+    compiled_sql = str(stmt)
+    assert "messages.chunked IS false" in compiled_sql
+    assert "messages.created_at >=" in compiled_sql
+

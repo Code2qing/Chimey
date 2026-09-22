@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     WEB_SEARCH_TIMEOUT: float = 8.0
     WEB_SEARCH_CONTENT_MAX_LENGTH: int = 500
 
+    # 会话切片分块配置 (Chunker Worker)
+    # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
+    CHUNKER_RECENT_DAYS: int | None = None
+
     @field_validator(
         "SUPER_ADMIN_IDS",
         mode="before",
@@ -124,6 +128,7 @@ class Settings(BaseSettings):
         "TELETHON_API_HASH",
         "TELETHON_PHONE",
         "TAVILY_API_KEY",
+        "CHUNKER_RECENT_DAYS",
         mode="before",
     )
     @classmethod

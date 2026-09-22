@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from src.config import settings
 from src.db.repositories import (
     ChatRepository,
     DialogueChunkRepository,
@@ -47,6 +48,7 @@ class ChunkerWorker:
         message_repo: MessageRepository | None = None,
         chunk_repo: DialogueChunkRepository | None = None,
         chat_repo: ChatRepository | None = None,
+        recent_days: int | None = settings.CHUNKER_RECENT_DAYS,
     ):
         self.session_factory = session_factory
         self.embedding_service = embedding_service or EmbeddingService()
@@ -54,12 +56,22 @@ class ChunkerWorker:
         self.message_repo = message_repo or default_message_repo
         self.chunk_repo = chunk_repo or default_chunk_repo
         self.chat_repo = chat_repo or default_chat_repo
+        self.recent_days = recent_days
         self.running = True
+
+    def _get_cutoff_time(self) -> datetime | None:
+        """根据配置的 recent_days 计算时间截止阈值 (UTC)，超出此窗口的历史消息不处理"""
+        if self.recent_days is not None and self.recent_days > 0:
+            return datetime.now(UTC) - timedelta(days=self.recent_days)
+        return None
 
     async def run_once(self) -> int:
         """执行一次全量群组切片扫描与处理，返回成功切片的分块数量"""
+        start_time = self._get_cutoff_time()
         async with self.session_factory() as session:
-            chat_ids = await self.message_repo.get_unchunked_chat_ids(session)
+            chat_ids = await self.message_repo.get_unchunked_chat_ids(
+                session, start_time=start_time
+            )
 
         chunks_created = 0
         for chat_id in chat_ids:
@@ -70,8 +82,11 @@ class ChunkerWorker:
 
     async def process_chat_chunks(self, chat_id: int) -> int:
         """检查特定群组是否满足切片触发条件并执行分块"""
+        start_time = self._get_cutoff_time()
         async with self.session_factory() as session:
-            count, latest_msg_time = await self.message_repo.get_unchunked_stats(session, chat_id)
+            count, latest_msg_time = await self.message_repo.get_unchunked_stats(
+                session, chat_id, start_time=start_time
+            )
 
             if not count or count < SILENCE_MIN_MESSAGES:
                 return 0
@@ -92,10 +107,10 @@ class ChunkerWorker:
             if not (is_capacity_trigger or is_silence_trigger):
                 return 0
 
-            # 拉取这批待分块的消息（最多一次取 30 条）
+            # 拉取这批待分块的消息（最多一次取 30 条，仅在时间窗口内）
             batch_limit = min(count, 30)
             messages = await self.message_repo.get_unchunked_batch(
-                session, chat_id, limit=batch_limit
+                session, chat_id, limit=batch_limit, start_time=start_time
             )
 
             if not messages:
