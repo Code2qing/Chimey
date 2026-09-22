@@ -373,7 +373,14 @@ async def run_chunking_from_db(
             if len(txt) > 500:
                 txt = txt[:500] + "...[已截断]"
             t_str = format_datetime_for_chat(m.created_at, timezone_str)
-            content_lines.append(f"[{t_str}] {m.full_name}: {txt}")
+            reply_prefix = (
+                f" [reply_to: {m.reply_to_message_id}]"
+                if m.reply_to_message_id
+                else ""
+            )
+            content_lines.append(
+                f"[message_id: {m.message_id}]{reply_prefix} [{t_str}] {m.full_name}: {txt}"
+            )
 
         raw_content = "\n".join(content_lines)
         embedding_vec = await embedding_service.get_embedding(raw_content)
@@ -468,7 +475,14 @@ async def run_chunking_from_json(
             if len(txt) > 500:
                 txt = txt[:500] + "...[已截断]"
             t_str = format_datetime_for_chat(m["created_at"], timezone_str)
-            content_lines.append(f"[{t_str}] {m['full_name']}: {txt}")
+            reply_prefix = (
+                f" [reply_to: {m['reply_to_message_id']}]"
+                if m.get("reply_to_message_id")
+                else ""
+            )
+            content_lines.append(
+                f"[message_id: {m['message_id']}]{reply_prefix} [{t_str}] {m['full_name']}: {txt}"
+            )
 
         raw_content = "\n".join(content_lines)
         embedding_vec = await embedding_service.get_embedding(raw_content)

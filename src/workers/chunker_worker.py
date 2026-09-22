@@ -116,7 +116,14 @@ class ChunkerWorker:
 
                 time_str = format_datetime_for_chat(m.created_at, timezone_str)
                 speaker = m.full_name or m.username or "Unknown"
-                content_lines.append(f"[{time_str}] {speaker}: {text_content}")
+                reply_prefix = (
+                    f" [reply_to: {m.reply_to_message_id}]"
+                    if m.reply_to_message_id
+                    else ""
+                )
+                content_lines.append(
+                    f"[message_id: {m.message_id}]{reply_prefix} [{time_str}] {speaker}: {text_content}"
+                )
 
             raw_content = "\n".join(content_lines)
 

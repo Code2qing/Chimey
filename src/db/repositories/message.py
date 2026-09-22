@@ -69,6 +69,7 @@ class MessageRepository(BaseRepository[Message]):
             {
                 "id": r.id,
                 "message_id": r.message_id,
+                "reply_to_message_id": r.reply_to_message_id,
                 "user_id": r.user_id,
                 "speaker": r.full_name,
                 "text": r.text,
@@ -99,6 +100,7 @@ class MessageRepository(BaseRepository[Message]):
             {
                 "id": m.id,
                 "message_id": m.message_id,
+                "reply_to_message_id": m.reply_to_message_id,
                 "user_id": m.user_id,
                 "speaker": m.full_name or m.username or "Unknown",
                 "text": m.text,
@@ -149,7 +151,14 @@ class MessageRepository(BaseRepository[Message]):
             conditions.append(Message.text.ilike(f"%{keywords}%"))
 
         stmt = (
-            select(Message.full_name, Message.username, Message.text, Message.created_at)
+            select(
+                Message.message_id,
+                Message.full_name,
+                Message.username,
+                Message.text,
+                Message.created_at,
+                Message.reply_to_message_id,
+            )
             .where(and_(*conditions))
             .order_by(Message.created_at.asc())
             .limit(min(limit, 100))
@@ -159,9 +168,11 @@ class MessageRepository(BaseRepository[Message]):
 
         return [
             {
+                "message_id": r.message_id,
                 "speaker": r.full_name or r.username or "Unknown",
                 "text": r.text,
                 "time": format_datetime_for_chat(r.created_at, timezone_str),
+                "reply_to_message_id": r.reply_to_message_id,
             }
             for r in rows
         ]
@@ -210,7 +221,13 @@ class MessageRepository(BaseRepository[Message]):
 
         # 2. 抽样供动作校验
         sample_stmt = (
-            select(Message.full_name, Message.username, Message.text, Message.created_at)
+            select(
+                Message.message_id,
+                Message.full_name,
+                Message.username,
+                Message.text,
+                Message.created_at,
+            )
             .where(and_(*base_conditions))
             .order_by(Message.created_at.asc())
             .limit(15)
@@ -218,6 +235,7 @@ class MessageRepository(BaseRepository[Message]):
         sample_res = await session.execute(sample_stmt)
         samples = [
             {
+                "message_id": r.message_id,
                 "speaker": r.full_name or r.username,
                 "text": r.text,
                 "time": format_datetime_for_chat(r.created_at, timezone_str),

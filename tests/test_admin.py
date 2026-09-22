@@ -268,6 +268,8 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     mock_memory = AsyncMock()
     mock_memory.build_working_memory.return_value = [{"role": "user", "content": "张三: CI/CD 怎么配？"}]
 
+    mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
+
     query_msg = MagicMock()
     query_msg.bot = mock_bot
     query_msg.chat.id = 888  # 发在私聊
@@ -298,6 +300,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
         recent_context=[{"role": "user", "content": "张三: CI/CD 怎么配？"}],
         custom_system_prompt="极简技术导师",
         sender_name="管理员大佬",
+        bot_name="测试Bot",
     )
     # 验证回答严格发回管理员的私聊窗口 (888)，未打扰目标群 (-100111)
     mock_bot.send_message.assert_called_once()

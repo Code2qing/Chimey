@@ -26,6 +26,7 @@ async def test_agent_early_exit_without_tools():
             timezone_str="Asia/Shanghai",
             user_query="你好呀",
             recent_context=[],
+            bot_name="MyCustomBot",
         )
 
         assert reply == "今天天气很好。"
@@ -34,6 +35,7 @@ async def test_agent_early_exit_without_tools():
         # 检查传入 system prompt 是否包含时空注入与安全防护规则
         sent_messages = mock_litellm.call_args.kwargs["messages"]
         system_content = sent_messages[0]["content"]
+        assert "专属智能记忆智能体【MyCustomBot】" in system_content
         assert "当前现实系统时间" in system_content
         assert "Asia/Shanghai" in system_content
         assert "Test Chat" in system_content
@@ -68,6 +70,44 @@ async def test_agent_sender_identity_prefix():
         # 验证发送给大模型的 user 消息内容带有与历史工作记忆严格对齐的格式：[时间] 发言人: 内容
         assert "张三: 我昨天说了什么？" in user_msg["content"]
         assert user_msg["content"].startswith("[")
+
+
+@pytest.mark.asyncio
+async def test_agent_message_id_and_reply_pointer():
+    """测试提问消息注入 [message_id: ...] 与 [reply_to: ...] 指针"""
+    mock_session = AsyncMock()
+
+    choice_mock = MagicMock()
+    choice_mock.message.tool_calls = None
+    choice_mock.message.content = "这家店非常正宗！"
+    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "这家店非常正宗！"}
+    fake_response = MagicMock(choices=[choice_mock])
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService()
+        await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="这家店怎么样？",
+            recent_context=[],
+            sender_name="Dave",
+            current_message_id=9099,
+            target_reply_info={
+                "message_id": 9050,
+                "speaker": "Bob",
+                "quote_text": "日料店",
+            },
+        )
+
+        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        user_msg = [m for m in sent_messages if m.get("role") == "user"][0]
+        content = user_msg["content"]
+
+        # 验证消息头包含 message_id 与 reply_to (含 quote)
+        assert "[message_id: 9099]" in content
+        assert "Dave: [reply_to: 9050 (Bob): \"日料店\"] 这家店怎么样？" in content
 
 
 @pytest.mark.asyncio

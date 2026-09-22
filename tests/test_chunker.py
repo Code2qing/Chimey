@@ -128,3 +128,86 @@ async def test_chunker_long_text_truncation():
     # 验证传递给 embedding 的 raw_content 包含了截断标记 "...[已截断]"
     embedded_content = mock_embedding.get_embedding.call_args[0][0]
     assert "...[已截断]" in embedded_content
+
+
+@pytest.mark.asyncio
+async def test_chunker_message_id_and_reply_to_in_raw_content():
+    """测试分块 raw_content 规范化格式：注入 [message_id: ...] 与 [reply_to: ...]"""
+    chat_id = -100123
+
+    mock_session = AsyncMock()
+    mock_session.add = MagicMock()
+    mock_session.execute = AsyncMock()
+    mock_session.commit = AsyncMock()
+
+    m1 = MagicMock(
+        id=1,
+        chat_id=chat_id,
+        message_id=5001,
+        full_name="Alice",
+        username="alice",
+        text="今天吃什么？",
+        created_at=datetime(2026, 9, 18, 10, 0, 0, tzinfo=UTC),
+        chunked=False,
+        reply_to_message_id=None,
+    )
+    m2 = MagicMock(
+        id=2,
+        chat_id=chat_id,
+        message_id=5002,
+        full_name="Bob",
+        username="bob",
+        text="吃火锅吧！",
+        created_at=datetime(2026, 9, 18, 10, 1, 0, tzinfo=UTC),
+        chunked=False,
+        reply_to_message_id=5001,
+    )
+    messages = [m1, m2] + [
+        MagicMock(
+            id=i + 3,
+            chat_id=chat_id,
+            message_id=5003 + i,
+            full_name=f"User_{i}",
+            username=f"user_{i}",
+            text="聊天文本",
+            created_at=datetime(2026, 9, 18, 10, 2 + i, 0, tzinfo=UTC),
+            chunked=False,
+            reply_to_message_id=None,
+        )
+        for i in range(23)
+    ]
+
+    count_result = MagicMock()
+    count_result.fetchone.return_value = (25, messages[-1].created_at)
+
+    messages_result = MagicMock()
+    messages_result.scalars.return_value.all.return_value = messages
+
+    chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
+
+    class SessionContext:
+        async def __aenter__(self):
+            return mock_session
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    session_factory = MagicMock(return_value=SessionContext())
+    mock_embedding = AsyncMock()
+    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
+
+    worker = ChunkerWorker(
+        session_factory=session_factory,
+        embedding_service=mock_embedding,
+    )
+
+    created = await worker.process_chat_chunks(chat_id)
+    assert created == 1
+
+    embedded_content = mock_embedding.get_embedding.call_args[0][0]
+    # 验证 m1 包含 [message_id: 5001]，无 reply_to
+    assert "[message_id: 5001] [2026-09-18 18:00:00] Alice: 今天吃什么？" in embedded_content
+    # 验证 m2 包含 [message_id: 5002] [reply_to: 5001]
+    assert "[message_id: 5002] [reply_to: 5001] [2026-09-18 18:01:00] Bob: 吃火锅吧！" in embedded_content
+

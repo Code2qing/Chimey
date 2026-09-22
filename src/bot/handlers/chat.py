@@ -1,5 +1,6 @@
 import asyncio
 import re
+from typing import Any
 
 import redis.asyncio as aioredis
 from aiogram import Bot, Router
@@ -51,6 +52,28 @@ def clean_query_text(raw_text: str, bot_username: str | None) -> str:
     return text.strip()
 
 
+def extract_reply_info(message: Message) -> dict[str, Any] | None:
+    """提取消息中的被回复目标元数据（发言人、目标消息 ID 与 Quote 选中文本）"""
+    if not message.reply_to_message:
+        return None
+
+    r_msg = message.reply_to_message
+    r_user = r_msg.from_user
+    r_speaker = (r_user.full_name or r_user.username or "群友") if r_user else "群友"
+
+    quote_text = None
+    if hasattr(message, "quote") and message.quote and message.quote.text:
+        quote_text = message.quote.text.strip()
+        if len(quote_text) > 50:
+            quote_text = quote_text[:47] + "..."
+
+    return {
+        "message_id": r_msg.message_id,
+        "speaker": r_speaker,
+        "quote_text": quote_text,
+    }
+
+
 @chat_router.message(BotInvocationFilter())
 @rate_limit_and_lock()
 async def handle_agent_chat(
@@ -74,12 +97,19 @@ async def handle_agent_chat(
 
     bot_info = await bot.get_me()
     bot_username = bot_info.username
+    bot_name = bot_info.full_name or bot_info.username or "Memoflow"
+
+    target_reply_info = extract_reply_info(message)
+    target_reply_id = target_reply_info["message_id"] if target_reply_info else None
 
     user_query = clean_query_text(
         message.text or message.caption or "", bot_username
     )
     if not user_query:
-        user_query = "你好！"
+        if target_reply_info:
+            user_query = "你怎么看这条消息？请简要评价或解答。"
+        else:
+            user_query = "你好！"
 
     # 查询群组配置（通过仓储层）
     c_repo = chat_repo or default_chat_repo
@@ -93,9 +123,6 @@ async def handle_agent_chat(
     agt_svc = agent_service or AgentService()
 
     # 递归装配工作记忆（最近流水 + 回复溯源树，剔除当前提问并透传 bot_id 精准区分角色）
-    target_reply_id = (
-        message.reply_to_message.message_id if message.reply_to_message else None
-    )
     recent_context = await mem_svc.build_working_memory(
         session=session,
         chat_id=chat_id,
@@ -121,6 +148,9 @@ async def handle_agent_chat(
             recent_context=recent_context,
             custom_system_prompt=custom_system_prompt,
             sender_name=sender_name,
+            current_message_id=message.message_id,
+            target_reply_info=target_reply_info,
+            bot_name=bot_name,
         )
 
         sent_messages = await safe_send_message(

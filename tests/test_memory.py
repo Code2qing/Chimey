@@ -64,10 +64,10 @@ async def test_memory_build_working_memory_with_self_bot():
     # 2. GroupHelpBot (外部 Bot, is_bot=True, is_self=False)
     # 3. Memoflow (本助手回复, is_bot=True, is_self=True, user_id=999)
     # 4. Bob (普通用户追问)
-    msg1 = MagicMock(id=1, message_id=1, user_id=101, full_name="Alice", username="alice", text="怎么配置？", created_at=t1, is_bot=False, is_self=False)
-    msg2 = MagicMock(id=2, message_id=2, user_id=102, full_name="GroupHelpBot", username="help_bot", text="欢迎新人", created_at=t2, is_bot=True, is_self=False)
-    msg3 = MagicMock(id=3, message_id=3, user_id=999, full_name="Memoflow", username="memoflow_bot", text="你可以查看文档第3章", created_at=t3, is_bot=True, is_self=True)
-    msg4 = MagicMock(id=4, message_id=4, user_id=103, full_name="Bob", username="bob", text="收到谢谢", created_at=t4, is_bot=False, is_self=False)
+    msg1 = MagicMock(id=1, message_id=1, user_id=101, full_name="Alice", username="alice", text="怎么配置？", created_at=t1, is_bot=False, is_self=False, reply_to_message_id=None)
+    msg2 = MagicMock(id=2, message_id=2, user_id=102, full_name="GroupHelpBot", username="help_bot", text="欢迎新人", created_at=t2, is_bot=True, is_self=False, reply_to_message_id=None)
+    msg3 = MagicMock(id=3, message_id=3, user_id=999, full_name="Memoflow", username="memoflow_bot", text="你可以查看文档第3章", created_at=t3, is_bot=True, is_self=True, reply_to_message_id=None)
+    msg4 = MagicMock(id=4, message_id=4, user_id=103, full_name="Bob", username="bob", text="收到谢谢", created_at=t4, is_bot=False, is_self=False, reply_to_message_id=None)
 
     recent_res = MagicMock()
     recent_res.scalars.return_value.all.return_value = [msg4, msg3, msg2, msg1]
@@ -91,7 +91,7 @@ async def test_memory_build_working_memory_with_self_bot():
     # 3. 本助手 (无论通过 is_self=True 还是 user_id == bot_id 识别，role 均为 assistant，并包含绝对时间与官方群昵称)
     assert context[2]["role"] == "assistant"
     assert "Memoflow (本助手): 你可以查看文档第3章" in context[2]["content"]
-    assert context[2]["content"].startswith("[2026-09-18 ")
+    assert context[2]["content"].startswith("[message_id: 3] [2026-09-18 ")
     # 4. 普通用户
     assert context[3]["role"] == "user"
     assert "Bob: 收到谢谢" in context[3]["content"]
@@ -107,9 +107,9 @@ async def test_memory_filters_current_message_id():
     t3 = datetime(2026, 9, 18, 10, 2, 0)
 
     # 模拟 IngestionWorker 极速落库：messages 表里已经有了当前触发提问的消息 (message_id: 103)
-    msg1 = MagicMock(id=1, message_id=101, user_id=1, full_name="Alice", username="alice", text="历史问题", created_at=t1, is_bot=False, is_self=False)
-    msg2 = MagicMock(id=2, message_id=102, user_id=999, full_name="Memoflow", username="memoflow", text="历史回答", created_at=t2, is_bot=True, is_self=True)
-    msg3 = MagicMock(id=3, message_id=103, user_id=2, full_name="Bob", username="bob", text="当前最新提问", created_at=t3, is_bot=False, is_self=False)
+    msg1 = MagicMock(id=1, message_id=101, user_id=1, full_name="Alice", username="alice", text="历史问题", created_at=t1, is_bot=False, is_self=False, reply_to_message_id=None)
+    msg2 = MagicMock(id=2, message_id=102, user_id=999, full_name="Memoflow", username="memoflow", text="历史回答", created_at=t2, is_bot=True, is_self=True, reply_to_message_id=None)
+    msg3 = MagicMock(id=3, message_id=103, user_id=2, full_name="Bob", username="bob", text="当前最新提问", created_at=t3, is_bot=False, is_self=False, reply_to_message_id=None)
 
     recent_res = MagicMock()
     recent_res.scalars.return_value.all.return_value = [msg3, msg2, msg1]

@@ -579,6 +579,9 @@ async def handle_proxy_chat_message(
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Admin") if sender else "Admin"
 
+    bot_info = await bot.get_me()
+    bot_name = bot_info.full_name or bot_info.username or "Memoflow"
+
     try:
         reply_content = await agt_svc.chat(
             session=session,
@@ -589,6 +592,7 @@ async def handle_proxy_chat_message(
             recent_context=recent_context,
             custom_system_prompt=custom_system_prompt,
             sender_name=sender_name,
+            bot_name=bot_name,
         )
 
         # 3. 严格发回管理员私聊窗口，绝不打扰真实群聊

@@ -96,6 +96,10 @@ class MemoryService:
         for item in sorted_items:
             timestamp_str = format_datetime_for_chat(item["created_at"], timezone_str)
             speaker = item["speaker"]
+            msg_id = item["message_id"]
+            reply_to_id = item.get("reply_to_message_id")
+            reply_prefix = f" [reply_to: {reply_to_id}]" if reply_to_id else ""
+
             is_self = bool(
                 item.get("is_self")
                 or (bot_id is not None and item.get("user_id") == bot_id)
@@ -104,14 +108,14 @@ class MemoryService:
 
             if is_self:
                 role = "assistant"
-                content = f"[{timestamp_str}] {speaker} (本助手): {item['text']}"
+                content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} (本助手): {item['text']}"
             elif is_bot:
                 role = "user"
                 speaker = f"{speaker} [外部Bot]"
-                content = f"[{timestamp_str}] {speaker}: {item['text']}"
+                content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker}: {item['text']}"
             else:
                 role = "user"
-                content = f"[{timestamp_str}] {speaker}: {item['text']}"
+                content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker}: {item['text']}"
 
             context_messages.append({"role": role, "content": content})
 

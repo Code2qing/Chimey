@@ -208,6 +208,9 @@ async def test_import_only_chunk_from_json(tmp_path):
 
         mock_msg_repo.bulk_insert_idempotent.assert_not_called()
         mock_chunk_repo.create_chunk.assert_called_once()
+        raw_content = mock_chunk_repo.create_chunk.call_args.kwargs["raw_content"]
+        assert "[message_id: 10]" in raw_content
+        assert "Alice: Chunk message test" in raw_content
 
 
 @pytest.mark.asyncio

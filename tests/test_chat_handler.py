@@ -67,6 +67,21 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         # 验证发送成功
         mock_send.assert_called_once()
 
+        # 验证透传了 current_message_id=1001 与 target_reply_info 给 agent_service.chat
+        mock_agent_svc.chat.assert_called_once_with(
+            session=mock_session,
+            chat_id=-100123456789,
+            chat_title="Test Group",
+            timezone_str="Asia/Shanghai",
+            user_query="帮我总结一下",
+            recent_context=[],
+            custom_system_prompt=None,
+            sender_name="Alice",
+            current_message_id=1001,
+            target_reply_info=None,
+            bot_name="Test Bot",
+        )
+
         # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
         mock_mem_svc.build_working_memory.assert_called_once_with(
             session=mock_session,
@@ -172,4 +187,72 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
         mock_agent_svc.chat.assert_called_once()
         call_kwargs = mock_agent_svc.chat.call_args.kwargs
         assert call_kwargs["user_query"] == "昨天群里发了什么链接？"
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
+    """测试回复消息并携带 quote 时，正确解析 target_reply_info 并传给 agent_service"""
+    replied_user = MagicMock(id=50, full_name="Charlie", username="charlie", is_bot=False)
+    replied_message = MagicMock(
+        message_id=8888,
+        from_user=replied_user,
+        text="推荐大家去试试这家咖啡馆",
+    )
+
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 9999
+    message.text = "@test_bot 这家好喝吗？"
+    message.caption = None
+    message.reply_to_message = replied_message
+    message.quote = MagicMock(text="这家咖啡馆")
+    message.from_user = MagicMock(id=102, full_name="Dave", username="dave", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_session = AsyncMock()
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = "挺不错的！"
+
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    bot_sent_msg = MagicMock(
+        chat=MagicMock(id=-100123456789, title="Test Group"),
+        message_id=10000,
+        from_user=MagicMock(id=999, is_bot=True),
+        text="挺不错的！",
+        date=datetime(2026, 9, 18, 12, 0, 0),
+        caption=None, photo=None, document=None, voice=None, sticker=None, video=None, forward_origin=None,
+        reply_to_message=message,
+    )
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])), \
+         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+
+        await handle_agent_chat(
+            message=message,
+            session=mock_session,
+            agent_service=mock_agent_svc,
+            memory_service=mock_mem_svc,
+            chat_repo=mock_chat_repo,
+            redis_client=fake_redis,
+        )
+
+        mock_agent_svc.chat.assert_called_once()
+        call_kwargs = mock_agent_svc.chat.call_args.kwargs
+        assert call_kwargs["current_message_id"] == 9999
+        assert call_kwargs["target_reply_info"] == {
+            "message_id": 8888,
+            "speaker": "Charlie",
+            "quote_text": "这家咖啡馆",
+        }
+
 
