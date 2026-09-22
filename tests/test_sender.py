@@ -6,6 +6,7 @@ from aiogram.exceptions import TelegramBadRequest
 from src.bot.utils.sender import (
     close_unclosed_tags,
     markdown_to_telegram_html,
+    resolve_telegram_message_links,
     safe_send_message,
     split_message_text,
 )
@@ -135,3 +136,47 @@ async def test_safe_send_message_markdown_fallback(mock_bot):
     last_call = mock_bot.send_message.call_args_list[1]
     assert last_call.kwargs["parse_mode"] is None
     assert last_call.kwargs["text"] == "Bad *markdown unclosed"
+
+
+def test_resolve_telegram_message_links_private_supergroup():
+    """测试私有超级群 (-100... ID) 自动转为 https://t.me/c/<id>/<msg_id>"""
+    text = "Bob 昨天推荐了这家店（[查看原文](msg:1042)），大家可以去试试。"
+    chat_id = -1001234567890
+
+    resolved = resolve_telegram_message_links(text, chat_id=chat_id)
+    assert "https://t.me/c/1234567890/1042" in resolved
+    assert "[查看原文](https://t.me/c/1234567890/1042)" in resolved
+
+
+def test_resolve_telegram_message_links_public_group():
+    """测试公开群 (带 @username) 自动转为 https://t.me/<username>/<msg_id>"""
+    text = "参考 Alice 的发言：[原消息](msg:555) 与 [后续补充](msg:556)"
+    chat_id = -1001234567890
+
+    # 支持带 @ 与不带 @
+    resolved = resolve_telegram_message_links(text, chat_id=chat_id, chat_username="@my_super_chat")
+    assert "[原消息](https://t.me/my_super_chat/555)" in resolved
+    assert "[后续补充](https://t.me/my_super_chat/556)" in resolved
+
+
+def test_resolve_telegram_message_links_variations():
+    """测试兼容带空格或 # 号的容错格式：(msg: 100), (msg:#200)"""
+    text = "链接1: [A](msg: 100)，链接2: [B](msg:#200)，链接3: [C](msg: #300)"
+    chat_id = -100999888
+
+    resolved = resolve_telegram_message_links(text, chat_id=chat_id)
+    assert "[A](https://t.me/c/999888/100)" in resolved
+    assert "[B](https://t.me/c/999888/200)" in resolved
+    assert "[C](https://t.me/c/999888/300)" in resolved
+
+
+def test_resolve_telegram_message_links_integration_with_html():
+    """测试通过 markdown_to_telegram_html 最终渲染为 Telegram 原生 <a> 超链接标签"""
+    raw_bot_reply = "相关结论见 [查看原文](msg:888)。"
+    chat_id = -1001999888777
+
+    resolved_md = resolve_telegram_message_links(raw_bot_reply, chat_id=chat_id)
+    html_output = markdown_to_telegram_html(resolved_md)
+
+    assert '<a href="https://t.me/c/1999888777/888">查看原文</a>' in html_output
+

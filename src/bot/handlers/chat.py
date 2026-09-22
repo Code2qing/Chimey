@@ -8,7 +8,7 @@ from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.invocation import BotInvocationFilter
-from src.bot.utils.sender import safe_send_message
+from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
 from src.db.redis import get_redis_client
 from src.db.repositories import (
@@ -151,6 +151,13 @@ async def handle_agent_chat(
             current_message_id=message.message_id,
             target_reply_info=target_reply_info,
             bot_name=bot_name,
+        )
+
+        # 解析消息占位符 (msg:12345) 为真实的 Telegram 消息跳转链接
+        reply_content = resolve_telegram_message_links(
+            text=reply_content,
+            chat_id=chat_id,
+            chat_username=message.chat.username,
         )
 
         sent_messages = await safe_send_message(

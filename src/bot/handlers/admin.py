@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.states import AdminProxyChatState
-from src.bot.utils.sender import safe_send_message
+from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
@@ -593,6 +593,11 @@ async def handle_proxy_chat_message(
             custom_system_prompt=custom_system_prompt,
             sender_name=sender_name,
             bot_name=bot_name,
+        )
+
+        reply_content = resolve_telegram_message_links(
+            text=reply_content,
+            chat_id=target_chat_id,
         )
 
         # 3. 严格发回管理员私聊窗口，绝不打扰真实群聊

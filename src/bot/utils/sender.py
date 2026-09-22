@@ -227,6 +227,30 @@ _telegram_md_parser = (
 )
 
 
+def resolve_telegram_message_links(
+    text: str,
+    chat_id: int,
+    chat_username: str | None = None,
+) -> str:
+    """将文本中的消息占位符 (msg:12345) 替换为真实的 Telegram 消息跳转链接
+
+    - 公开群 (有 username): https://t.me/<username>/<message_id>
+    - 私有超级群 (无 username, ID 通常形如 -1001234567890): https://t.me/c/<clean_id>/<message_id>
+    """
+    if not text or "msg:" not in text:
+        return text
+
+    if chat_username:
+        clean_username = chat_username.lstrip("@")
+        base_url = f"https://t.me/{clean_username}"
+    else:
+        # 去掉超级群的前缀 -100 或负号 (例如 -1001234567890 -> 1234567890)
+        clean_chat_id = str(chat_id).removeprefix("-100").removeprefix("-")
+        base_url = f"https://t.me/c/{clean_chat_id}"
+
+    return re.sub(r"\(msg:\s*#?(\d+)\)", rf"({base_url}/\1)", text)
+
+
 def markdown_to_telegram_html(text: str) -> str:
     """使用 markdown-it-py 官方标准 AST 解析引擎将 Markdown 转换为 Telegram 规范 HTML"""
     if not text:
