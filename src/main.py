@@ -3,6 +3,7 @@ import logging
 import signal
 import sys
 
+import litellm
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -118,6 +119,7 @@ async def main() -> None:
 
         await bot.session.close()
         await close_redis_client()
+        await litellm.close_litellm_async_clients()
         logger.info("Memoflow gracefully stopped.")
 
 

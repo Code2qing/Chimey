@@ -1,5 +1,7 @@
+import os
 from typing import Any
 
+import litellm
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -153,3 +155,8 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# 显式禁用 LiteLLM 的 aiohttp transport 实验性包装层，回退至原生稳健的 httpx 传输层
+# 彻底消除高频向量切片与并发调用时产生的 "asyncio: Unclosed client session / Unclosed connector" 错误
+litellm.disable_aiohttp_transport = True
+os.environ["DISABLE_AIOHTTP_TRANSPORT"] = "True"
