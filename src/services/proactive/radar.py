@@ -137,9 +137,9 @@ class ProactiveRadar:
 
         # 4. 扫描 Track A: 普通求助疑问句
         if allow_utility:
-            has_question_mark = "?" in cleaned_text or "？" in cleaned_text
+            # has_question_mark = "?" in cleaned_text or "？" in cleaned_text
             has_help_pattern = bool(self.help_pattern.search(cleaned_text))
-            if has_question_mark and has_help_pattern:
+            if has_help_pattern:
                 return RadarScanResult(
                     matched=True,
                     track="utility",
