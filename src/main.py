@@ -12,7 +12,7 @@ from src.bot.dispatcher import create_dispatcher
 from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
 from src.db.redis import close_redis_client, get_redis_client
-from src.db.session import async_session_factory, init_db
+from src.db.session import async_session_factory, close_db_engine, init_db
 from src.userbot.listener import TelethonUserbotListener
 from src.workers.chunker_worker import ChunkerWorker
 from src.workers.ingestion_worker import StreamIngestionWorker
@@ -122,9 +122,10 @@ async def main() -> None:
                     t.cancel()
             await asyncio.gather(*worker_tasks, return_exceptions=True)
 
-        # 3. 任务彻底停稳后，再关闭底层网络连接与客户端
+        # 3. 任务彻底停稳后，按顺序优雅释放网络会话、持久层连接池与大模型客户端
         await bot.session.close()
         await close_redis_client()
+        await close_db_engine()
         await litellm.close_litellm_async_clients()
         logger.info("Memoflow gracefully stopped.")
 

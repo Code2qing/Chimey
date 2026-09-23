@@ -38,3 +38,8 @@ async def init_db() -> None:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm;"))
         await conn.run_sync(Base.metadata.create_all)
+
+
+async def close_db_engine() -> None:
+    """优雅释放 PostgreSQL 异步连接池 (async_engine.dispose)"""
+    await engine.dispose()
