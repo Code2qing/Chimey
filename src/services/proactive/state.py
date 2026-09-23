@@ -196,11 +196,13 @@ class ProactiveStateManager:
         """
         # 1. 惩罚检查
         if await self.is_in_penalty(chat_id):
+            logger.info("群组 %s 处于负反馈惩罚静默期，拦截主动交互", chat_id)
             return False
 
         # 2. 冷却检查
         cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
         if await self.redis.exists(cooldown_key):
+            logger.info("群组 %s 轨道 %s 处于冷却中 (key: %s)，拦截主动交互", chat_id, track, cooldown_key)
             return False
 
         # 3. 消息密度检查
@@ -208,6 +210,10 @@ class ProactiveStateManager:
         msg_count_raw = await self.redis.get(counter_key)
         msg_count = int(msg_count_raw) if msg_count_raw else 0
         if msg_count < min_message_gap:
+            logger.info(
+                "群组 %s 轨道 %s 发言间隔未达标: 当前真实消息仅 %d 条 (需满足至少 %d 条)",
+                chat_id, track, msg_count, min_message_gap
+            )
             return False
 
         # 4. 幽默模式本地时区单日次数检查 (确保在群本地时间的午夜 00:00 归零)
@@ -218,6 +224,10 @@ class ProactiveStateManager:
             daily_raw = await self.redis.get(daily_key)
             daily_count = int(daily_raw) if daily_raw else 0
             if daily_count >= max_daily_banter:
+                logger.info(
+                    "群组 %s 今日幽默插话已达上限: %d/%d 次 (时区: %s, 日期: %s)",
+                    chat_id, daily_count, max_daily_banter, timezone_str, today_str
+                )
                 return False
 
         return True
@@ -261,7 +271,7 @@ class ProactiveStateManager:
         pipe.set(task_data_key, json.dumps(payload, ensure_ascii=False), ex=int(delay_seconds) + 300)
         pipe.zadd(self.DELAYED_QUEUE_KEY, {task_id: execute_at})
         await pipe.execute()
-        logger.debug("已注册延迟主动交互任务 %s, 预计 %.1fs 后唤醒", task_id, delay_seconds)
+        logger.info("已注册延迟主动交互任务 %s, 预计 %.1fs 后唤醒", task_id, delay_seconds)
 
     async def pop_due_tasks(
         self,

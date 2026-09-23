@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -113,18 +114,36 @@ class ProactiveWorker:
 
         # 1. 查询群组配置
         chat = await self.chat_repo.get_chat(session, chat_id)
-        if not chat or not chat.is_active or not chat.proactive_enabled:
+        if not chat:
+            logger.info("群组 %s 记录不存在，跳过主动交互任务 (message_id=%s)", chat_id, message_id)
+            return False
+        if not chat.is_active:
+            logger.info("群组 %s 未激活 (is_active=False)，跳过主动交互任务 (message_id=%s)", chat_id, message_id)
+            return False
+        if not chat.proactive_enabled:
+            logger.info("群组 %s 未开启主动讨论 (proactive_enabled=False)，跳过任务 (message_id=%s)", chat_id, message_id)
             return False
 
         # 检查群工作模式过滤
         if chat.proactive_mode == "utility_only" and track != "utility":
+            logger.info(
+                "群组 %s 处于 utility_only 模式，跳过 %s 任务 (message_id=%s)",
+                chat_id, track, message_id
+            )
             return False
         if chat.proactive_mode == "banter_only" and track != "banter":
+            logger.info(
+                "群组 %s 处于 banter_only 模式，跳过 %s 任务 (message_id=%s)",
+                chat_id, track, message_id
+            )
             return False
 
         # 检查免打扰静默时段
         if is_in_quiet_hours(chat.proactive_quiet_hours, chat.timezone):
-            logger.debug("群组 %s 处于免打扰静默时段，跳过主动交互", chat_id)
+            logger.info(
+                "群组 %s 处于免打扰静默时段 (%s, %s)，跳过主动交互 (message_id=%s)",
+                chat_id, chat.proactive_quiet_hours, chat.timezone, message_id
+            )
             return False
 
         # 检查冷却与频控门禁（优先使用当前群独立配置，fallback 到全局默认）
@@ -153,7 +172,7 @@ class ProactiveWorker:
             timezone_str=chat.timezone,
         )
         if not allowed:
-            logger.debug("群组 %s 轨道 %s 未通过冷却/频控门禁", chat_id, track)
+            logger.info("群组 %s 轨道 %s 未通过冷却/频控门禁", chat_id, track)
             return False
 
         # 2. Stage 2 迟滞防抢环境复检（尤其是 utility 轨道）
@@ -195,13 +214,23 @@ class ProactiveWorker:
 
         if not decision.should_intervene:
             logger.info(
-                "群组 %s 主动交互决策未达到介入阈值: %s (置信度: %.2f, 原因: %s)",
+                "群组 %s 主动交互决策未达到介入阈值: %s (置信度: %.2f, 原因: %s) message_id=%s",
                 chat_id,
                 decision.decision,
                 decision.confidence,
                 decision.reason,
+                message_id
             )
             return False
+
+        logger.info(
+            "🎯 群组 %s 主动交互决策通过: %s (置信度: %.2f, 原因: %s) message_id=%s, 开始调用 Agent 生成回复",
+            chat_id,
+            decision.decision,
+            decision.confidence,
+            decision.reason,
+            message_id,
+        )
 
         # 4. Stage 4 执行生成与消息发送：目标回复消息始终确定为该任务的触发消息 message_id
         target_reply_id = message_id
@@ -210,6 +239,7 @@ class ProactiveWorker:
             # 实用模式：调用 AgentService 进行解答与历史检索
             # 注意：此处是 Bot 主动发起对群友讨论的解答，并非群友回复了谁在提问，因此 target_reply_info 传 None
             user_prompt = f"请针对群友【{speaker}】的提问或讨论简明扼要地解答：{text}"
+            start_t = time.perf_counter()
             reply_content = await self.agent_service.chat(
                 session=session,
                 chat_id=chat_id,
@@ -221,6 +251,9 @@ class ProactiveWorker:
                 target_reply_info=None,
                 bot_name=bot_info.full_name or "Memoflow",
             )
+            elapsed = time.perf_counter() - start_t
+            preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
+            logger.info("群组 %s 实用模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s", chat_id, elapsed, message_id, preview)
             # 添加客气的路过缓冲词前缀（若尚未带有前缀）
             if not any(reply_content.startswith(p) for p in ("路过", "看大家", "冒个泡", "翻了下")):
                 reply_content = f"路过补充一下：\n{reply_content}"
@@ -248,6 +281,7 @@ class ProactiveWorker:
                     "请结合当前群聊气氛与话题，自主决定是否检索记忆或直接插一句 30~50 字以内的幽默神吐槽/神总结。"
                 )
 
+            start_t = time.perf_counter()
             reply_content = await self.agent_service.chat(
                 session=session,
                 chat_id=chat_id,
@@ -259,10 +293,14 @@ class ProactiveWorker:
                 target_reply_info=None,
                 bot_name=bot_info.full_name or "Memoflow",
             )
+            elapsed = time.perf_counter() - start_t
+            preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
+            logger.info("群组 %s 幽默模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s", chat_id, elapsed, message_id, preview)
         else:
             return False
 
         if not reply_content:
+            logger.info("群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", chat_id, message_id)
             return False
 
         # 解析消息跳转链接
@@ -282,6 +320,7 @@ class ProactiveWorker:
         )
 
         if sent_messages:
+            sent_msg_ids = [m.message_id for m in sent_messages]
             # 推入 Redis Stream 形成历史与引用链闭环
             for idx, s_msg in enumerate(sent_messages):
                 fallback_reply = target_reply_id if idx == 0 else None
@@ -299,7 +338,10 @@ class ProactiveWorker:
                 cooldown_seconds=cooldown_sec,
                 timezone_str=chat.timezone,
             )
-            logger.info("群组 %s 成功完成主动介入 (%s)", chat_id, decision.decision)
+            logger.info(
+                "✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s",
+                chat_id, decision.decision, target_reply_id, sent_msg_ids
+            )
             return True
 
         return False
@@ -312,6 +354,7 @@ class ProactiveWorker:
 
         handled_count = 0
         for task in tasks:
+            logger.info("处理主动交互任务: %s", task.get("task_id"))
             try:
                 async with self.session_factory() as session:
                     success = await self.process_task(session, task)
