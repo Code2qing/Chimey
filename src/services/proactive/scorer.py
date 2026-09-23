@@ -26,7 +26,7 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 - 初筛触发特征：轨道={candidate_track}, 子类型={sub_type}
 - 触发特征释义：{candidate_track_meaning}
 
-【最近群聊上下文】
+{target_message_section}【最近群聊上下文】
 {recent_context}
 
 {historical_hint_section}
@@ -41,6 +41,11 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 - ❌ 严肃悲伤：话题涉及生病、裁员、失业、事故、分手、财产损失等严肃沉重议题，绝对禁止任何调侃或介入！
 - ❌ 废话附和：严禁无营养的附和（如“哈哈确实”、“我也觉得”、“+1”）。
 - ❌ 重复回答：若提问已经被其他群友解决或提问者已表示搞定，严禁重复作答！
+
+【决策指导原则】
+- 若提供了【待评估的目标消息】，请以该目标消息为主要决策对象，重点观察该消息发出后群友的反应（是否已解决、是否话题已转移、是否有吐槽切入点）。
+- 若目标消息提出的是求助/疑问，且在后续上下文中已有其他群友给出了解答或提问者已表示解决，必须判定为 NONE。
+- 若目标消息发出后群聊已经转移到完全无关的新话题，避免生硬突兀地“诈尸”回复，优先判定 NONE。
 
 【输出格式】
 必须严格输出合法的 JSON 格式，包含以下字段，不包含任何 Markdown 代码块外的杂音：
@@ -129,9 +134,24 @@ class ProactiveScorer:
         recent_context: str,
         candidate_track: str,
         sub_type: str,
+        target_speaker: str | None = None,
+        target_text: str | None = None,
+        target_message_id: int | None = None,
         historical_hint: str | None = None,
     ) -> ScorerDecision:
         """评估最近上下文并返回是否主动介入的决策对象"""
+        target_message_section = ""
+        if target_speaker or target_text or target_message_id:
+            lines = ["【待评估的目标消息】"]
+            if target_speaker:
+                lines.append(f"- 目标发言人：{target_speaker}")
+            if target_message_id:
+                lines.append(f"- 目标消息 ID：{target_message_id}")
+            if target_text:
+                lines.append(f"- 目标消息内容：{target_text}")
+            lines.append("（注意：系统初筛认为该条发言可能值得 AI 介入。请以此消息为核心锚点，结合其后群聊的发展情况评估是否仍需要介入）")
+            target_message_section = "\n".join(lines) + "\n\n"
+
         hint_section = ""
         if historical_hint:
             hint_section = f"【历史记忆检索参考】\n{historical_hint}\n"
@@ -148,6 +168,7 @@ class ProactiveScorer:
             candidate_track=candidate_track,
             sub_type=sub_type,
             candidate_track_meaning=meaning,
+            target_message_section=target_message_section,
             recent_context=recent_context,
             historical_hint_section=hint_section,
         )

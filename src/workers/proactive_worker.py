@@ -210,6 +210,9 @@ class ProactiveWorker:
             recent_context=recent_context_str,
             candidate_track=track,
             sub_type=sub_type,
+            target_speaker=speaker,
+            target_text=text,
+            target_message_id=message_id,
         )
 
         if not decision.should_intervene:

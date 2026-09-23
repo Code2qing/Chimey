@@ -35,6 +35,9 @@ async def test_proactive_scorer_utility_decision():
             recent_context="[message_id: 105] [2026-09-23 19:58:00] Alice: 请问有人知道怎么解决这个问题吗？",
             candidate_track="utility",
             sub_type="question",
+            target_speaker="Alice",
+            target_text="请问有人知道怎么解决这个问题吗？",
+            target_message_id=105,
         )
 
         assert decision.decision == "UTILITY"
@@ -42,6 +45,11 @@ async def test_proactive_scorer_utility_decision():
         assert decision.should_intervene is True
         # 验证透传了 reasoning_effort
         assert mock_acompletion.call_args[1].get("reasoning_effort") == "low"
+        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        assert "【待评估的目标消息】" in prompt_content
+        assert "- 目标发言人：Alice" in prompt_content
+        assert "- 目标消息 ID：105" in prompt_content
+        assert "- 目标消息内容：请问有人知道怎么解决这个问题吗？" in prompt_content
 
 
 @pytest.mark.asyncio

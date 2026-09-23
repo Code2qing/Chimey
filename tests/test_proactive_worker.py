@@ -170,6 +170,12 @@ async def test_worker_process_task_banter_success(mock_bot):
             success = await worker.process_task(session, task_payload)
 
             assert success is True
+            # 校验 scorer.evaluate 被传入了目标消息相关元数据
+            assert scorer_mock.evaluate.called
+            scorer_kwargs = scorer_mock.evaluate.call_args[1]
+            assert scorer_kwargs.get("target_speaker") == "Bob"
+            assert scorer_kwargs.get("target_text") == "我发誓不熬夜了"
+            assert scorer_kwargs.get("target_message_id") == 50
             assert mock_send.called
             # 校验回复目标始终为触发消息自身 message_id (50)
             assert mock_send.call_args[1].get("reply_to_message_id") == 50
@@ -250,6 +256,12 @@ async def test_worker_process_task_utility_success(mock_bot):
             success = await worker.process_task(session, task_payload)
 
             assert success is True
+            # 校验 scorer.evaluate 被传入了目标消息相关元数据
+            assert scorer_mock.evaluate.called
+            scorer_kwargs = scorer_mock.evaluate.call_args[1]
+            assert scorer_kwargs.get("target_speaker") == "Alice"
+            assert scorer_kwargs.get("target_text") == "请问这个问题怎么解决？"
+            assert scorer_kwargs.get("target_message_id") == 60
             # 校验调用 agent_service.chat 时，target_reply_info 必须为 None
             assert agent_mock.chat.call_args[1].get("target_reply_info") is None
             # 校验发送消息时回复给 Alice 的 60 号消息
