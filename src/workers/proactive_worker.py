@@ -71,11 +71,11 @@ class ProactiveWorker:
         trigger_dt: datetime,
     ) -> bool:
         """Stage 2: 迟滞防抢环境复检。若在等待期间真人已回复该提问，或提问者已表示搞定，则返回 True"""
-        # 1. 检查是否有真人回复该提问
+        # 1. 检查是否有真人回复该提问 (严格位于原提问之后)
         stmt = select(Message).where(
             Message.chat_id == chat_id,
             Message.reply_to_message_id == target_message_id,
-            Message.created_at >= trigger_dt,
+            Message.message_id > target_message_id,
             Message.is_bot.is_(False),
             Message.is_self.is_(False),
         )
@@ -84,11 +84,11 @@ class ProactiveWorker:
             logger.info("群组 %s 消息 %s 已被真人回复，取消主动介入", chat_id, target_message_id)
             return True
 
-        # 2. 检查提问者本人后续是否发言表示问题已解决
+        # 2. 检查提问者本人后续是否发言表示问题已解决 (严格限制 message_id > target_message_id 排除原提问自身)
         followup_stmt = select(Message.text).where(
             Message.chat_id == chat_id,
             Message.user_id == trigger_user_id,
-            Message.created_at >= trigger_dt,
+            Message.message_id > target_message_id,
         ).limit(100)
         followup_res = await session.execute(followup_stmt)
         solved_keywords = ("解决了", "搞定了", "弄好了", "没事了", "懂了", "好了好了", "谢谢大家")
@@ -150,6 +150,7 @@ class ProactiveWorker:
             cooldown_seconds=cooldown_sec,
             min_message_gap=min_msg_gap,
             max_daily_banter=max_daily_banter,
+            timezone_str=chat.timezone,
         )
         if not allowed:
             logger.debug("群组 %s 轨道 %s 未通过冷却/频控门禁", chat_id, track)
@@ -291,11 +292,12 @@ class ProactiveWorker:
                     reply_to_message_id=fallback_reply,
                 )
 
-            # 更新冷却与重置计数器
+            # 更新冷却与重置计数器 (绑定群本地时区)
             await self.state.set_intervention_cooldown(
                 chat_id=chat_id,
                 track=track,
                 cooldown_seconds=cooldown_sec,
+                timezone_str=chat.timezone,
             )
             logger.info("群组 %s 成功完成主动介入 (%s)", chat_id, decision.decision)
             return True
@@ -303,20 +305,20 @@ class ProactiveWorker:
         return False
 
     async def run_once(self) -> int:
-        """单次拉取并处理已到期的延迟任务"""
+        """单次拉取并处理已到期的延迟任务 (数据库会话下沉至单任务级别，杜绝长耗时连接霸占与级联事务污染)"""
         tasks = await self.state.pop_due_tasks(limit=5)
         if not tasks:
             return 0
 
         handled_count = 0
-        async with self.session_factory() as session:
-            for task in tasks:
-                try:
+        for task in tasks:
+            try:
+                async with self.session_factory() as session:
                     success = await self.process_task(session, task)
                     if success:
                         handled_count += 1
-                except Exception as e:
-                    logger.error("处理主动交互任务异常 (%s): %s", task.get("task_id"), e)
+            except Exception as e:
+                logger.error("处理主动交互任务异常 (%s): %s", task.get("task_id"), e)
 
         return handled_count
 

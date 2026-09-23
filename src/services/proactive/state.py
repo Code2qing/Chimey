@@ -1,7 +1,7 @@
 import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from datetime import time as dt_time
 from typing import Any
 
@@ -154,13 +154,14 @@ class ProactiveStateManager:
         cooldown_seconds: int,
         min_message_gap: int = 20,
         max_daily_banter: int = 3,
+        timezone_str: str = "Asia/Shanghai",
     ) -> bool:
         """检查当前轨道是否允许主动介入：
 
         1. 检查静默惩罚
         2. 检查轨道各自的冷却时间 (cooldown)
         3. 检查自上次主动发言以来的真实消息密度 (min_message_gap)
-        4. 若为 banter 轨道，检查单日频次上限 (max_daily_banter)
+        4. 若为 banter 轨道，检查群本地时区单日频次上限 (max_daily_banter)
         """
         # 1. 惩罚检查
         if await self.is_in_penalty(chat_id):
@@ -178,9 +179,10 @@ class ProactiveStateManager:
         if msg_count < min_message_gap:
             return False
 
-        # 4. 幽默模式单日次数检查
+        # 4. 幽默模式本地时区单日次数检查 (确保在群本地时间的午夜 00:00 归零)
         if track == "banter":
-            today_str = datetime.now(UTC).strftime("%Y%m%d")
+            chat_tz = get_safe_zone_info(timezone_str)
+            today_str = datetime.now(chat_tz).strftime("%Y%m%d")
             daily_key = f"tg:proactive:daily_banter:{chat_id}:{today_str}"
             daily_raw = await self.redis.get(daily_key)
             daily_count = int(daily_raw) if daily_raw else 0
@@ -194,6 +196,7 @@ class ProactiveStateManager:
         chat_id: int,
         track: str,
         cooldown_seconds: int,
+        timezone_str: str = "Asia/Shanghai",
     ) -> None:
         """介入成功后，设置冷却并重置群消息计数器"""
         cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
@@ -204,7 +207,8 @@ class ProactiveStateManager:
         pipe.set(counter_key, 0)
 
         if track == "banter":
-            today_str = datetime.now(UTC).strftime("%Y%m%d")
+            chat_tz = get_safe_zone_info(timezone_str)
+            today_str = datetime.now(chat_tz).strftime("%Y%m%d")
             daily_key = f"tg:proactive:daily_banter:{chat_id}:{today_str}"
             pipe.incr(daily_key)
             pipe.expire(daily_key, 86400 * 2)

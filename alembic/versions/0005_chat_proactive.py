@@ -60,7 +60,7 @@ def upgrade() -> None:
         sa.Column(
             "proactive_min_message_gap",
             sa.Integer(),
-            server_default=sa.text("15"),
+            server_default=sa.text("20"),
             nullable=False,
         ),
     )

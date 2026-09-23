@@ -14,9 +14,13 @@ from src.bot.utils.throttler import rate_limit_and_lock
 from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
+    MessageRepository,
 )
 from src.db.repositories import (
     chat_repo as default_chat_repo,
+)
+from src.db.repositories import (
+    message_repo as default_message_repo,
 )
 from src.services.agent import AgentService
 from src.services.ingestion import push_message_to_stream
@@ -260,22 +264,38 @@ async def handle_message_reaction(
     event: MessageReactionUpdated,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
+    message_repo: MessageRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """监听群聊消息 Reaction，针对点踩表情实施退避静默惩罚"""
+    """监听群聊消息 Reaction，针对点踩表情实施退避静默惩罚 (严格校验目标消息必须属于机器人自身)"""
     if event.chat.type not in ("group", "supergroup"):
         return
 
-    negative_emojis = {"👎", "💩", "🤮"}
-    new_emojis = set()
-    for r in event.new_reaction:
-        if hasattr(r, "emoji") and r.emoji:
-            new_emojis.add(r.emoji)
+    # 1. 严格检查被 Reaction 的目标消息是否由机器人自身发出 (is_self=True)
+    m_repo = message_repo or default_message_repo
+    is_self_msg = await m_repo.is_message_from_self(
+        session=session,
+        chat_id=event.chat.id,
+        message_id=event.message_id,
+    )
+    if not is_self_msg:
+        # 群友互相点踩或点踩其他人的发言，绝不触发对机器人的静默惩罚
+        return
 
-    if new_emojis & negative_emojis:
+    # 2. 检查新增表情中是否包含负向评价表情
+    negative_emojis = {"👎", "💩", "🤮"}
+    new_emojis = {r.emoji for r in event.new_reaction if hasattr(r, "emoji") and r.emoji}
+    old_emojis = {r.emoji for r in event.old_reaction if hasattr(r, "emoji") and r.emoji}
+    added_negative = (new_emojis - old_emojis) & negative_emojis
+
+    if added_negative:
         r = redis_client or get_redis_client()
         state_mgr = ProactiveStateManager(r)
         await state_mgr.set_penalty(event.chat.id, penalty_seconds=14400)
         repo = chat_repo or default_chat_repo
-        await repo.increment_negative_feedback(session, event.chat.id)
+        count = await repo.increment_negative_feedback(session, event.chat.id)
+        if count >= 3:
+            await set_chat_proactive_config(
+                r, session, event.chat.id, chat_repo=repo, proactive_enabled=False
+            )
         await session.commit()

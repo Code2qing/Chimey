@@ -109,7 +109,7 @@ class ChatRepository(BaseRepository[Chat]):
         title: str = "Telegram Group",
         **kwargs: Any,
     ) -> None:
-        """更新群组 AI 自助讨论详细配置 (proactive_mode, proactive_cooldown_utility, etc.)"""
+        """更新群组 AI 自助讨论详细配置 (proactive_mode, proactive_cooldown_utility, etc.)，安全保留已有有效标题"""
         allowed_keys = {
             "proactive_enabled",
             "proactive_mode",
@@ -121,8 +121,13 @@ class ChatRepository(BaseRepository[Chat]):
             "proactive_negative_feedback_count",
         }
         filtered = {k: v for k, v in kwargs.items() if k in allowed_keys}
-        if filtered:
-            await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
+        if not filtered:
+            return
+
+        # 优先读取已有群组信息，若存在真实标题则使用原有标题，防止被默认字面量覆盖
+        existing = await self.get_chat(session, chat_id)
+        effective_title = existing.title if (existing and existing.title) else title
+        await self.upsert_chat(session, chat_id=chat_id, title=effective_title, **filtered)
 
     async def increment_negative_feedback(
         self,
@@ -130,14 +135,15 @@ class ChatRepository(BaseRepository[Chat]):
         chat_id: int,
         title: str = "Telegram Group",
     ) -> int:
-        """自增负反馈计数器并返回最新值"""
+        """自增负反馈计数器并返回最新值，安全保留已有有效标题"""
         chat = await self.get_chat(session, chat_id)
         current = chat.proactive_negative_feedback_count if chat else 0
         new_count = current + 1
+        effective_title = chat.title if (chat and chat.title) else title
         await self.upsert_chat(
             session,
             chat_id=chat_id,
-            title=title,
+            title=effective_title,
             proactive_negative_feedback_count=new_count,
         )
         return new_count
@@ -148,11 +154,13 @@ class ChatRepository(BaseRepository[Chat]):
         chat_id: int,
         title: str = "Telegram Group",
     ) -> None:
-        """重置负反馈计数器"""
+        """重置负反馈计数器，安全保留已有有效标题"""
+        chat = await self.get_chat(session, chat_id)
+        effective_title = chat.title if (chat and chat.title) else title
         await self.upsert_chat(
             session,
             chat_id=chat_id,
-            title=title,
+            title=effective_title,
             proactive_negative_feedback_count=0,
         )
 

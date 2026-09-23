@@ -170,21 +170,38 @@ async def test_chat_negative_feedback_keyword(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_chat_reaction_penalty():
+async def test_chat_reaction_penalty_only_for_bot_messages(fake_redis):
     session = AsyncMock()
-    redis_mock = AsyncMock()
     chat_repo = AsyncMock()
+    message_repo = AsyncMock()
 
     reaction_event = MagicMock(spec=MessageReactionUpdated)
     reaction_event.chat = TgChat(id=-1001, type="supergroup", title="Group")
+    reaction_event.message_id = 8888
+    reaction_event.old_reaction = []
     reaction_event.new_reaction = [ReactionTypeEmoji(type="emoji", emoji="👎")]
 
+    # 1. 目标消息不是 Bot 发的 (is_self=False) -> 绝不触发惩罚
+    message_repo.is_message_from_self.return_value = False
     await handle_message_reaction(
         event=reaction_event,
         session=session,
         chat_repo=chat_repo,
-        redis_client=redis_mock,
+        message_repo=message_repo,
+        redis_client=fake_redis,
     )
+    assert not chat_repo.increment_negative_feedback.called
 
+    # 2. 目标消息是 Bot 发的 (is_self=True) -> 触发惩罚
+    message_repo.is_message_from_self.return_value = True
+    chat_repo.increment_negative_feedback.return_value = 3  # 满3次触发自动关闭
+    await handle_message_reaction(
+        event=reaction_event,
+        session=session,
+        chat_repo=chat_repo,
+        message_repo=message_repo,
+        redis_client=fake_redis,
+    )
     assert chat_repo.increment_negative_feedback.called
+    assert chat_repo.update_proactive_config.called
     assert session.commit.called

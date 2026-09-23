@@ -77,6 +77,34 @@ async def test_worker_check_already_answered(mock_bot):
 
 
 @pytest.mark.asyncio
+async def test_worker_run_once_batch_isolation(mock_bot):
+    # 验证 run_once 每次处理任务时使用独立的 session 上下文，防止长耗时任务霸占连接
+    mock_session_factory = MagicMock()
+    mock_session = AsyncMock()
+    mock_session_factory.return_value.__aenter__.return_value = mock_session
+
+    state_mock = AsyncMock()
+    state_mock.pop_due_tasks.return_value = [
+        {"task_id": "t1", "chat_id": 1, "message_id": 10},
+        {"task_id": "t2", "chat_id": 2, "message_id": 20},
+    ]
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=mock_session_factory,
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+    )
+
+    with patch.object(worker, "process_task", new_callable=AsyncMock) as mock_process:
+        mock_process.return_value = True
+        handled = await worker.run_once()
+        assert handled == 2
+        # 验证每个 task 独立创建 session
+        assert mock_session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_worker_process_task_banter_success(mock_bot):
     chat_repo_mock = AsyncMock()
     mock_chat = Chat(

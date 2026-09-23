@@ -250,6 +250,21 @@ class MessageRepository(BaseRepository[Message]):
             "note": "请仔细核查 samples 列表中的真实语境，区分'口头谈论'与'实际动作发生'。",
         }
 
+    async def is_message_from_self(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        message_id: int,
+    ) -> bool:
+        """检查特定消息是否由机器人自身发出 (is_self=True)"""
+        stmt = select(Message.is_self).where(
+            Message.chat_id == chat_id,
+            Message.message_id == message_id,
+        )
+        res = await session.execute(stmt)
+        val = res.scalar_one_or_none()
+        return bool(val)
+
     async def get_unchunked_chat_ids(
         self,
         session: AsyncSession,
