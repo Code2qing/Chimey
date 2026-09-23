@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import signal
 import sys
 
 import litellm
@@ -91,32 +90,10 @@ async def main() -> None:
     # 7. 自动注册 Telegram 快捷命令菜单 (/ask 等)
     await setup_bot_commands(bot)
 
-    stop_event = asyncio.Event()
-
-    def _signal_handler():
-        logger.info("Received shutdown signal, stopping...")
-        stop_event.set()
-
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, _signal_handler)
-        except NotImplementedError:
-            pass
-
     try:
         logger.info("Starting aiogram polling loop...")
-        polling_task = asyncio.create_task(dp.start_polling(bot))
-
-        # 等待中断信号或 polling 终止
-        _done, pending = await asyncio.wait(
-            [polling_task, asyncio.create_task(stop_event.wait())],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-
-        for t in pending:
-            t.cancel()
-
+        # 由 aiogram 原生接管 SIGINT/SIGTERM 信号 (handle_signals=True)，在收到停机信号时优雅收敛当前所有 in-flight updates
+        await dp.start_polling(bot, handle_signals=True, close_bot_session=False)
     finally:
         logger.info("Initiating graceful shutdown for background workers...")
         # 1. 软停止通知：通知各个 Worker 不再拉取新批次
