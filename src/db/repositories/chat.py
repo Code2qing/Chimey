@@ -24,16 +24,33 @@ class ChatRepository(BaseRepository[Chat]):
         self,
         session: AsyncSession,
         chat_id: int,
-        title: str,
+        title: str | None = None,
         **kwargs: Any,
     ) -> None:
-        """单条幂等维护群组记录"""
-        values: dict[str, Any] = {"chat_id": chat_id, "title": title, **kwargs}
+        """单条幂等维护群组记录：
+
+        - 若群组尚不存在且未传 title，回退为默认占位符 "Telegram Group"；
+        - 若群组已存在且本次 title 为空或默认占位符 "Telegram Group"，冲突更新时自动保留原有真实群标题，彻底防止真实群名被洗掉！
+        """
+        initial_title = title if (title and title.strip()) else "Telegram Group"
+        values: dict[str, Any] = {"chat_id": chat_id, "title": initial_title, **kwargs}
         stmt = insert(Chat).values(**values)
-        update_dict = {k: stmt.excluded[k] for k in values if k != "chat_id"}
+
+        # 构造更新字段映射
+        update_dict: dict[str, Any] = {}
+        for k in values:
+            if k == "chat_id":
+                continue
+            if k == "title":
+                # 只有当显式传入了非默认的有效标题时才更新 title；若传入的是默认值 "Telegram Group" 或空，则保留已有 title
+                if title and title.strip() and title.strip() != "Telegram Group":
+                    update_dict["title"] = stmt.excluded.title
+            else:
+                update_dict[k] = stmt.excluded[k]
+
         stmt = stmt.on_conflict_do_update(
             index_elements=["chat_id"],
-            set_=update_dict,
+            set_=update_dict if update_dict else {"chat_id": chat_id},
         )
         await session.execute(stmt)
 
@@ -42,7 +59,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_values: list[dict[str, Any]],
     ) -> None:
-        """批量幂等维护群组记录（防止外键冲突）"""
+        """批量幂等维护群组记录（来自真实群消息摄入流，拥有真实有效群标题）"""
         if not chat_values:
             return
         stmt = insert(Chat).values(chat_values)
@@ -57,7 +74,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_id: int,
         timezone: str,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """更新群组时区"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, timezone=timezone)
@@ -67,7 +84,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_id: int,
         system_prompt: str | None,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """更新或清除群组自定义人设提示词"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, system_prompt=system_prompt)
@@ -77,7 +94,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_id: int,
         source: str,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """更新群组消息导入通道 (bot 或 userbot)"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, ingestion_source=source)
@@ -87,7 +104,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_id: int,
         is_active: bool,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """更新群组是否激活状态"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, is_active=is_active)
@@ -97,7 +114,7 @@ class ChatRepository(BaseRepository[Chat]):
         session: AsyncSession,
         chat_id: int,
         enabled: bool,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """更新群组是否开启 AI 自助加入群聊讨论"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, proactive_enabled=enabled)
@@ -106,7 +123,7 @@ class ChatRepository(BaseRepository[Chat]):
         self,
         session: AsyncSession,
         chat_id: int,
-        title: str = "Telegram Group",
+        title: str | None = None,
         **kwargs: Any,
     ) -> None:
         """更新群组 AI 自助讨论详细配置 (proactive_mode, proactive_cooldown_utility, etc.)，安全保留已有有效标题"""
@@ -123,27 +140,22 @@ class ChatRepository(BaseRepository[Chat]):
         filtered = {k: v for k, v in kwargs.items() if k in allowed_keys}
         if not filtered:
             return
-
-        # 优先读取已有群组信息，若存在真实标题则使用原有标题，防止被默认字面量覆盖
-        existing = await self.get_chat(session, chat_id)
-        effective_title = existing.title if (existing and existing.title) else title
-        await self.upsert_chat(session, chat_id=chat_id, title=effective_title, **filtered)
+        await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
 
     async def increment_negative_feedback(
         self,
         session: AsyncSession,
         chat_id: int,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> int:
         """自增负反馈计数器并返回最新值，安全保留已有有效标题"""
         chat = await self.get_chat(session, chat_id)
         current = chat.proactive_negative_feedback_count if chat else 0
         new_count = current + 1
-        effective_title = chat.title if (chat and chat.title) else title
         await self.upsert_chat(
             session,
             chat_id=chat_id,
-            title=effective_title,
+            title=title,
             proactive_negative_feedback_count=new_count,
         )
         return new_count
@@ -152,15 +164,13 @@ class ChatRepository(BaseRepository[Chat]):
         self,
         session: AsyncSession,
         chat_id: int,
-        title: str = "Telegram Group",
+        title: str | None = None,
     ) -> None:
         """重置负反馈计数器，安全保留已有有效标题"""
-        chat = await self.get_chat(session, chat_id)
-        effective_title = chat.title if (chat and chat.title) else title
         await self.upsert_chat(
             session,
             chat_id=chat_id,
-            title=effective_title,
+            title=title,
             proactive_negative_feedback_count=0,
         )
 
