@@ -1,0 +1,228 @@
+import time
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.db.models import Chat, Message
+from src.services.proactive.scorer import ScorerDecision
+from src.workers.proactive_worker import ProactiveWorker
+
+
+@pytest.fixture
+def mock_bot():
+    bot = AsyncMock()
+    bot_info = MagicMock()
+    bot_info.id = 9999
+    bot_info.username = "test_bot"
+    bot_info.full_name = "Test Bot"
+    bot.get_me.return_value = bot_info
+    return bot
+
+
+@pytest.mark.asyncio
+async def test_worker_check_already_answered(mock_bot):
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+    )
+
+    session = AsyncMock()
+
+    # 1. 模拟有其他真人回复该消息 -> 判定已解决 (True)
+    mock_res_reply = MagicMock()
+    mock_res_reply.scalars.return_value.first.return_value = Message(id=1, text="用这个方法试试")
+    session.execute.return_value = mock_res_reply
+
+    already_answered = await worker._check_if_already_answered(
+        session=session,
+        chat_id=100,
+        target_message_id=50,
+        trigger_user_id=10,
+        trigger_dt=datetime.now(UTC),
+    )
+    assert already_answered is True
+
+    # 2. 模拟无人回复，但提问者后续发言“已经解决了” -> 判定已解决 (True)
+    mock_res_no_reply = MagicMock()
+    mock_res_no_reply.scalars.return_value.first.return_value = None
+
+    mock_res_followup = MagicMock()
+    mock_res_followup.all.return_value = [("好了，自己搞定了",)]
+
+    session.execute.side_effect = [mock_res_no_reply, mock_res_followup]
+    already_answered2 = await worker._check_if_already_answered(
+        session=session,
+        chat_id=100,
+        target_message_id=50,
+        trigger_user_id=10,
+        trigger_dt=datetime.now(UTC),
+    )
+    assert already_answered2 is True
+
+    # 3. 模拟无人回复且提问者未说解决 -> 判定未解决 (False)
+    mock_res_followup_empty = MagicMock()
+    mock_res_followup_empty.all.return_value = [("怎么还是不行",)]
+
+    session.execute.side_effect = [mock_res_no_reply, mock_res_followup_empty]
+    already_answered3 = await worker._check_if_already_answered(
+        session=session,
+        chat_id=100,
+        target_message_id=50,
+        trigger_user_id=10,
+        trigger_dt=datetime.now(UTC),
+    )
+    assert already_answered3 is False
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_banter_success(mock_bot):
+    chat_repo_mock = AsyncMock()
+    mock_chat = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    chat_repo_mock.get_chat.return_value = mock_chat
+
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="BANTER",
+        confidence=0.96,
+        reason="立Flag打脸",
+    )
+
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = [
+        {"role": "user", "content": "[message_id: 50] Bob: 我发誓不熬夜了"}
+    ]
+
+    agent_mock = AsyncMock()
+    agent_mock.chat.return_value = "翻了翻小本本，某人上周二也是这么说的。"
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    session = AsyncMock()
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 50,
+        "user_id": 10,
+        "speaker": "Bob",
+        "text": "我发誓不熬夜了",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "flag",
+        "trigger_time": time.time(),
+    }
+
+    sent_msg = MagicMock()
+    sent_msg.message_id = 999
+    with patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send:
+        mock_send.return_value = [sent_msg]
+        with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
+            success = await worker.process_task(session, task_payload)
+
+            assert success is True
+            assert mock_send.called
+            # 校验回复目标始终为触发消息自身 message_id (50)
+            assert mock_send.call_args[1].get("reply_to_message_id") == 50
+            # 校验传递给 build_working_memory 的是 reply_to_parent_id (None)
+            assert mem_mock.build_working_memory.call_args[1].get("reply_to_message_id") is None
+            # 校验 Agent 被调用并注入了幽默人设说明
+            assert agent_mock.chat.called
+            custom_prompt = agent_mock.chat.call_args[1].get("custom_system_prompt")
+            assert "幽默神补刀模式" in custom_prompt
+            assert state_mock.set_intervention_cooldown.called
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_utility_success(mock_bot):
+    chat_repo_mock = AsyncMock()
+    mock_chat = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    chat_repo_mock.get_chat.return_value = mock_chat
+
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="UTILITY",
+        confidence=0.92,
+        reason="群友求助无人应答",
+    )
+
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = [
+        {"role": "user", "content": "[message_id: 60] Alice: 请问这个问题怎么解决？"}
+    ]
+
+    agent_mock = AsyncMock()
+    agent_mock.chat.return_value = "建议使用 async with 管理连接。"
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    session = AsyncMock()
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 60,
+        "user_id": 20,
+        "speaker": "Alice",
+        "text": "请问这个问题怎么解决？",
+        "reply_to_parent_id": None,
+        "track": "utility",
+        "sub_type": "question",
+        "trigger_time": time.time(),
+    }
+
+    sent_msg = MagicMock()
+    sent_msg.message_id = 1000
+    with patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send, \
+         patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock) as mock_answered:
+        mock_answered.return_value = False
+        mock_send.return_value = [sent_msg]
+        with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
+            success = await worker.process_task(session, task_payload)
+
+            assert success is True
+            # 校验调用 agent_service.chat 时，target_reply_info 必须为 None
+            assert agent_mock.chat.call_args[1].get("target_reply_info") is None
+            # 校验发送消息时回复给 Alice 的 60 号消息
+            assert mock_send.call_args[1].get("reply_to_message_id") == 60

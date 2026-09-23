@@ -1,0 +1,269 @@
+import json
+import logging
+import time
+from datetime import UTC, datetime
+from datetime import time as dt_time
+from typing import Any
+
+import redis.asyncio as aioredis
+
+from src.utils.timezone import get_safe_zone_info
+
+logger = logging.getLogger("memoflow.proactive.state")
+
+LUA_POP_DUE_TASKS = """
+local queue_key = KEYS[1]
+local now_ts = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+
+local task_ids = redis.call('zrangebyscore', queue_key, '-inf', now_ts, 'LIMIT', 0, limit)
+if #task_ids == 0 then
+    return {}
+end
+
+redis.call('zrem', queue_key, unpack(task_ids))
+return task_ids
+"""
+
+
+def is_in_quiet_hours(
+    quiet_hours_str: str | None,
+    timezone_str: str = "Asia/Shanghai",
+    now: datetime | None = None,
+) -> bool:
+    """检查当前时间是否位于群配置的免打扰静默时段 (例如 '01:00-08:00' 或跨午夜 '23:00-07:00')"""
+    if not quiet_hours_str or "-" not in quiet_hours_str:
+        return False
+
+    parts = quiet_hours_str.strip().split("-", 1)
+    if len(parts) != 2:
+        return False
+
+    try:
+        sh, sm = map(int, parts[0].strip().split(":"))
+        eh, em = map(int, parts[1].strip().split(":"))
+        start_t = dt_time(sh, sm)
+        end_t = dt_time(eh, em)
+    except Exception:
+        logger.warning("解析 quiet_hours 格式失败: %s", quiet_hours_str)
+        return False
+
+    chat_tz = get_safe_zone_info(timezone_str)
+    if now is None:
+        now = datetime.now(chat_tz)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=chat_tz)
+    else:
+        now = now.astimezone(chat_tz)
+
+    current_t = now.time()
+
+    if start_t <= end_t:
+        return start_t <= current_t < end_t
+    else:
+        # 跨午夜区间 (如 23:00 - 07:00)
+        return current_t >= start_t or current_t < end_t
+
+
+class ProactiveStateManager:
+    """管理主动讨论的状态、滑动窗口热度、冷却时间与延迟任务调度"""
+
+    DELAYED_QUEUE_KEY = "tg:proactive:delayed_queue"
+
+    def __init__(self, redis_client: aioredis.Redis):
+        self.redis = redis_client
+
+    async def record_incoming_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        user_id: int,
+        is_bot: bool = False,
+        timestamp: float | None = None,
+    ) -> int:
+        """记录群内新消息：更新热度滑动窗口 (ZSet) 并累加自上次发言以来的消息计数器 (仅统计真人消息)"""
+        counter_key = f"tg:proactive:msg_counter:{chat_id}"
+        if is_bot:
+            # 机器人发言不计入群热度与发言间隔计数器
+            val = await self.redis.get(counter_key)
+            return int(val) if val else 0
+
+        ts = timestamp or time.time()
+        velocity_key = f"tg:proactive:velocity:{chat_id}"
+
+        # 成员格式: "{message_id}:{user_id}" 方便后续解析独立用户数
+        member = f"{message_id}:{user_id}"
+
+        pipe = self.redis.pipeline()
+        pipe.zadd(velocity_key, {member: ts})
+        # 清理 5 分钟前过期的热度数据
+        pipe.zremrangebyscore(velocity_key, "-inf", ts - 300)
+        pipe.expire(velocity_key, 360)
+        pipe.incr(counter_key)
+        pipe.expire(counter_key, 86400 * 2)
+        results = await pipe.execute()
+
+        # 返回当前累加消息数
+        return int(results[3])
+
+    async def get_recent_velocity_stats(
+        self,
+        chat_id: int,
+        window_seconds: int = 120,
+        now_ts: float | None = None,
+    ) -> tuple[int, int]:
+        """获取滑动窗口热度指标：返回 (消息总数, 参与的不重复用户数)"""
+        ts = now_ts or time.time()
+        velocity_key = f"tg:proactive:velocity:{chat_id}"
+
+        members = await self.redis.zrangebyscore(
+            velocity_key,
+            min=ts - window_seconds,
+            max="+inf",
+        )
+        if not members:
+            return 0, 0
+
+        msg_count = len(members)
+        unique_users: set[int] = set()
+        for m in members:
+            val = m.decode("utf-8") if isinstance(m, bytes) else str(m)
+            if ":" in val:
+                try:
+                    uid = int(val.split(":", 1)[1])
+                    unique_users.add(uid)
+                except ValueError:
+                    pass
+        return msg_count, len(unique_users)
+
+    async def is_in_penalty(self, chat_id: int) -> bool:
+        """检查群组是否处于负反馈静默惩罚期中"""
+        penalty_key = f"tg:proactive:penalty:{chat_id}"
+        return bool(await self.redis.exists(penalty_key))
+
+    async def set_penalty(self, chat_id: int, penalty_seconds: int = 14400) -> None:
+        """对群组施加负反馈惩罚静默期 (默认 4 小时 = 14400 秒)"""
+        penalty_key = f"tg:proactive:penalty:{chat_id}"
+        await self.redis.set(penalty_key, "1", ex=penalty_seconds)
+        logger.warning("群组 %s 触发负反馈惩罚静默，持续 %d 秒", chat_id, penalty_seconds)
+
+    async def check_cooldown_and_gate(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int,
+        min_message_gap: int = 20,
+        max_daily_banter: int = 3,
+    ) -> bool:
+        """检查当前轨道是否允许主动介入：
+
+        1. 检查静默惩罚
+        2. 检查轨道各自的冷却时间 (cooldown)
+        3. 检查自上次主动发言以来的真实消息密度 (min_message_gap)
+        4. 若为 banter 轨道，检查单日频次上限 (max_daily_banter)
+        """
+        # 1. 惩罚检查
+        if await self.is_in_penalty(chat_id):
+            return False
+
+        # 2. 冷却检查
+        cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
+        if await self.redis.exists(cooldown_key):
+            return False
+
+        # 3. 消息密度检查
+        counter_key = f"tg:proactive:msg_counter:{chat_id}"
+        msg_count_raw = await self.redis.get(counter_key)
+        msg_count = int(msg_count_raw) if msg_count_raw else 0
+        if msg_count < min_message_gap:
+            return False
+
+        # 4. 幽默模式单日次数检查
+        if track == "banter":
+            today_str = datetime.now(UTC).strftime("%Y%m%d")
+            daily_key = f"tg:proactive:daily_banter:{chat_id}:{today_str}"
+            daily_raw = await self.redis.get(daily_key)
+            daily_count = int(daily_raw) if daily_raw else 0
+            if daily_count >= max_daily_banter:
+                return False
+
+        return True
+
+    async def set_intervention_cooldown(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int,
+    ) -> None:
+        """介入成功后，设置冷却并重置群消息计数器"""
+        cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
+        counter_key = f"tg:proactive:msg_counter:{chat_id}"
+
+        pipe = self.redis.pipeline()
+        pipe.set(cooldown_key, "1", ex=cooldown_seconds)
+        pipe.set(counter_key, 0)
+
+        if track == "banter":
+            today_str = datetime.now(UTC).strftime("%Y%m%d")
+            daily_key = f"tg:proactive:daily_banter:{chat_id}:{today_str}"
+            pipe.incr(daily_key)
+            pipe.expire(daily_key, 86400 * 2)
+
+        await pipe.execute()
+
+    async def schedule_delayed_task(
+        self,
+        task_id: str,
+        payload: dict[str, Any],
+        delay_seconds: float,
+    ) -> None:
+        """注册迟滞防抢延迟任务到 Redis ZSet"""
+        now_ts = time.time()
+        execute_at = now_ts + delay_seconds
+        task_data_key = f"tg:proactive:task:{task_id}"
+
+        pipe = self.redis.pipeline()
+        pipe.set(task_data_key, json.dumps(payload, ensure_ascii=False), ex=int(delay_seconds) + 300)
+        pipe.zadd(self.DELAYED_QUEUE_KEY, {task_id: execute_at})
+        await pipe.execute()
+        logger.debug("已注册延迟主动交互任务 %s, 预计 %.1fs 后唤醒", task_id, delay_seconds)
+
+    async def pop_due_tasks(
+        self,
+        limit: int = 10,
+        now_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """原子级拉取已到期的延迟任务列表"""
+        current_ts = now_ts or time.time()
+        task_ids: list[Any] = await self.redis.eval(
+            LUA_POP_DUE_TASKS,
+            1,
+            self.DELAYED_QUEUE_KEY,
+            current_ts,
+            limit,
+        )
+        if not task_ids:
+            return []
+
+        results: list[dict[str, Any]] = []
+        for tid in task_ids:
+            task_id_str = tid.decode("utf-8") if isinstance(tid, bytes) else str(tid)
+            task_data_key = f"tg:proactive:task:{task_id_str}"
+            raw = await self.redis.get(task_data_key)
+            if raw:
+                try:
+                    payload = json.loads(raw)
+                    payload["task_id"] = task_id_str
+                    results.append(payload)
+                except Exception:
+                    logger.warning("解析任务 payload 失败: %s", task_id_str)
+                await self.redis.delete(task_data_key)
+
+        return results
+
+    async def cancel_task(self, task_id: str) -> None:
+        """显式取消某个延迟任务"""
+        pipe = self.redis.pipeline()
+        pipe.zrem(self.DELAYED_QUEUE_KEY, task_id)
+        pipe.delete(f"tg:proactive:task:{task_id}")
+        await pipe.execute()

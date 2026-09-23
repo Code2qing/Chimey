@@ -1,0 +1,113 @@
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from src.services.proactive.state import (
+    ProactiveStateManager,
+    is_in_quiet_hours,
+)
+
+
+def test_is_in_quiet_hours():
+    tz = "Asia/Shanghai"
+
+    # 1. 正常时段 01:00 - 08:00
+    dt_in = datetime(2026, 9, 23, 3, 30, tzinfo=ZoneInfo(tz))
+    assert is_in_quiet_hours("01:00-08:00", tz, dt_in) is True
+
+    dt_out = datetime(2026, 9, 23, 10, 0, tzinfo=ZoneInfo(tz))
+    assert is_in_quiet_hours("01:00-08:00", tz, dt_out) is False
+
+    # 2. 跨午夜时段 23:00 - 07:00
+    dt_night = datetime(2026, 9, 23, 23, 30, tzinfo=ZoneInfo(tz))
+    assert is_in_quiet_hours("23:00-07:00", tz, dt_night) is True
+
+    dt_early = datetime(2026, 9, 23, 6, 15, tzinfo=ZoneInfo(tz))
+    assert is_in_quiet_hours("23:00-07:00", tz, dt_early) is True
+
+    dt_day = datetime(2026, 9, 23, 14, 0, tzinfo=ZoneInfo(tz))
+    assert is_in_quiet_hours("23:00-07:00", tz, dt_day) is False
+
+    # 3. 非法或空格式防御
+    assert is_in_quiet_hours(None, tz) is False
+    assert is_in_quiet_hours("invalid", tz) is False
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_manager_cooldown_and_gate():
+    redis_mock = AsyncMock()
+    state = ProactiveStateManager(redis_mock)
+
+    # 1. 处于惩罚中 -> False
+    redis_mock.exists.return_value = 1
+    assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
+
+    # 2. 不在惩罚中，但在 cooldown 中 -> False
+    redis_mock.exists.side_effect = [0, 1]
+    assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
+
+    # 3. 消息密度不足 (< 15 条) -> False
+    redis_mock.exists.side_effect = [0, 0]
+    redis_mock.get.return_value = "5"
+    assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=15) is False
+
+    # 4. 幽默模式超过当日频次限制 (>= 3) -> False
+    redis_mock.exists.side_effect = [0, 0]
+    redis_mock.get.side_effect = ["20", "3"]
+    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=15, max_daily_banter=3) is False
+
+    # 5. 完全达标 -> True
+    redis_mock.exists.side_effect = [0, 0]
+    redis_mock.get.side_effect = ["20", "1"]
+    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=15, max_daily_banter=3) is True
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_record_incoming_message():
+    redis_mock = AsyncMock()
+    pipe_mock = MagicMock()
+    pipe_mock.execute = AsyncMock(return_value=[0, 0, 0, 16])
+    redis_mock.pipeline = MagicMock(return_value=pipe_mock)
+
+    state = ProactiveStateManager(redis_mock)
+
+    # 1. 正常真人发言：调用 pipeline 记录
+    res = await state.record_incoming_message(100, 1, 10, is_bot=False)
+    assert res == 16
+    assert pipe_mock.zadd.called
+    assert pipe_mock.incr.called
+
+    # 2. 机器人发言：直接读取计数器返回，绝不执行 pipeline 累加
+    redis_mock.get.return_value = "16"
+    pipe_mock.reset_mock()
+    res_bot = await state.record_incoming_message(100, 2, 999, is_bot=True)
+    assert res_bot == 16
+    assert not pipe_mock.zadd.called
+    assert not pipe_mock.incr.called
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_delayed_tasks():
+    redis_mock = AsyncMock()
+    pipe_mock = MagicMock()
+    pipe_mock.execute = AsyncMock(return_value=[])
+    redis_mock.pipeline = MagicMock(return_value=pipe_mock)
+
+    state = ProactiveStateManager(redis_mock)
+
+    # 调度任务
+    await state.schedule_delayed_task("task-1", {"chat_id": 123}, 60.0)
+    assert pipe_mock.set.called
+    assert pipe_mock.zadd.called
+    assert pipe_mock.execute.called
+
+    # 消费已到期任务
+    redis_mock.eval.return_value = [b"task-1"]
+    redis_mock.get.return_value = '{"chat_id": 123}'
+
+    tasks = await state.pop_due_tasks(limit=5)
+    assert len(tasks) == 1
+    assert tasks[0]["task_id"] == "task-1"
+    assert tasks[0]["chat_id"] == 123

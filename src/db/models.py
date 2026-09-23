@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -56,6 +57,15 @@ class Chat(Base):
         String(16), default="bot", nullable=False
     )  # 消息导入源: 'bot' (默认) 或 'userbot'
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # AI 主动加入群聊讨论 (Proactive Chat) 配置
+    proactive_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    proactive_mode: Mapped[str] = mapped_column(String(32), default="all", nullable=False)
+    proactive_cooldown_utility: Mapped[int] = mapped_column(Integer, default=1800, nullable=False)
+    proactive_cooldown_banter: Mapped[int] = mapped_column(Integer, default=7200, nullable=False)
+    proactive_min_message_gap: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    proactive_max_daily_banter: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    proactive_quiet_hours: Mapped[str | None] = mapped_column(String(32), default="01:00-08:00", nullable=True)
+    proactive_negative_feedback_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

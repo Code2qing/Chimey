@@ -47,6 +47,27 @@ class Settings(BaseSettings):
         None  # 思考等级，支持 low / medium / high / None (关闭或模型默认)
     )
 
+    # 主动交互决策轻量模型独立配置（留空时自动回退至 LLM_MODEL）
+    PROACTIVE_LLM_MODEL: str | None = None
+    PROACTIVE_LLM_API_BASE: str | None = None
+    PROACTIVE_LLM_API_KEY: str | None = None
+    PROACTIVE_LLM_REASONING_EFFORT: str | None = None  # 支持 low / medium / high / None (关闭)
+
+    # 主动交互雷达与频控全局默认配置 (代码中具备稳健默认值，支持环境变量覆盖)
+    PROACTIVE_VELOCITY_WINDOW_SECONDS: int = 120
+    PROACTIVE_VELOCITY_MSG_THRESHOLD: int = 8
+    PROACTIVE_VELOCITY_USER_THRESHOLD: int = 3
+    PROACTIVE_UTILITY_DELAY_SECONDS: float = 60.0
+    PROACTIVE_BANTER_DELAY_SECONDS: float = 10.0
+    PROACTIVE_DEFAULT_MIN_MESSAGE_GAP: int = 20
+    PROACTIVE_DEFAULT_MAX_DAILY_BANTER: int = 3
+
+    # 主动交互意图判定正则覆盖（留空则采用系统内置精准正则）
+    PROACTIVE_MEMORY_KEYWORDS_REGEX: str | None = None
+    PROACTIVE_HELP_QUESTION_REGEX: str | None = None
+    PROACTIVE_FLAG_REGEX: str | None = None
+    PROACTIVE_EXTREME_ASSERTION_REGEX: str | None = None
+
     # Embedding 向量模型配置 (标准 OpenAI 协议)
     EMBEDDING_MODEL: str = "openai/Qwen/Qwen3-Embedding-0.6B"
     EMBEDDING_API_BASE: str = "https://api.siliconflow.cn/v1"
@@ -129,6 +150,14 @@ class Settings(BaseSettings):
         "TELETHON_PHONE",
         "TAVILY_API_KEY",
         "CHUNKER_RECENT_DAYS",
+        "PROACTIVE_LLM_MODEL",
+        "PROACTIVE_LLM_API_BASE",
+        "PROACTIVE_LLM_API_KEY",
+        "PROACTIVE_LLM_REASONING_EFFORT",
+        "PROACTIVE_MEMORY_KEYWORDS_REGEX",
+        "PROACTIVE_HELP_QUESTION_REGEX",
+        "PROACTIVE_FLAG_REGEX",
+        "PROACTIVE_EXTREME_ASSERTION_REGEX",
         mode="before",
     )
     @classmethod

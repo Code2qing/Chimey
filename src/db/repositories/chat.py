@@ -92,6 +92,70 @@ class ChatRepository(BaseRepository[Chat]):
         """更新群组是否激活状态"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, is_active=is_active)
 
+    async def update_proactive_enabled(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        enabled: bool,
+        title: str = "Telegram Group",
+    ) -> None:
+        """更新群组是否开启 AI 自助加入群聊讨论"""
+        await self.upsert_chat(session, chat_id=chat_id, title=title, proactive_enabled=enabled)
+
+    async def update_proactive_config(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        title: str = "Telegram Group",
+        **kwargs: Any,
+    ) -> None:
+        """更新群组 AI 自助讨论详细配置 (proactive_mode, proactive_cooldown_utility, etc.)"""
+        allowed_keys = {
+            "proactive_enabled",
+            "proactive_mode",
+            "proactive_cooldown_utility",
+            "proactive_cooldown_banter",
+            "proactive_min_message_gap",
+            "proactive_max_daily_banter",
+            "proactive_quiet_hours",
+            "proactive_negative_feedback_count",
+        }
+        filtered = {k: v for k, v in kwargs.items() if k in allowed_keys}
+        if filtered:
+            await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
+
+    async def increment_negative_feedback(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        title: str = "Telegram Group",
+    ) -> int:
+        """自增负反馈计数器并返回最新值"""
+        chat = await self.get_chat(session, chat_id)
+        current = chat.proactive_negative_feedback_count if chat else 0
+        new_count = current + 1
+        await self.upsert_chat(
+            session,
+            chat_id=chat_id,
+            title=title,
+            proactive_negative_feedback_count=new_count,
+        )
+        return new_count
+
+    async def reset_negative_feedback(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        title: str = "Telegram Group",
+    ) -> None:
+        """重置负反馈计数器"""
+        await self.upsert_chat(
+            session,
+            chat_id=chat_id,
+            title=title,
+            proactive_negative_feedback_count=0,
+        )
+
     async def list_all_chats(self, session: AsyncSession) -> list[Chat]:
         """获取所有群组列表（按更新时间降序）"""
         stmt = select(Chat).order_by(Chat.updated_at.desc())

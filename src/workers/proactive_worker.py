@@ -1,0 +1,336 @@
+import asyncio
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+import redis.asyncio as aioredis
+from aiogram import Bot
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
+from src.config import settings
+from src.db.models import Message
+from src.db.repositories import (
+    ChatRepository,
+    MessageRepository,
+)
+from src.db.repositories import (
+    chat_repo as default_chat_repo,
+)
+from src.db.repositories import (
+    message_repo as default_message_repo,
+)
+from src.services.agent import AgentService
+from src.services.ingestion import push_message_to_stream
+from src.services.memory import MemoryService
+from src.services.proactive.radar import ProactiveRadar
+from src.services.proactive.scorer import ProactiveScorer
+from src.services.proactive.state import ProactiveStateManager, is_in_quiet_hours
+from src.utils.timezone import format_datetime_for_chat
+
+logger = logging.getLogger("memoflow.proactive.worker")
+
+
+class ProactiveWorker:
+    """AI 自助加入群聊讨论后台守护进程 (Stage 2 迟滞复检 + Stage 3 LLM决策 + Stage 4 执行与闭环)"""
+
+    def __init__(
+        self,
+        bot: Bot,
+        session_factory: async_sessionmaker,
+        redis_client: aioredis.Redis,
+        state_manager: ProactiveStateManager | None = None,
+        radar: ProactiveRadar | None = None,
+        scorer: ProactiveScorer | None = None,
+        agent_service: AgentService | None = None,
+        memory_service: MemoryService | None = None,
+        chat_repo: ChatRepository | None = None,
+        message_repo: MessageRepository | None = None,
+        poll_interval: float = 2.0,
+    ):
+        self.bot = bot
+        self.session_factory = session_factory
+        self.redis_client = redis_client
+        self.state = state_manager or ProactiveStateManager(redis_client)
+        self.radar = radar or ProactiveRadar(self.state)
+        self.scorer = scorer or ProactiveScorer()
+        self.agent_service = agent_service or AgentService()
+        self.memory_service = memory_service or MemoryService()
+        self.chat_repo = chat_repo or default_chat_repo
+        self.message_repo = message_repo or default_message_repo
+        self.poll_interval = poll_interval
+        self.running = True
+
+    async def _check_if_already_answered(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        target_message_id: int,
+        trigger_user_id: int,
+        trigger_dt: datetime,
+    ) -> bool:
+        """Stage 2: 迟滞防抢环境复检。若在等待期间真人已回复该提问，或提问者已表示搞定，则返回 True"""
+        # 1. 检查是否有真人回复该提问
+        stmt = select(Message).where(
+            Message.chat_id == chat_id,
+            Message.reply_to_message_id == target_message_id,
+            Message.created_at >= trigger_dt,
+            Message.is_bot.is_(False),
+            Message.is_self.is_(False),
+        )
+        reply_res = await session.execute(stmt)
+        if reply_res.scalars().first():
+            logger.info("群组 %s 消息 %s 已被真人回复，取消主动介入", chat_id, target_message_id)
+            return True
+
+        # 2. 检查提问者本人后续是否发言表示问题已解决
+        followup_stmt = select(Message.text).where(
+            Message.chat_id == chat_id,
+            Message.user_id == trigger_user_id,
+            Message.created_at >= trigger_dt,
+        ).limit(100)
+        followup_res = await session.execute(followup_stmt)
+        solved_keywords = ("解决了", "搞定了", "弄好了", "没事了", "懂了", "好了好了", "谢谢大家")
+        for (f_text,) in followup_res.all():
+            if any(kw in f_text for kw in solved_keywords):
+                logger.info("群组 %s 提问者已解决问题，取消主动介入", chat_id)
+                return True
+
+        return False
+
+    async def process_task(self, session: AsyncSession, task: dict[str, Any]) -> bool:
+        """处理单条唤醒的主动交互任务"""
+        chat_id = int(task["chat_id"])
+        message_id = int(task["message_id"])
+        user_id = int(task.get("user_id", 0))
+        speaker = task.get("speaker", "群友")
+        text = task.get("text", "")
+        track = task.get("track", "utility")
+        sub_type = task.get("sub_type", "question")
+        trigger_ts = float(task.get("trigger_time", 0.0))
+        trigger_dt = datetime.fromtimestamp(trigger_ts, tz=UTC)
+
+        # 1. 查询群组配置
+        chat = await self.chat_repo.get_chat(session, chat_id)
+        if not chat or not chat.is_active or not chat.proactive_enabled:
+            return False
+
+        # 检查群工作模式过滤
+        if chat.proactive_mode == "utility_only" and track != "utility":
+            return False
+        if chat.proactive_mode == "banter_only" and track != "banter":
+            return False
+
+        # 检查免打扰静默时段
+        if is_in_quiet_hours(chat.proactive_quiet_hours, chat.timezone):
+            logger.debug("群组 %s 处于免打扰静默时段，跳过主动交互", chat_id)
+            return False
+
+        # 检查冷却与频控门禁（优先使用当前群独立配置，fallback 到全局默认）
+        cooldown_sec = (
+            chat.proactive_cooldown_utility
+            if track == "utility"
+            else chat.proactive_cooldown_banter
+        )
+        min_msg_gap = (
+            chat.proactive_min_message_gap
+            if getattr(chat, "proactive_min_message_gap", None) is not None
+            else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
+        )
+        max_daily_banter = (
+            chat.proactive_max_daily_banter
+            if getattr(chat, "proactive_max_daily_banter", None) is not None
+            else settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER
+        )
+
+        allowed = await self.state.check_cooldown_and_gate(
+            chat_id=chat_id,
+            track=track,
+            cooldown_seconds=cooldown_sec,
+            min_message_gap=min_msg_gap,
+            max_daily_banter=max_daily_banter,
+        )
+        if not allowed:
+            logger.debug("群组 %s 轨道 %s 未通过冷却/频控门禁", chat_id, track)
+            return False
+
+        # 2. Stage 2 迟滞防抢环境复检（尤其是 utility 轨道）
+        if track == "utility":
+            already_answered = await self._check_if_already_answered(
+                session=session,
+                chat_id=chat_id,
+                target_message_id=message_id,
+                trigger_user_id=user_id,
+                trigger_dt=trigger_dt,
+            )
+            if already_answered:
+                return False
+
+        # 3. 组装上下文与 Stage 3 Fast LLM 决策
+        bot_info = await self.bot.get_me()
+        # 传递触发消息自身回复的父级消息 ID 进行工作记忆向上溯源；绝不生硬截断，完整保留上下文
+        reply_to_parent_id = task.get("reply_to_parent_id")
+        raw_context_msgs = await self.memory_service.build_working_memory(
+            session=session,
+            chat_id=chat_id,
+            reply_to_message_id=reply_to_parent_id,
+            timezone_str=chat.timezone,
+            bot_id=bot_info.id,
+        )
+
+        context_lines = [m["content"] for m in raw_context_msgs]
+        recent_context_str = "\n".join(context_lines)
+
+        now_local = format_datetime_for_chat(datetime.now(UTC), chat.timezone)
+        decision = await self.scorer.evaluate(
+            chat_title=chat.title,
+            timezone_str=chat.timezone,
+            current_time_str=now_local,
+            recent_context=recent_context_str,
+            candidate_track=track,
+            sub_type=sub_type,
+        )
+
+        if not decision.should_intervene:
+            logger.info(
+                "群组 %s 主动交互决策未达到介入阈值: %s (置信度: %.2f, 原因: %s)",
+                chat_id,
+                decision.decision,
+                decision.confidence,
+                decision.reason,
+            )
+            return False
+
+        # 4. Stage 4 执行生成与消息发送：目标回复消息始终确定为该任务的触发消息 message_id
+        target_reply_id = message_id
+
+        if decision.decision == "UTILITY":
+            # 实用模式：调用 AgentService 进行解答与历史检索
+            # 注意：此处是 Bot 主动发起对群友讨论的解答，并非群友回复了谁在提问，因此 target_reply_info 传 None
+            user_prompt = f"请针对群友【{speaker}】的提问或讨论简明扼要地解答：{text}"
+            reply_content = await self.agent_service.chat(
+                session=session,
+                chat_id=chat_id,
+                chat_title=chat.title,
+                timezone_str=chat.timezone,
+                user_query=user_prompt,
+                recent_context=raw_context_msgs,
+                custom_system_prompt=chat.system_prompt,
+                target_reply_info=None,
+                bot_name=bot_info.full_name or "Memoflow",
+            )
+            # 添加客气的路过缓冲词前缀（若尚未带有前缀）
+            if not any(reply_content.startswith(p) for p in ("路过", "看大家", "冒个泡", "翻了下")):
+                reply_content = f"路过补充一下：\n{reply_content}"
+        elif decision.decision == "BANTER":
+            # 幽默模式：通过 custom_system_prompt 叠加幽默准则，充分赋能 Agent 调用记忆/检索/统计工具
+            base_prompt = chat.system_prompt or ""
+            banter_system_prompt = (
+                f"{base_prompt}\n\n"
+                "【当前场景特殊指令 - 幽默神补刀模式】\n"
+                "你现在正在以群内幽默搭子与机智群宠的身份主动参与讨论。\n"
+                "1. 核心目标：发表一句极其幽默、一针见血的神补刀或神吐槽（One-Liner，必须控制在 30~50 字以内，发完即走，绝不长篇大论）；\n"
+                "2. 工具赋能：你可以根据需要自主调用所有群记忆、检索与统计工具（如翻看该群友的历史言论、检索过去的话题证据或统计发言频次）作为打脸或调侃的素材；如果你认为当前上下文已经足够精彩，也可以直接针对现场气氛即兴吐槽，无需调用工具；\n"
+                "3. 原则红线：幽默对事不对人，严禁人身攻击、粗口谩骂；严禁无营养的附和（如‘哈哈确实’、‘+1’）。"
+            ).strip()
+
+            if sub_type in ("flag", "assertion"):
+                user_prompt = (
+                    f"【系统触发】群友【{speaker}】刚刚发言：\"{text}\"。\n"
+                    "请自主评估是否需要调用工具查阅该群友的历史记录、立誓言论或统计数据作为素材，最后输出一句 30~50 字以内的幽默神补刀。"
+                )
+            else:
+                # hot_velocity 或其他通用群聊热烈交流
+                user_prompt = (
+                    f"【系统触发】群内多位群友正在高频热烈交流（触发发言来自【{speaker}】：\"{text}\"）。\n"
+                    "请结合当前群聊气氛与话题，自主决定是否检索记忆或直接插一句 30~50 字以内的幽默神吐槽/神总结。"
+                )
+
+            reply_content = await self.agent_service.chat(
+                session=session,
+                chat_id=chat_id,
+                chat_title=chat.title,
+                timezone_str=chat.timezone,
+                user_query=user_prompt,
+                recent_context=raw_context_msgs,
+                custom_system_prompt=banter_system_prompt,
+                target_reply_info=None,
+                bot_name=bot_info.full_name or "Memoflow",
+            )
+        else:
+            return False
+
+        if not reply_content:
+            return False
+
+        # 解析消息跳转链接
+        reply_content = resolve_telegram_message_links(
+            text=reply_content,
+            chat_id=chat_id,
+            chat_username=None,
+        )
+
+        # 安全发送
+        sent_messages = await safe_send_message(
+            bot=self.bot,
+            chat_id=chat_id,
+            text=reply_content,
+            reply_to_message_id=target_reply_id,
+            parse_mode="HTML",
+        )
+
+        if sent_messages:
+            # 推入 Redis Stream 形成历史与引用链闭环
+            for idx, s_msg in enumerate(sent_messages):
+                fallback_reply = target_reply_id if idx == 0 else None
+                await push_message_to_stream(
+                    redis_client=self.redis_client,
+                    message=s_msg,
+                    is_self=True,
+                    reply_to_message_id=fallback_reply,
+                )
+
+            # 更新冷却与重置计数器
+            await self.state.set_intervention_cooldown(
+                chat_id=chat_id,
+                track=track,
+                cooldown_seconds=cooldown_sec,
+            )
+            logger.info("群组 %s 成功完成主动介入 (%s)", chat_id, decision.decision)
+            return True
+
+        return False
+
+    async def run_once(self) -> int:
+        """单次拉取并处理已到期的延迟任务"""
+        tasks = await self.state.pop_due_tasks(limit=5)
+        if not tasks:
+            return 0
+
+        handled_count = 0
+        async with self.session_factory() as session:
+            for task in tasks:
+                try:
+                    success = await self.process_task(session, task)
+                    if success:
+                        handled_count += 1
+                except Exception as e:
+                    logger.error("处理主动交互任务异常 (%s): %s", task.get("task_id"), e)
+
+        return handled_count
+
+    async def start(self) -> None:
+        """常驻轮询主循环"""
+        logger.info("ProactiveWorker 守护进程已启动，轮询间隔 %.1fs", self.poll_interval)
+        while self.running:
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("ProactiveWorker 轮询异常: %s", e)
+            await asyncio.sleep(self.poll_interval)
+
+    def stop(self) -> None:
+        self.running = False

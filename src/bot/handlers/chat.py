@@ -4,10 +4,11 @@ from typing import Any
 
 import redis.asyncio as aioredis
 from aiogram import Bot, Router
-from aiogram.types import Message
+from aiogram.types import Message, MessageReactionUpdated
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.invocation import BotInvocationFilter
+from src.bot.utils.chat_status import set_chat_proactive_config
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
 from src.db.redis import get_redis_client
@@ -20,6 +21,58 @@ from src.db.repositories import (
 from src.services.agent import AgentService
 from src.services.ingestion import push_message_to_stream
 from src.services.memory import MemoryService
+from src.services.proactive.state import ProactiveStateManager
+
+NEGATIVE_FEEDBACK_PATTERN = re.compile(
+    r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",
+    re.IGNORECASE,
+)
+
+
+async def check_and_handle_negative_feedback(
+    message: Message,
+    bot: Bot,
+    session: AsyncSession,
+    chat_repo: ChatRepository,
+    redis_client: aioredis.Redis,
+    user_query: str,
+    bot_id: int,
+) -> bool:
+    """检查并处理群友针对机器人的明确负反馈（如“闭嘴/别吵”），若命中则实施自适应惩罚静默并返回 True"""
+    is_reply_to_bot = bool(
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and message.reply_to_message.from_user.id == bot_id
+    )
+    if not (is_reply_to_bot and NEGATIVE_FEEDBACK_PATTERN.search(user_query.strip())):
+        return False
+
+    chat_id = message.chat.id
+    state_mgr = ProactiveStateManager(redis_client)
+    await state_mgr.set_penalty(chat_id, penalty_seconds=14400)
+
+    count = await chat_repo.increment_negative_feedback(session, chat_id)
+    if count >= 3:
+        await set_chat_proactive_config(
+            redis_client, session, chat_id, proactive_enabled=False
+        )
+        await session.commit()
+        notice = (
+            "🤐 已为您保持安静。由于多次收到负向反馈，本群 AI 自助讨论已自动关闭。\n"
+            "管理员可随时在私聊中使用 `/set_proactive` 指令重新开启。"
+        )
+    else:
+        await session.commit()
+        notice = f"🤐 已为您保持安静，本群 AI 自助讨论已暂停 4 小时 (负反馈累计: {count}/3)。"
+
+    await safe_send_message(
+        bot=bot,
+        chat_id=chat_id,
+        text=notice,
+        reply_to_message_id=message.message_id,
+        parse_mode="HTML",
+    )
+    return True
 
 chat_router = Router(name="chat_router")
 
@@ -105,6 +158,21 @@ async def handle_agent_chat(
     user_query = clean_query_text(
         message.text or message.caption or "", bot_username
     )
+
+    # 优先拦截群友针对机器人的明确负反馈（如“闭嘴/别吵/没问你”），触发自适应惩罚静默
+    r = redis_client or get_redis_client()
+    c_repo = chat_repo or default_chat_repo
+    if await check_and_handle_negative_feedback(
+        message=message,
+        bot=bot,
+        session=session,
+        chat_repo=c_repo,
+        redis_client=r,
+        user_query=user_query,
+        bot_id=bot_info.id,
+    ):
+        return
+
     if not user_query:
         if target_reply_info:
             user_query = "你怎么看这条消息？请简要评价或解答。"
@@ -185,3 +253,29 @@ async def handle_agent_chat(
             await typing_task
         except asyncio.CancelledError:
             pass
+
+
+@chat_router.message_reaction()
+async def handle_message_reaction(
+    event: MessageReactionUpdated,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """监听群聊消息 Reaction，针对点踩表情实施退避静默惩罚"""
+    if event.chat.type not in ("group", "supergroup"):
+        return
+
+    negative_emojis = {"👎", "💩", "🤮"}
+    new_emojis = set()
+    for r in event.new_reaction:
+        if hasattr(r, "emoji") and r.emoji:
+            new_emojis.add(r.emoji)
+
+    if new_emojis & negative_emojis:
+        r = redis_client or get_redis_client()
+        state_mgr = ProactiveStateManager(r)
+        await state_mgr.set_penalty(event.chat.id, penalty_seconds=14400)
+        repo = chat_repo or default_chat_repo
+        await repo.increment_negative_feedback(session, event.chat.id)
+        await session.commit()

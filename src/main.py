@@ -17,6 +17,7 @@ from src.db.session import async_session_factory, init_db
 from src.userbot.listener import TelethonUserbotListener
 from src.workers.chunker_worker import ChunkerWorker
 from src.workers.ingestion_worker import StreamIngestionWorker
+from src.workers.proactive_worker import ProactiveWorker
 
 logging.basicConfig(
     level=logging.INFO,
@@ -78,7 +79,16 @@ async def main() -> None:
         redis_client=redis_client,
     )
 
-    # 6. 自动注册 Telegram 快捷命令菜单 (/ask 等)
+    # 6. 启动后台 ProactiveWorker (AI 自助加入群聊讨论守护进程)
+    proactive_worker = ProactiveWorker(
+        bot=bot,
+        session_factory=async_session_factory,
+        redis_client=redis_client,
+    )
+    proactive_task = asyncio.create_task(proactive_worker.start())
+    logger.info("ProactiveWorker background task started.")
+
+    # 7. 自动注册 Telegram 快捷命令菜单 (/ask 等)
     await setup_bot_commands(bot)
 
     stop_event = asyncio.Event()
@@ -111,8 +121,10 @@ async def main() -> None:
         logger.info("Shutting down background workers and connections...")
         ingestion_worker.stop()
         chunker_worker.stop()
+        proactive_worker.stop()
         ingest_task.cancel()
         chunker_task.cancel()
+        proactive_task.cancel()
 
         if userbot_listener:
             await userbot_listener.stop()

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.states import AdminProxyChatState
+from src.bot.utils.chat_status import set_chat_proactive_config
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import (
@@ -25,6 +26,7 @@ from src.db.repositories import (
 )
 from src.services.agent import AgentService
 from src.services.memory import MemoryService
+from src.services.proactive.state import ProactiveStateManager
 
 admin_router = Router(name="admin_router")
 
@@ -66,6 +68,9 @@ async def cmd_admin_start(message: Message) -> None:
         "- `/timezone <chat_id> <时区>` - 设定群组时区 (如 `Asia/Shanghai`, `UTC`)\n"
         "- `/set_prompt <chat_id> [人设]` - 自定义群组人设 (不填人设则清除)\n"
         "- `/set_source <chat_id> <bot|userbot>` - 切换群组消息导入通道 (默认 `bot`)\n"
+        "- `/set_proactive <chat_id> <on|off> [all|utility_only|banter_only]` - 开启/关闭群组AI自主讨论并设置模式\n"
+        "- `/proactive_config <chat_id> [key=value...]` - 配置冷却时间与静默时段\n"
+        "- `/proactive_stats <chat_id>` - 查看自主交互状态与频控统计\n"
         "- `/stats <chat_id>` - 查看指定群组的记忆统计与配置"
     )
     await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)
@@ -321,6 +326,226 @@ async def cmd_stats(
         f"- **自定义人设**：{'已启用' if has_custom_prompt else '未设置 (使用默认)'}\n"
         f"- **已记忆消息总数**：`{msg_count}` 条\n"
         f"- **长期分块记忆数**：`{chunk_count}` 块"
+    )
+    await safe_send_message(bot, message.chat.id, stats_text, reply_to_message_id=message.message_id)
+
+
+@admin_router.message(Command("set_proactive"), SuperAdminFilter())
+async def cmd_set_proactive(
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """开启/关闭群组主动讨论功能并配置模式"""
+    bot = message.bot
+    chat_id, arg = parse_chat_id_and_arg(command.args)
+
+    if chat_id is None or not arg:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 参数格式错误。\n"
+            "使用方法：`/set_proactive <chat_id> <on|off> [all|utility_only|banter_only]`\n"
+            "例如：`/set_proactive -1001234567890 on all`",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    parts = arg.split(maxsplit=1)
+    status_str = parts[0].lower()
+    if status_str not in ("on", "off", "true", "false", "1", "0"):
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 状态参数无效，仅支持 `on` 或 `off`。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    enabled = status_str in ("on", "true", "1")
+    mode = "all"
+    if len(parts) > 1:
+        req_mode = parts[1].lower()
+        if req_mode in ("all", "utility_only", "banter_only"):
+            mode = req_mode
+
+    r = redis_client or get_redis_client()
+    repo = chat_repo or default_chat_repo
+    await set_chat_proactive_config(
+        r,
+        session,
+        chat_id=chat_id,
+        chat_repo=repo,
+        proactive_enabled=enabled,
+        proactive_mode=mode,
+    )
+    await session.commit()
+
+    state_desc = "🟢 开启" if enabled else "🔴 关闭"
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        f"✅ 已成功更新群组 `{chat_id}` 的主动讨论配置：\n"
+        f"- **状态**：{state_desc}\n"
+        f"- **工作模式**：`{mode}`\n\n"
+        f"提示：可发送 `/proactive_stats {chat_id}` 查看详细状态与频控。",
+        reply_to_message_id=message.message_id,
+    )
+
+
+@admin_router.message(Command("proactive_config"), SuperAdminFilter())
+async def cmd_proactive_config(
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """自定义群组主动讨论的冷却时间与免打扰时段"""
+    bot = message.bot
+    chat_id, extra = parse_chat_id_and_arg(command.args)
+
+    if chat_id is None or not extra:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 参数格式错误。\n"
+            "使用方法：`/proactive_config <chat_id> key=value [key=value...]`\n"
+            "支持的配置项：\n"
+            "- `cooldown_utility=<秒数>` (如 1800)\n"
+            "- `cooldown_banter=<秒数>` (如 7200)\n"
+            "- `min_message_gap=<条数>` (两次发言间隔真人消息数，如 15)\n"
+            "- `max_daily_banter=<次数>` (每日幽默插话上限，如 3)\n"
+            "- `quiet_hours=<HH:MM-HH:MM>` (如 01:00-08:00)\n"
+            "例如：`/proactive_config -1001234567890 min_message_gap=20 max_daily_banter=5`",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    repo = chat_repo or default_chat_repo
+    chat = await repo.get_chat(session, chat_id)
+    if not chat:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"❌ 未找到群组 `{chat_id}` 的记录。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    update_kwargs = {}
+    for item in extra.split():
+        if "=" in item:
+            k, v = item.split("=", 1)
+            k = k.strip().lower()
+            v = v.strip()
+            if k in ("cooldown_utility", "proactive_cooldown_utility"):
+                try:
+                    update_kwargs["proactive_cooldown_utility"] = int(v)
+                except ValueError:
+                    pass
+            elif k in ("cooldown_banter", "proactive_cooldown_banter"):
+                try:
+                    update_kwargs["proactive_cooldown_banter"] = int(v)
+                except ValueError:
+                    pass
+            elif k in ("min_message_gap", "proactive_min_message_gap"):
+                try:
+                    update_kwargs["proactive_min_message_gap"] = int(v)
+                except ValueError:
+                    pass
+            elif k in ("max_daily_banter", "proactive_max_daily_banter"):
+                try:
+                    update_kwargs["proactive_max_daily_banter"] = int(v)
+                except ValueError:
+                    pass
+            elif k in ("quiet_hours", "proactive_quiet_hours"):
+                update_kwargs["proactive_quiet_hours"] = v
+
+    if not update_kwargs:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 未识别到有效的配置项，请检查参数输入。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    r = redis_client or get_redis_client()
+    await set_chat_proactive_config(
+        r, session, chat_id=chat_id, chat_repo=repo, **update_kwargs
+    )
+    await session.commit()
+
+    detail_lines = "\n".join(f"- `{k}`: `{v}`" for k, v in update_kwargs.items())
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        f"✅ 群组 `{chat_id}` 高级配置已更新：\n{detail_lines}",
+        reply_to_message_id=message.message_id,
+    )
+
+
+@admin_router.message(Command("proactive_stats"), SuperAdminFilter())
+async def cmd_proactive_stats(
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """查看群组主动讨论的详细状态与频控统计"""
+    bot = message.bot
+    chat_id, _ = parse_chat_id_and_arg(command.args)
+
+    if chat_id is None:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "⚠️ 请指定群组 ID。\n使用方法：`/proactive_stats <chat_id>`",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    repo = chat_repo or default_chat_repo
+    chat = await repo.get_chat(session, chat_id)
+    if not chat:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"❌ 未找到群组 `{chat_id}` 的记录。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    r = redis_client or get_redis_client()
+    state_mgr = ProactiveStateManager(r)
+
+    is_penalty = await state_mgr.is_in_penalty(chat_id)
+    in_cooldown_utility = bool(await r.exists(f"tg:proactive:cooldown:{chat_id}:utility"))
+    in_cooldown_banter = bool(await r.exists(f"tg:proactive:cooldown:{chat_id}:banter"))
+    msg_counter = int(await r.get(f"tg:proactive:msg_counter:{chat_id}") or 0)
+    velocity_msgs, velocity_users = await state_mgr.get_recent_velocity_stats(
+        chat_id, window_seconds=120
+    )
+
+    stats_text = (
+        f"📊 **群组 `{chat_id}` 主动讨论状态报告**\n\n"
+        f"🏷 **群组名称**：{chat.title}\n"
+        f"🔘 **主动讨论开关**：{'🟢 开启' if chat.proactive_enabled else '🔴 关闭'}\n"
+        f"🎭 **介入模式**：`{chat.proactive_mode}`\n"
+        f"⏱ **实用冷却时间**：{chat.proactive_cooldown_utility}s ({'⏳冷却中' if in_cooldown_utility else '✅就绪'})\n"
+        f"🃏 **幽默冷却时间**：{chat.proactive_cooldown_banter}s ({'⏳冷却中' if in_cooldown_banter else '✅就绪'})\n"
+        f"📏 **发言间隔门槛**：至少 {chat.proactive_min_message_gap} 条真人发言\n"
+        f"🎯 **每日幽默上限**：最多 {chat.proactive_max_daily_banter} 次 / 天\n"
+        f"🌙 **免打扰时段**：`{chat.proactive_quiet_hours or '无'}`\n"
+        f"🚨 **累计负反馈次数**：{chat.proactive_negative_feedback_count}\n"
+        f"🚫 **静默惩罚状态**：{'⚠️ 处于惩罚静默中' if is_penalty else '正常'}\n\n"
+        f"📈 **实时活跃度指标**：\n"
+        f"- 自上次发言后真实消息：{msg_counter} 条 (当前门槛: {chat.proactive_min_message_gap} 条)\n"
+        f"- 最近 2 分钟热度：{velocity_msgs} 条消息 / {velocity_users} 位群友"
     )
     await safe_send_message(bot, message.chat.id, stats_text, reply_to_message_id=message.message_id)
 
