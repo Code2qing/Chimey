@@ -46,6 +46,8 @@ async def test_cmd_set_proactive(mock_admin_message):
         )
 
         assert chat_repo.update_proactive_config.called
+        # 验证重新开启时重置了负反馈记录
+        assert chat_repo.reset_negative_feedback.called
         assert mock_send.called
         sent_text = mock_send.call_args[0][2]
         assert "已成功更新" in sent_text
@@ -70,7 +72,7 @@ async def test_cmd_proactive_config(mock_admin_message):
     cmd = CommandObject(
         prefix="/",
         command="proactive_config",
-        args="-1001234567890 cooldown_utility=900 min_message_gap=25 max_daily_banter=5 quiet_hours=00:00-07:00",
+        args="-1001234567890 cooldown_utility=900 min_message_gap=25 max_daily_banter=5 reset_negative=true",
     )
 
     with patch("src.bot.handlers.admin.safe_send_message", new_callable=AsyncMock) as mock_send:
@@ -86,6 +88,7 @@ async def test_cmd_proactive_config(mock_admin_message):
         call_kwargs = chat_repo.update_proactive_config.call_args[1]
         assert call_kwargs.get("proactive_min_message_gap") == 25
         assert call_kwargs.get("proactive_max_daily_banter") == 5
+        assert call_kwargs.get("proactive_negative_feedback_count") == 0
         assert mock_send.called
         sent_text = mock_send.call_args[0][2]
         assert "高级配置已更新" in sent_text
@@ -120,8 +123,9 @@ async def test_check_and_handle_negative_feedback_unit(fake_redis):
         )
 
         assert handled is True
-        assert chat_repo.increment_negative_feedback.called
+        assert chat_repo.update_proactive_config.called
         assert mock_send.called
+        assert "7天内负反馈累计" in mock_send.call_args[1]["text"]
 
 
 @pytest.mark.asyncio
@@ -153,7 +157,6 @@ async def test_chat_negative_feedback_keyword(fake_redis):
         title="Test Group",
         is_active=True,
     )
-    chat_repo.increment_negative_feedback.return_value = 1
 
     with patch("src.bot.handlers.chat.safe_send_message", new_callable=AsyncMock) as mock_send:
         await handle_agent_chat(
@@ -163,7 +166,7 @@ async def test_chat_negative_feedback_keyword(fake_redis):
             redis_client=fake_redis,
         )
 
-        assert chat_repo.increment_negative_feedback.called
+        assert chat_repo.update_proactive_config.called
         assert mock_send.called
         sent_text = mock_send.call_args[1].get("text") or mock_send.call_args[0][2]
         assert "已为您保持安静" in sent_text
@@ -190,18 +193,19 @@ async def test_chat_reaction_penalty_only_for_bot_messages(fake_redis):
         message_repo=message_repo,
         redis_client=fake_redis,
     )
-    assert not chat_repo.increment_negative_feedback.called
+    assert not chat_repo.update_proactive_config.called
 
     # 2. 目标消息是 Bot 发的 (is_self=True) -> 触发惩罚
     message_repo.is_message_from_self.return_value = True
-    chat_repo.increment_negative_feedback.return_value = 3  # 满3次触发自动关闭
-    await handle_message_reaction(
-        event=reaction_event,
-        session=session,
-        chat_repo=chat_repo,
-        message_repo=message_repo,
-        redis_client=fake_redis,
-    )
-    assert chat_repo.increment_negative_feedback.called
-    assert chat_repo.update_proactive_config.called
-    assert session.commit.called
+    # 模拟滑动窗口返回达到 3 次
+    with patch("src.services.proactive.state.ProactiveStateManager.record_negative_feedback", new_callable=AsyncMock) as mock_record:
+        mock_record.return_value = 3
+        await handle_message_reaction(
+            event=reaction_event,
+            session=session,
+            chat_repo=chat_repo,
+            message_repo=message_repo,
+            redis_client=fake_redis,
+        )
+        assert chat_repo.update_proactive_config.called
+        assert session.commit.called

@@ -57,6 +57,9 @@ class FakeRedis:
         pipe.zcard = MagicMock(return_value=pipe)
         pipe.zadd = MagicMock(return_value=pipe)
         pipe.expire = MagicMock(return_value=pipe)
+        pipe.delete = MagicMock(return_value=pipe)
+        pipe.set = MagicMock(return_value=pipe)
+        pipe.incr = MagicMock(return_value=pipe)
         # Mock execute returning: [rem_count, current_zcard=1, add_count, expire_bool]
         pipe.execute = AsyncMock(return_value=[0, 1, 1, True])
         return pipe

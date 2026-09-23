@@ -48,20 +48,20 @@ async def test_proactive_state_manager_cooldown_and_gate():
     redis_mock.exists.side_effect = [0, 1]
     assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
 
-    # 3. 消息密度不足 (< 15 条) -> False
+    # 3. 消息密度不足 (< 20 条) -> False
     redis_mock.exists.side_effect = [0, 0]
     redis_mock.get.return_value = "5"
-    assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=15) is False
+    assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=20) is False
 
     # 4. 幽默模式超过当日频次限制 (>= 3) -> False
     redis_mock.exists.side_effect = [0, 0]
     redis_mock.get.side_effect = ["20", "3"]
-    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=15, max_daily_banter=3) is False
+    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is False
 
     # 5. 完全达标 -> True
     redis_mock.exists.side_effect = [0, 0]
     redis_mock.get.side_effect = ["20", "1"]
-    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=15, max_daily_banter=3) is True
+    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is True
 
 
 @pytest.mark.asyncio
@@ -86,6 +86,30 @@ async def test_proactive_state_record_incoming_message():
     assert res_bot == 16
     assert not pipe_mock.zadd.called
     assert not pipe_mock.incr.called
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_negative_feedback_window():
+    redis_mock = AsyncMock()
+    pipe_mock = MagicMock()
+    # 模拟 pipeline execute 返回: [rem_count, add_count, zcard=2, expire_bool]
+    pipe_mock.execute = AsyncMock(return_value=[0, 1, 2, True])
+    redis_mock.pipeline = MagicMock(return_value=pipe_mock)
+
+    state = ProactiveStateManager(redis_mock)
+
+    # 记录负反馈
+    count = await state.record_negative_feedback(100, window_seconds=7 * 86400)
+    assert count == 2
+    assert pipe_mock.zremrangebyscore.called
+    assert pipe_mock.zadd.called
+    assert pipe_mock.zcard.called
+
+    # 清空负反馈与惩罚
+    pipe_mock.reset_mock()
+    pipe_mock.execute = AsyncMock(return_value=[1, 1])
+    await state.clear_penalty_and_negative_feedbacks(100)
+    assert pipe_mock.delete.call_count == 2
 
 
 @pytest.mark.asyncio

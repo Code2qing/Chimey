@@ -373,6 +373,13 @@ async def cmd_set_proactive(
 
     r = redis_client or get_redis_client()
     repo = chat_repo or default_chat_repo
+
+    # 若为主动开启 (enabled=True)，自动解除惩罚静默并重置负反馈记录，让群组恢复健康就绪状态
+    if enabled:
+        state_mgr = ProactiveStateManager(r)
+        await state_mgr.clear_penalty_and_negative_feedbacks(chat_id)
+        await repo.reset_negative_feedback(session, chat_id)
+
     await set_chat_proactive_config(
         r,
         session,
@@ -463,6 +470,8 @@ async def cmd_proactive_config(
                     pass
             elif k in ("quiet_hours", "proactive_quiet_hours"):
                 update_kwargs["proactive_quiet_hours"] = v
+            elif k in ("reset_negative", "reset_negative_feedback") and v.lower() in ("true", "1", "yes"):
+                update_kwargs["proactive_negative_feedback_count"] = 0
 
     if not update_kwargs:
         await safe_send_message(
@@ -474,6 +483,10 @@ async def cmd_proactive_config(
         return
 
     r = redis_client or get_redis_client()
+    if update_kwargs.get("proactive_negative_feedback_count") == 0:
+        state_mgr = ProactiveStateManager(r)
+        await state_mgr.clear_penalty_and_negative_feedbacks(chat_id)
+
     await set_chat_proactive_config(
         r, session, chat_id=chat_id, chat_repo=repo, **update_kwargs
     )

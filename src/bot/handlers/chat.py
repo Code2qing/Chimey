@@ -55,19 +55,24 @@ async def check_and_handle_negative_feedback(
     state_mgr = ProactiveStateManager(redis_client)
     await state_mgr.set_penalty(chat_id, penalty_seconds=14400)
 
-    count = await chat_repo.increment_negative_feedback(session, chat_id)
-    if count >= 3:
+    # 基于 7 天滑动窗口统计有效负反馈次数 (支持自然衰减过期)
+    window_count = await state_mgr.record_negative_feedback(chat_id)
+    await chat_repo.update_proactive_config(
+        session, chat_id=chat_id, proactive_negative_feedback_count=window_count
+    )
+
+    if window_count >= 3:
         await set_chat_proactive_config(
             redis_client, session, chat_id, proactive_enabled=False
         )
         await session.commit()
         notice = (
-            "🤐 已为您保持安静。由于多次收到负向反馈，本群 AI 自助讨论已自动关闭。\n"
+            "🤐 已为您保持安静。由于 7 天内多次收到负向反馈，本群 AI 自助讨论已自动关闭。\n"
             "管理员可随时在私聊中使用 `/set_proactive` 指令重新开启。"
         )
     else:
         await session.commit()
-        notice = f"🤐 已为您保持安静，本群 AI 自助讨论已暂停 4 小时 (负反馈累计: {count}/3)。"
+        notice = f"🤐 已为您保持安静，本群 AI 自助讨论已暂停 4 小时 (7天内负反馈累计: {window_count}/3)。"
 
     await safe_send_message(
         bot=bot,
@@ -293,8 +298,13 @@ async def handle_message_reaction(
         state_mgr = ProactiveStateManager(r)
         await state_mgr.set_penalty(event.chat.id, penalty_seconds=14400)
         repo = chat_repo or default_chat_repo
-        count = await repo.increment_negative_feedback(session, event.chat.id)
-        if count >= 3:
+
+        # 基于 7 天滑动窗口统计有效负反馈次数
+        window_count = await state_mgr.record_negative_feedback(event.chat.id)
+        await repo.update_proactive_config(
+            session, chat_id=event.chat.id, proactive_negative_feedback_count=window_count
+        )
+        if window_count >= 3:
             await set_chat_proactive_config(
                 r, session, event.chat.id, chat_repo=repo, proactive_enabled=False
             )

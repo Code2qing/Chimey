@@ -147,6 +147,37 @@ class ProactiveStateManager:
         await self.redis.set(penalty_key, "1", ex=penalty_seconds)
         logger.warning("群组 %s 触发负反馈惩罚静默，持续 %d 秒", chat_id, penalty_seconds)
 
+    async def record_negative_feedback(
+        self,
+        chat_id: int,
+        window_seconds: int = 7 * 86400,
+        now_ts: float | None = None,
+    ) -> int:
+        """记录一次负反馈并返回过去滑动窗口期内（默认 7 天）的有效负反馈总次数 (支持自然衰减过期)"""
+        ts = now_ts or time.time()
+        neg_key = f"tg:proactive:neg_feedbacks:{chat_id}"
+        # 成员格式为毫秒时间戳字符串，确保唯一性
+        member = f"{int(ts * 1000)}"
+
+        pipe = self.redis.pipeline()
+        # 清理 window_seconds 之前的历史负反馈
+        pipe.zremrangebyscore(neg_key, "-inf", ts - window_seconds)
+        pipe.zadd(neg_key, {member: ts})
+        pipe.zcard(neg_key)
+        pipe.expire(neg_key, window_seconds + 86400)
+        results = await pipe.execute()
+        return int(results[2])
+
+    async def clear_penalty_and_negative_feedbacks(self, chat_id: int) -> None:
+        """解除惩罚静默并清空负反馈滑动窗口数据 (供管理员重置或重新启用时调用)"""
+        penalty_key = f"tg:proactive:penalty:{chat_id}"
+        neg_key = f"tg:proactive:neg_feedbacks:{chat_id}"
+        pipe = self.redis.pipeline()
+        pipe.delete(penalty_key)
+        pipe.delete(neg_key)
+        await pipe.execute()
+        logger.info("群组 %s 已清空负反馈历史并解除静默惩罚", chat_id)
+
     async def check_cooldown_and_gate(
         self,
         chat_id: int,
