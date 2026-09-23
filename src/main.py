@@ -118,17 +118,34 @@ async def main() -> None:
             t.cancel()
 
     finally:
-        logger.info("Shutting down background workers and connections...")
+        logger.info("Initiating graceful shutdown for background workers...")
+        # 1. 软停止通知：通知各个 Worker 不再拉取新批次
         ingestion_worker.stop()
         chunker_worker.stop()
         proactive_worker.stop()
-        ingest_task.cancel()
-        chunker_task.cancel()
-        proactive_task.cancel()
 
+        worker_tasks = [ingest_task, chunker_task, proactive_task]
         if userbot_listener:
-            await userbot_listener.stop()
+            try:
+                await userbot_listener.stop()
+            except Exception as e:
+                logger.warning("Error stopping userbot listener: %s", e)
 
+        # 2. 优雅等待后台任务完成当前正在处理的批次（最多等待 8 秒）
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*worker_tasks, return_exceptions=True),
+                timeout=8.0,
+            )
+            logger.info("All background workers exited cleanly.")
+        except TimeoutError:
+            logger.warning("Background workers did not exit in time, cancelling...")
+            for t in worker_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*worker_tasks, return_exceptions=True)
+
+        # 3. 任务彻底停稳后，再关闭底层网络连接与客户端
         await bot.session.close()
         await close_redis_client()
         await litellm.close_litellm_async_clients()
