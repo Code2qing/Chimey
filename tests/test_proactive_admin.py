@@ -6,7 +6,7 @@ from aiogram.types import Chat as TgChat
 from aiogram.types import Message, MessageReactionUpdated, ReactionTypeEmoji
 from aiogram.types import User as TgUser
 
-from src.bot.handlers.admin import cmd_proactive_config, cmd_set_proactive
+from src.bot.handlers.admin import cmd_proactive_config, cmd_proactive_stats, cmd_set_proactive
 from src.bot.handlers.chat import (
     check_and_handle_negative_feedback,
     handle_agent_chat,
@@ -209,3 +209,51 @@ async def test_chat_reaction_penalty_only_for_bot_messages(fake_redis):
         )
         assert chat_repo.update_proactive_config.called
         assert session.commit.called
+
+
+@pytest.mark.asyncio
+async def test_cmd_proactive_stats(mock_admin_message):
+    session = AsyncMock()
+    redis_mock = AsyncMock()
+    redis_mock.get.return_value = "10"
+
+    chat_repo = AsyncMock()
+    chat_repo.get_chat.return_value = Chat(
+        chat_id=-1001234567890,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_utility=1800,
+        proactive_cooldown_banter=7200,
+        proactive_min_message_gap=20,
+        proactive_max_daily_banter=3,
+        proactive_quiet_hours=None,
+        proactive_negative_feedback_count=0,
+    )
+
+    cmd = CommandObject(
+        prefix="/",
+        command="proactive_stats",
+        args="-1001234567890",
+    )
+
+    with patch("src.bot.handlers.admin.safe_send_message", new_callable=AsyncMock) as mock_send, \
+         patch("src.services.proactive.state.ProactiveStateManager.is_in_cooldown", new_callable=AsyncMock) as mock_cooldown:
+        mock_cooldown.side_effect = [
+            (True, 350),   # utility in cooldown, 350s remaining
+            (False, 0),    # banter ready
+        ]
+
+        await cmd_proactive_stats(
+            message=mock_admin_message,
+            command=cmd,
+            session=session,
+            chat_repo=chat_repo,
+            redis_client=redis_mock,
+        )
+
+        assert mock_send.called
+        sent_text = mock_send.call_args[0][2]
+        assert "冷却中 (剩余 350s)" in sent_text
+        assert "✅就绪" in sent_text

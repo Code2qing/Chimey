@@ -200,10 +200,13 @@ class ProactiveStateManager:
             logger.info("群组 %s 处于负反馈惩罚静默期，拦截主动交互", chat_id)
             return False
 
-        # 2. 冷却检查
-        cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
-        if await self.redis.exists(cooldown_key):
-            logger.info("群组 %s 轨道 %s 处于冷却中 (key: %s)，拦截主动交互", chat_id, track, cooldown_key)
+        # 2. 冷却检查 (基于时间戳比对，修改冷却配置后即时生效)
+        in_cooldown, remaining = await self.is_in_cooldown(chat_id, track, cooldown_seconds)
+        if in_cooldown:
+            logger.info(
+                "群组 %s 轨道 %s 处于冷却中 (剩余 %ds / 门槛 %ds)，拦截主动交互",
+                chat_id, track, remaining, cooldown_seconds
+            )
             return False
 
         # 3. 意图决策被拒退避冷静期检查 (防止热聊时不适合介入时频繁唤醒 LLM 空转)
@@ -239,19 +242,51 @@ class ProactiveStateManager:
 
         return True
 
+    async def is_in_cooldown(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int,
+        now_ts: float | None = None,
+    ) -> tuple[bool, int]:
+        """检查群组某轨道是否处于冷却中 (基于时间戳比对，修改冷却配置后即时生效)
+
+        Returns:
+            (in_cooldown, remaining_seconds)
+        """
+        key = f"tg:proactive:last_intervention:{chat_id}:{track}"
+        raw = await self.redis.get(key)
+        if not raw:
+            return False, 0
+        try:
+            last_ts = float(raw)
+        except (ValueError, TypeError):
+            return False, 0
+
+        current = now_ts or time.time()
+        elapsed = current - last_ts
+        if elapsed < cooldown_seconds:
+            remaining = int(cooldown_seconds - elapsed)
+            return True, remaining
+        return False, 0
+
     async def set_intervention_cooldown(
         self,
         chat_id: int,
         track: str,
         cooldown_seconds: int,
         timezone_str: str = "Asia/Shanghai",
+        now_ts: float | None = None,
     ) -> None:
-        """介入成功后，设置冷却并重置群消息计数器"""
-        cooldown_key = f"tg:proactive:cooldown:{chat_id}:{track}"
+        """介入成功后，记录最新发言时间戳并重置群消息计数器"""
+        timestamp_key = f"tg:proactive:last_intervention:{chat_id}:{track}"
         counter_key = f"tg:proactive:msg_counter:{chat_id}"
+        current = now_ts or time.time()
+        # 保留最大过期时间（7天），防止无用键永久堆积
+        expire_ttl = max(cooldown_seconds * 2, 7 * 86400)
 
         pipe = self.redis.pipeline()
-        pipe.set(cooldown_key, "1", ex=cooldown_seconds)
+        pipe.set(timestamp_key, str(current), ex=expire_ttl)
         pipe.set(counter_key, 0)
 
         if track == "banter":

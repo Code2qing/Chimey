@@ -1,5 +1,5 @@
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -44,28 +44,56 @@ async def test_proactive_state_manager_cooldown_and_gate():
     redis_mock.exists.return_value = 1
     assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
 
-    # 2. 不在惩罚中，但在 cooldown 中 -> False
-    redis_mock.exists.side_effect = [0, 1]
-    assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
+    # 2. 不在惩罚中，但在时间戳 cooldown 中 (距上次仅过去 100s < 1800s) -> False
+    redis_mock.exists.return_value = 0
+    now_ts = 10000.0
+    redis_mock.get.return_value = str(now_ts - 100.0)  # last_intervention
+    with patch("time.time", return_value=now_ts):
+        assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
 
-    # 3. 不在 cooldown 中，但在被拒退避冷静期 (rejection cooldown) 中 -> False
-    redis_mock.exists.side_effect = [0, 0, 1]
-    assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
+    # 3. 不在 cooldown 中 (距上次 2000s > 1800s)，但在被拒退避冷静期 (rejection cooldown) 中 -> False
+    redis_mock.exists.side_effect = [0, 1]  # penalty=0, rejection=1
+    redis_mock.get.return_value = str(now_ts - 2000.0)
+    with patch("time.time", return_value=now_ts):
+        assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
 
     # 4. 消息密度不足 (< 20 条) -> False
-    redis_mock.exists.side_effect = [0, 0, 0]
-    redis_mock.get.return_value = "5"
-    assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=20) is False
+    redis_mock.exists.side_effect = [0, 0]  # penalty=0, rejection=0
+    redis_mock.get.side_effect = [str(now_ts - 2000.0), "5"]  # last_ts, msg_count=5
+    with patch("time.time", return_value=now_ts):
+        assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=20) is False
 
     # 5. 幽默模式超过当日频次限制 (>= 3) -> False
-    redis_mock.exists.side_effect = [0, 0, 0]
-    redis_mock.get.side_effect = ["20", "3"]
-    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is False
+    redis_mock.exists.side_effect = [0, 0]  # penalty=0, rejection=0
+    redis_mock.get.side_effect = [str(now_ts - 8000.0), "20", "3"]  # last_ts, msg_count=20, daily=3
+    with patch("time.time", return_value=now_ts):
+        assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is False
 
     # 6. 完全达标 -> True
-    redis_mock.exists.side_effect = [0, 0, 0]
-    redis_mock.get.side_effect = ["20", "1"]
-    assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is True
+    redis_mock.exists.side_effect = [0, 0]  # penalty=0, rejection=0
+    redis_mock.get.side_effect = [str(now_ts - 8000.0), "20", "1"]  # last_ts, msg_count=20, daily=1
+    with patch("time.time", return_value=now_ts):
+        assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is True
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_is_in_cooldown_dynamic_threshold():
+    redis_mock = AsyncMock()
+    state = ProactiveStateManager(redis_mock)
+
+    now_ts = 5000.0
+    # 模拟 1000 秒前有过一次发言
+    redis_mock.get.return_value = str(now_ts - 1000.0)
+
+    # 如果冷却阈值设为 7200 秒 -> 还在冷却中，剩余 6200 秒
+    in_cool, rem = await state.is_in_cooldown(100, "banter", cooldown_seconds=7200, now_ts=now_ts)
+    assert in_cool is True
+    assert rem == 6200
+
+    # 管理员在线把冷却阈值调小为 600 秒 -> 动态计算立即生效！已脱离冷却
+    in_cool2, rem2 = await state.is_in_cooldown(100, "banter", cooldown_seconds=600, now_ts=now_ts)
+    assert in_cool2 is False
+    assert rem2 == 0
 
 
 @pytest.mark.asyncio
@@ -139,6 +167,35 @@ async def test_proactive_state_delayed_tasks():
     assert len(tasks) == 1
     assert tasks[0]["task_id"] == "task-1"
     assert tasks[0]["chat_id"] == 123
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_set_intervention_cooldown():
+    redis_mock = AsyncMock()
+    pipe_mock = MagicMock()
+    pipe_mock.execute = AsyncMock(return_value=[])
+    redis_mock.pipeline = MagicMock(return_value=pipe_mock)
+
+    state = ProactiveStateManager(redis_mock)
+    now_ts = 1234567.0
+    await state.set_intervention_cooldown(
+        chat_id=100,
+        track="banter",
+        cooldown_seconds=1800,
+        timezone_str="Asia/Shanghai",
+        now_ts=now_ts,
+    )
+
+    # 验证设置了时间戳 key
+    pipe_mock.set.assert_any_call(
+        "tg:proactive:last_intervention:100:banter",
+        "1234567.0",
+        ex=7 * 86400,
+    )
+    # 验证重置消息计数器
+    pipe_mock.set.assert_any_call("tg:proactive:msg_counter:100", 0)
+    assert pipe_mock.incr.called
+    assert pipe_mock.execute.called
 
 
 @pytest.mark.asyncio

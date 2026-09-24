@@ -537,20 +537,27 @@ async def cmd_proactive_stats(
     state_mgr = ProactiveStateManager(r)
 
     is_penalty = await state_mgr.is_in_penalty(chat_id)
-    in_cooldown_utility = bool(await r.exists(f"tg:proactive:cooldown:{chat_id}:utility"))
-    in_cooldown_banter = bool(await r.exists(f"tg:proactive:cooldown:{chat_id}:banter"))
+    in_cooldown_utility, remain_utility = await state_mgr.is_in_cooldown(
+        chat_id, "utility", chat.proactive_cooldown_utility
+    )
+    in_cooldown_banter, remain_banter = await state_mgr.is_in_cooldown(
+        chat_id, "banter", chat.proactive_cooldown_banter
+    )
     msg_counter = int(await r.get(f"tg:proactive:msg_counter:{chat_id}") or 0)
     velocity_msgs, velocity_users = await state_mgr.get_recent_velocity_stats(
         chat_id, window_seconds=120
     )
+
+    utility_status = f"⏳冷却中 (剩余 {remain_utility}s)" if in_cooldown_utility else "✅就绪"
+    banter_status = f"⏳冷却中 (剩余 {remain_banter}s)" if in_cooldown_banter else "✅就绪"
 
     stats_text = (
         f"📊 **群组 `{chat_id}` 主动讨论状态报告**\n\n"
         f"🏷 **群组名称**：{chat.title}\n"
         f"🔘 **主动讨论开关**：{'🟢 开启' if chat.proactive_enabled else '🔴 关闭'}\n"
         f"🎭 **介入模式**：`{chat.proactive_mode}`\n"
-        f"⏱ **实用冷却时间**：{chat.proactive_cooldown_utility}s ({'⏳冷却中' if in_cooldown_utility else '✅就绪'})\n"
-        f"🃏 **幽默冷却时间**：{chat.proactive_cooldown_banter}s ({'⏳冷却中' if in_cooldown_banter else '✅就绪'})\n"
+        f"⏱ **实用冷却时间**：{chat.proactive_cooldown_utility}s ({utility_status})\n"
+        f"🃏 **幽默冷却时间**：{chat.proactive_cooldown_banter}s ({banter_status})\n"
         f"📏 **发言间隔门槛**：至少 {chat.proactive_min_message_gap} 条真人发言\n"
         f"🎯 **每日幽默上限**：最多 {chat.proactive_max_daily_banter} 次 / 天\n"
         f"🌙 **免打扰时段**：`{chat.proactive_quiet_hours or '无'}`\n"
