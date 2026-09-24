@@ -266,3 +266,74 @@ async def test_worker_process_task_utility_success(mock_bot):
             assert agent_mock.chat.call_args[1].get("target_reply_info") is None
             # 校验发送消息时回复给 Alice 的 60 号消息
             assert mock_send.call_args[1].get("reply_to_message_id") == 60
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_rejected_sets_rejection_cooldown(mock_bot):
+    chat_repo_mock = AsyncMock()
+    mock_chat = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    chat_repo_mock.get_chat.return_value = mock_chat
+
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+
+    # 模拟决策未达到介入阈值
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="NONE",
+        confidence=0.2,
+        reason="当前不适合插话",
+    )
+
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = [
+        {"role": "user", "content": "[message_id: 88] Charlie: 随便聊聊"}
+    ]
+
+    agent_mock = AsyncMock()
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    session = AsyncMock()
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 88,
+        "user_id": 30,
+        "speaker": "Charlie",
+        "text": "随便聊聊",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "hot_velocity",
+        "trigger_time": time.time(),
+    }
+
+    success = await worker.process_task(session, task_payload)
+    assert success is False
+    # 验证决策被拒绝时，调用了 set_rejection_cooldown 进行退避
+    assert state_mock.set_rejection_cooldown.called
+    rejection_kwargs = state_mock.set_rejection_cooldown.call_args[1]
+    assert rejection_kwargs.get("chat_id") == 100
+    assert rejection_kwargs.get("track") == "banter"
+    assert rejection_kwargs.get("cooldown_seconds") == 300
+    # 验证未发送消息，也未调用 agent 生成
+    assert not agent_mock.chat.called
+    assert not state_mock.set_intervention_cooldown.called

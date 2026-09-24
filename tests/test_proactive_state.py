@@ -48,18 +48,22 @@ async def test_proactive_state_manager_cooldown_and_gate():
     redis_mock.exists.side_effect = [0, 1]
     assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
 
-    # 3. 消息密度不足 (< 20 条) -> False
-    redis_mock.exists.side_effect = [0, 0]
+    # 3. 不在 cooldown 中，但在被拒退避冷静期 (rejection cooldown) 中 -> False
+    redis_mock.exists.side_effect = [0, 0, 1]
+    assert await state.check_cooldown_and_gate(100, "utility", 1800) is False
+
+    # 4. 消息密度不足 (< 20 条) -> False
+    redis_mock.exists.side_effect = [0, 0, 0]
     redis_mock.get.return_value = "5"
     assert await state.check_cooldown_and_gate(100, "utility", 1800, min_message_gap=20) is False
 
-    # 4. 幽默模式超过当日频次限制 (>= 3) -> False
-    redis_mock.exists.side_effect = [0, 0]
+    # 5. 幽默模式超过当日频次限制 (>= 3) -> False
+    redis_mock.exists.side_effect = [0, 0, 0]
     redis_mock.get.side_effect = ["20", "3"]
     assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is False
 
-    # 5. 完全达标 -> True
-    redis_mock.exists.side_effect = [0, 0]
+    # 6. 完全达标 -> True
+    redis_mock.exists.side_effect = [0, 0, 0]
     redis_mock.get.side_effect = ["20", "1"]
     assert await state.check_cooldown_and_gate(100, "banter", 7200, min_message_gap=20, max_daily_banter=3) is True
 
@@ -135,3 +139,16 @@ async def test_proactive_state_delayed_tasks():
     assert len(tasks) == 1
     assert tasks[0]["task_id"] == "task-1"
     assert tasks[0]["chat_id"] == 123
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_rejection_cooldown():
+    redis_mock = AsyncMock()
+    state = ProactiveStateManager(redis_mock)
+
+    await state.set_rejection_cooldown(chat_id=123, track="banter", cooldown_seconds=300)
+    redis_mock.set.assert_called_once_with(
+        "tg:proactive:rejection:123:banter",
+        "1",
+        ex=300,
+    )

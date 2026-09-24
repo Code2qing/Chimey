@@ -224,6 +224,17 @@ class ProactiveWorker:
                 decision.reason,
                 message_id
             )
+            # 决策未通过时设置被拒退避冷静期，避免热聊时不适合介入时频繁空转唤醒 LLM
+            rejection_cooldown = getattr(
+                settings,
+                "PROACTIVE_REJECTION_COOLDOWN_SECONDS",
+                300,
+            )
+            await self.state.set_rejection_cooldown(
+                chat_id=chat_id,
+                track=track,
+                cooldown_seconds=rejection_cooldown,
+            )
             return False
 
         logger.info(

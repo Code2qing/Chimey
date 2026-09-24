@@ -191,8 +191,9 @@ class ProactiveStateManager:
 
         1. 检查静默惩罚
         2. 检查轨道各自的冷却时间 (cooldown)
-        3. 检查自上次主动发言以来的真实消息密度 (min_message_gap)
-        4. 若为 banter 轨道，检查群本地时区单日频次上限 (max_daily_banter)
+        3. 检查意图决策被拒退避冷静期 (rejection cooldown)
+        4. 检查自上次主动发言以来的真实消息密度 (min_message_gap)
+        5. 若为 banter 轨道，检查群本地时区单日频次上限 (max_daily_banter)
         """
         # 1. 惩罚检查
         if await self.is_in_penalty(chat_id):
@@ -205,7 +206,13 @@ class ProactiveStateManager:
             logger.info("群组 %s 轨道 %s 处于冷却中 (key: %s)，拦截主动交互", chat_id, track, cooldown_key)
             return False
 
-        # 3. 消息密度检查
+        # 3. 意图决策被拒退避冷静期检查 (防止热聊时不适合介入时频繁唤醒 LLM 空转)
+        rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        if await self.redis.exists(rejection_key):
+            logger.info("群组 %s 轨道 %s 处于被拒冷静退避期 (key: %s)，跳过重复决策", chat_id, track, rejection_key)
+            return False
+
+        # 4. 消息密度检查
         counter_key = f"tg:proactive:msg_counter:{chat_id}"
         msg_count_raw = await self.redis.get(counter_key)
         msg_count = int(msg_count_raw) if msg_count_raw else 0
@@ -216,7 +223,7 @@ class ProactiveStateManager:
             )
             return False
 
-        # 4. 幽默模式本地时区单日次数检查 (确保在群本地时间的午夜 00:00 归零)
+        # 5. 幽默模式本地时区单日次数检查 (确保在群本地时间的午夜 00:00 归零)
         if track == "banter":
             chat_tz = get_safe_zone_info(timezone_str)
             today_str = datetime.now(chat_tz).strftime("%Y%m%d")
@@ -255,6 +262,20 @@ class ProactiveStateManager:
             pipe.expire(daily_key, 86400 * 2)
 
         await pipe.execute()
+
+    async def set_rejection_cooldown(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int = 300,
+    ) -> None:
+        """意图决策被拒绝或判定保持沉默后，设置短时退避冷静期，避免热聊时不适合介入时频繁空转调用 LLM"""
+        rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
+        logger.info(
+            "群组 %s 轨道 %s 意图决策未通过，已设置被拒退避冷静期 %ds (key: %s)",
+            chat_id, track, cooldown_seconds, rejection_key
+        )
 
     async def schedule_delayed_task(
         self,

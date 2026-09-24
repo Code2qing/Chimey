@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     PROACTIVE_BANTER_DELAY_SECONDS: float = 10.0
     PROACTIVE_DEFAULT_MIN_MESSAGE_GAP: int = 20
     PROACTIVE_DEFAULT_MAX_DAILY_BANTER: int = 3
+    PROACTIVE_REJECTION_COOLDOWN_SECONDS: int = 300  # 意图决策被拒绝或保持沉默后的短时退避冷静期 (秒)，防止热聊时频繁调用 LLM 空转
 
     # 主动交互意图判定正则覆盖（留空则采用系统内置精准正则）
     PROACTIVE_MEMORY_KEYWORDS_REGEX: str | None = None
