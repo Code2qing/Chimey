@@ -60,7 +60,7 @@ async def test_proactive_scorer_banter_decision():
     mock_resp.choices = [
         MagicMock(
             message=MagicMock(
-                content='{"decision": "BANTER", "confidence": 0.95, "reason": "立Flag打脸，具备强烈幽默潜力"}'
+                content='{"decision": "BANTER", "confidence": 0.82, "reason": "群友公开立Flag，适合幽默打脸"}'
             )
         )
     ]
@@ -75,11 +75,20 @@ async def test_proactive_scorer_banter_decision():
             recent_context="[message_id: 201] [2026-09-23 19:59:50] Bob: 我发誓再也不熬夜了！",
             candidate_track="banter",
             sub_type="flag",
+            target_speaker="Bob",
+            target_text="我发誓再也不熬夜了！",
+            target_message_id=201,
         )
 
         assert decision.decision == "BANTER"
-        assert decision.confidence == 0.95
+        assert decision.confidence == 0.82
+        # confidence 0.82 >= 0.80 即可触发
         assert decision.should_intervene is True
+
+        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        assert "【群聊公开性与私聊边界认知】" in prompt_content
+        assert "不属于私密聊天" in prompt_content
+        assert "【待评估的目标消息】" in prompt_content
 
 
 @pytest.mark.asyncio
