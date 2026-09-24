@@ -44,7 +44,7 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         if not await is_chat_proactive_enabled(self.redis, chat_id, session=session):
             return
 
-        raw_text = event.text or event.caption or ""
+        raw_text = event.text or ""
         is_bot = bool(event.from_user and event.from_user.is_bot)
         if not self.radar.is_eligible_message(raw_text, is_bot=is_bot):
             return
