@@ -67,12 +67,12 @@ async def check_and_handle_negative_feedback(
         )
         await session.commit()
         notice = (
-            "🤐 已为您保持安静。由于 7 天内多次收到负向反馈，本群 AI 自助讨论已自动关闭。\n"
+            "🤐 已为您保持安静。由于 7 天内多次收到负向反馈，我将停止在本群主动发言。\n"
             "管理员可随时在私聊中使用 `/set_proactive` 指令重新开启。"
         )
     else:
         await session.commit()
-        notice = f"🤐 已为您保持安静，本群 AI 自助讨论已暂停 4 小时 (7天内负反馈累计: {window_count}/3)。"
+        notice = f"🤐 已为您保持安静，4 小时内我将不会再主动发言 (7天内负反馈累计: {window_count}/3)。"
 
     await safe_send_message(
         bot=bot,

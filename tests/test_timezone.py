@@ -65,7 +65,7 @@ async def test_message_repo_search_localized_output():
     )
     mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[mock_row]))
 
-    results = await repo.search_chat_history(
+    results, has_more = await repo.search_chat_history(
         session=mock_session,
         chat_id=123,
         start_time="2026-09-18T00:00:00",  # naive 字符串
@@ -74,6 +74,7 @@ async def test_message_repo_search_localized_output():
     )
 
     assert len(results) == 1
+    assert has_more is False
     # 吐给 LLM 的时间必须是本地北京时间 20:00:00，绝不能是 UTC 12:00:00
     assert results[0]["time"] == "2026-09-18 20:00:00"
 

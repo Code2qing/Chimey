@@ -120,15 +120,16 @@ class MessageRepository(BaseRepository[Message]):
         user_ids: list[int] | None = None,
         speaker_name: str | None = None,
         keywords: str | None = None,
-        limit: int = 20,
+        limit: int = 50,
+        order: str = "asc",
         timezone_str: str = "Asia/Shanghai",
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         """按时间范围、不可变 user_id、或模糊发言人昵称检索群内原始消息"""
         try:
             st = parse_iso_with_chat_timezone(start_time, timezone_str)
             et = parse_iso_with_chat_timezone(end_time, timezone_str)
         except Exception as e:
-            return [{"error": f"Invalid ISO-8601 timestamp format: {e}"}]
+            return [{"error": f"Invalid ISO-8601 timestamp format: {e}"}], False
 
         conditions = [
             Message.chat_id == chat_id,
@@ -150,6 +151,15 @@ class MessageRepository(BaseRepository[Message]):
         if keywords:
             conditions.append(Message.text.ilike(f"%{keywords}%"))
 
+        order_dir = order.strip().lower() if isinstance(order, str) else "asc"
+        order_clauses = (
+            (Message.created_at.desc(), Message.message_id.desc())
+            if order_dir == "desc"
+            else (Message.created_at.asc(), Message.message_id.asc())
+        )
+
+        actual_limit = min(max(1, limit), 300)
+
         stmt = (
             select(
                 Message.message_id,
@@ -160,13 +170,17 @@ class MessageRepository(BaseRepository[Message]):
                 Message.reply_to_message_id,
             )
             .where(and_(*conditions))
-            .order_by(Message.created_at.asc())
-            .limit(min(limit, 100))
+            .order_by(*order_clauses)
+            .limit(actual_limit + 1)
         )
         result = await session.execute(stmt)
         rows = result.fetchall()
 
-        return [
+        has_more = len(rows) > actual_limit
+        if has_more:
+            rows = rows[:actual_limit]
+
+        messages = [
             {
                 "message_id": r.message_id,
                 "speaker": r.full_name or r.username or "Unknown",
@@ -176,6 +190,7 @@ class MessageRepository(BaseRepository[Message]):
             }
             for r in rows
         ]
+        return messages, has_more
 
     async def count_messages_or_events(
         self,
@@ -289,10 +304,7 @@ class MessageRepository(BaseRepository[Message]):
         if start_time is not None:
             conditions.append(Message.created_at >= start_time)
 
-        stmt = (
-            select(func.count(Message.id), func.max(Message.created_at))
-            .where(*conditions)
-        )
+        stmt = select(func.count(Message.id), func.max(Message.created_at)).where(*conditions)
         res = await session.execute(stmt)
         return res.fetchone() or (0, None)
 
@@ -308,18 +320,11 @@ class MessageRepository(BaseRepository[Message]):
         if start_time is not None:
             conditions.append(Message.created_at >= start_time)
 
-        stmt = (
-            select(Message)
-            .where(*conditions)
-            .order_by(Message.created_at.asc())
-            .limit(limit)
-        )
+        stmt = select(Message).where(*conditions).order_by(Message.created_at.asc()).limit(limit)
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
-    async def mark_messages_chunked(
-        self, session: AsyncSession, message_db_ids: list[int]
-    ) -> None:
+    async def mark_messages_chunked(self, session: AsyncSession, message_db_ids: list[int]) -> None:
         """批量标记消息已被分块处理"""
         if not message_db_ids:
             return

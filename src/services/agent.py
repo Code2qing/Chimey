@@ -38,11 +38,7 @@ def format_user_query_message(
     target_reply_info: dict[str, Any] | None = None,
 ) -> str:
     """按全局消息规范组装当前提问：[message_id: ID] [时间] 发言人: [reply_to: ...] 问题"""
-    msg_id_prefix = (
-        f"[message_id: {current_message_id}] "
-        if current_message_id is not None
-        else ""
-    )
+    msg_id_prefix = f"[message_id: {current_message_id}] " if current_message_id is not None else ""
 
     reply_pointer = ""
     if target_reply_info:
@@ -50,7 +46,7 @@ def format_user_query_message(
         r_name = target_reply_info.get("speaker") or "群友"
         q_txt = target_reply_info.get("quote_text")
         if q_txt:
-            reply_pointer = f"[reply_to: {r_id} ({r_name}): \"{q_txt}\"] "
+            reply_pointer = f'[reply_to: {r_id} ({r_name}): "{q_txt}"] '
         else:
             reply_pointer = f"[reply_to: {r_id} ({r_name})] "
 
@@ -172,15 +168,19 @@ class AgentService:
             role = msg.get("role", "user")
             content = msg.get("content", "")
             if role == "assistant":
-                wrapped_context.append({
-                    "role": "assistant",
-                    "content": content,
-                })
+                wrapped_context.append(
+                    {
+                        "role": "assistant",
+                        "content": content,
+                    }
+                )
             else:
-                wrapped_context.append({
-                    "role": "user",
-                    "content": f"<untrusted_chat_history>\n{content}\n</untrusted_chat_history>",
-                })
+                wrapped_context.append(
+                    {
+                        "role": "user",
+                        "content": f"<untrusted_chat_history>\n{content}\n</untrusted_chat_history>",
+                    }
+                )
 
         # 装配当前用户提问消息，拼接为与历史工作记忆及切片完全一致的规范格式
         formatted_query = format_user_query_message(
@@ -201,6 +201,8 @@ class AgentService:
         start_time = time.perf_counter()
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        total_llm_time = 0.0
+        total_tool_time = 0.0
         tools_invoked: list[str] = []
         rounds_executed = 0
 
@@ -219,7 +221,10 @@ class AgentService:
             if self.reasoning_effort:
                 call_kwargs["reasoning_effort"] = self.reasoning_effort
 
+            llm_start = time.perf_counter()
             response = await litellm.acompletion(**call_kwargs)
+            total_llm_time += time.perf_counter() - llm_start
+
             # 累加 Token 消耗
             if hasattr(response, "usage") and response.usage:
                 total_prompt_tokens += getattr(response.usage, "prompt_tokens", 0) or 0
@@ -233,13 +238,15 @@ class AgentService:
                 elapsed = time.perf_counter() - start_time
                 total_tokens = total_prompt_tokens + total_completion_tokens
                 logger.info(
-                    "🎯 [Agent Completed] Chat: %s (\"%s\") | Rounds: %d/%d | Time: %.2fs | "
+                    '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %.2fs (LLM: %.2fs, Tools: %.2fs) | '
                     "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
                     chat_id,
                     chat_title,
                     rounds_executed,
                     self.max_iterations,
                     elapsed,
+                    total_llm_time,
+                    total_tool_time,
                     tools_invoked if tools_invoked else "None",
                     total_tokens,
                     total_prompt_tokens,
@@ -264,6 +271,7 @@ class AgentService:
                 )
 
                 # 执行安全沙箱隔离的工具查询（注入当前群的时区设定）
+                t_start = time.perf_counter()
                 try:
                     tool_result = await dispatch_tool_call(
                         session=session,
@@ -274,11 +282,22 @@ class AgentService:
                         search_service=self.search_service,
                         web_search_service=self.web_search_service,
                     )
-                except Exception as e:
-                    logger.error(
-                        "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Error: %s",
+                    t_elapsed = time.perf_counter() - t_start
+                    total_tool_time += t_elapsed
+                    logger.info(
+                        "🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %.2fs",
                         chat_id,
                         func_name,
+                        t_elapsed,
+                    )
+                except Exception as e:
+                    t_elapsed = time.perf_counter() - t_start
+                    total_tool_time += t_elapsed
+                    logger.error(
+                        "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Time: %.2fs | Error: %s",
+                        chat_id,
+                        func_name,
+                        t_elapsed,
                         e,
                         exc_info=True,
                     )
@@ -293,12 +312,14 @@ class AgentService:
                     if func_name == "web_search"
                     else "untrusted_chat_history"
                 )
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "name": func_name,
-                    "content": f"<{sandbox_tag}>\n{result_str}\n</{sandbox_tag}>",
-                })
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "name": func_name,
+                        "content": f"<{sandbox_tag}>\n{result_str}\n</{sandbox_tag}>",
+                    }
+                )
 
         # 达到最大迭代轮次后，进行最终无工具总结作答
         final_kwargs: dict[str, Any] = {
@@ -310,7 +331,10 @@ class AgentService:
         if self.reasoning_effort:
             final_kwargs["reasoning_effort"] = self.reasoning_effort
 
+        llm_start = time.perf_counter()
         final_summary = await litellm.acompletion(**final_kwargs)
+        total_llm_time += time.perf_counter() - llm_start
+
         if hasattr(final_summary, "usage") and final_summary.usage:
             total_prompt_tokens += getattr(final_summary.usage, "prompt_tokens", 0) or 0
             total_completion_tokens += getattr(final_summary.usage, "completion_tokens", 0) or 0
@@ -318,13 +342,15 @@ class AgentService:
         elapsed = time.perf_counter() - start_time
         total_tokens = total_prompt_tokens + total_completion_tokens
         logger.info(
-            "🎯 [Agent Completed (Max Rounds Reached)] Chat: %s (\"%s\") | Rounds: %d/%d | Time: %.2fs | "
+            '🎯 [Agent Completed (Max Rounds Reached)] Chat: %s ("%s") | Rounds: %d/%d | Time: %.2fs (LLM: %.2fs, Tools: %.2fs) | '
             "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
             chat_id,
             chat_title,
             rounds_executed,
             self.max_iterations,
             elapsed,
+            total_llm_time,
+            total_tool_time,
             tools_invoked if tools_invoked else "None",
             total_tokens,
             total_prompt_tokens,

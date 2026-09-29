@@ -45,7 +45,13 @@ TOOLS_SCHEMA = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回消息数量，默认 20，最大 100",
+                        "description": "返回消息数量，默认 50，最大 300",
+                    },
+                    "order": {
+                        "type": "string",
+                        "enum": ["asc", "desc"],
+                        "description": "按时间排序方式：'asc' 为按时间正序（从旧到新），'desc' 为按时间倒序（从新到旧），默认 'asc'",
+                        "default": "asc",
                     },
                 },
                 "required": ["start_time", "end_time"],
@@ -158,7 +164,8 @@ async def exec_search_chat_history(
     end_time: str,
     speaker_name: str | None = None,
     keywords: str | None = None,
-    limit: int = 20,
+    limit: int = 50,
+    order: str = "asc",
     timezone_str: str = "Asia/Shanghai",
     message_repo: MessageRepository | None = None,
     user_repo: UserRepository | None = None,
@@ -184,7 +191,7 @@ async def exec_search_chat_history(
                 "notice": f"用户【{primary_user.current_full_name}】的历史发言可能以其曾用名记录，系统已通过不可变 user_id 完整召回。",
             }
 
-    messages = await m_repo.search_chat_history(
+    messages, has_more = await m_repo.search_chat_history(
         session=session,
         chat_id=chat_id,
         start_time=start_time,
@@ -193,12 +200,14 @@ async def exec_search_chat_history(
         speaker_name=speaker_name if not matched_user_ids else None,
         keywords=keywords,
         limit=limit,
+        order=order,
         timezone_str=timezone_str,
     )
 
     return {
         "entity_resolution": entity_metadata,
         "messages": messages,
+        "has_more": has_more,
     }
 
 
@@ -328,6 +337,12 @@ async def dispatch_tool_call(
     args.pop("chat_id", None)
 
     if func_name == "search_chat_history":
+        raw_limit = args.get("limit")
+        try:
+            limit_val = int(raw_limit) if raw_limit is not None else 50
+        except (ValueError, TypeError):
+            limit_val = 50
+        order_val = str(args.get("order") or args.get("sort_order") or "asc").strip().lower()
         return await exec_search_chat_history(
             session=session,
             chat_id=chat_id,
@@ -335,7 +350,8 @@ async def dispatch_tool_call(
             end_time=args.get("end_time", ""),
             speaker_name=args.get("speaker_name"),
             keywords=args.get("keywords"),
-            limit=int(args.get("limit", 20)),
+            limit=limit_val,
+            order=order_val,
             timezone_str=timezone_str,
             message_repo=message_repo,
             user_repo=user_repo,

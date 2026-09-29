@@ -33,7 +33,7 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 
 【介入类型与门槛】
 1. UTILITY (实用解答)：解答群友在过去提出的疑问或求助，或根据群聊记忆主动补充关键历史线索（如上次讨论定的时间、推荐的链接、遗忘的事项）。
-2. BANTER (幽默补刀)：在热烈轻松或调侃氛围中，以一针见血的一句话（One-Liner，20~40字）进行幽默吐槽、立Flag打脸或群梗呼应。
+2. BANTER (机智互动/幽默调侃)：在热烈轻松或调侃氛围中，以一句风趣幽默、分寸感极佳的话（One-Liner，20~40字）进行善意调侃、机智接梗或立Flag趣味呼应。
 3. NONE (保持沉默)：当上下文不满足介入条件时保持沉默。
 
 【红线守卫规则 - 触犯任何一条直接判定 NONE】
@@ -43,12 +43,13 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 - ❌ 重复回答：若提问已经被其他群友解决或提问者已表示搞定，严禁重复作答！
 
 【群聊公开性与私聊边界认知】
-- 当前环境为【公开群聊】，群友在群内公开发言、分享日常生活、立Flag、闲聊吹水、发表极端言论或互相开玩笑，均属于公开互动，【不属于私密聊天】。AI 作为群内机智搭子与气氛组，在不冒犯的前提下完全可以接梗或幽默补刀。
+- 当前环境为【公开群聊】，群友在群内公开发言、分享日常生活、立Flag、闲聊吹水、发表极端言论或互相开玩笑，均属于公开互动，【不属于私密聊天】。AI 作为群内机智搭子与气氛组，在守住善意与分寸感的前提下完全可以接梗或趣味互动。
 - 严禁将群友公开的日常分享、玩笑吐槽误判为“他人私密对话”。真正的私密红线仅限于真实隐私泄漏（如电话、住址、账号密码）或严肃沉重的私人变故。
 
 【决策指导原则】
-- 若提供了【待评估的目标消息】，请以该目标消息为主要决策对象，重点观察该消息发出前后群友的反应（是否已解决、是否话题已转移、是否有吐槽切入点）。
-- 若初筛特征为 BANTER（如 flag, assertion, hot_velocity），只要未触犯红线，且该言论具备调侃、吐槽、打脸或幽默切入点，应当积极判定为 BANTER 并给出充分置信度（>=0.80）。
+- 若提供了【待评估的目标消息】，请以该目标消息为主要决策对象，重点观察该消息发出前后群友的反应（是否已解决、是否话题已转移、是否有幽默互动切入点）。
+- 若未提供【待评估的目标消息】（如群聊热度突增 hot_velocity），请直接全面评估整体上下文与最近对话氛围。若决定介入，请进一步决策是回复具体哪一条消息（从上下文中寻找并指出对应的整数 message_id），还是不回复任何具体消息直接在群内发言（此情况下 reply_to_message_id 设为 null）。
+- 若初筛特征为 BANTER（如 flag, assertion, hot_velocity），只要未触犯红线，且当前讨论具备轻松风趣、善意调侃或幽默接梗契机，应当积极判定为 BANTER 并给出充分置信度（>=0.80）。
 - 若目标消息提出的是求助/疑问，且在后续上下文中已有其他群友给出了解答或提问者已表示解决，必须判定为 NONE。
 - 若目标消息发出后群聊已经转移到完全无关的新话题，避免生硬突兀地“诈尸”回复，优先判定 NONE。
 
@@ -57,6 +58,7 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 {{
   "decision": "UTILITY" | "BANTER" | "NONE",
   "confidence": 0.0 到 1.0 之间的浮点数,
+  "reply_to_message_id": 整数消息ID或null（若决定回复上下文中的具体某条消息则填入对应的 message_id 整数，若不针对特定消息直接在群内发言或判定为保持沉默 NONE 则填 null）,
   "reason": "简明决策原因"
 }}
 """
@@ -67,6 +69,7 @@ class ScorerDecision:
     decision: str  # "UTILITY" | "BANTER" | "NONE"
     confidence: float
     reason: str
+    reply_to_message_id: int | None = None
 
     @property
     def should_intervene(self) -> bool:
@@ -154,7 +157,9 @@ class ProactiveScorer:
                 lines.append(f"- 目标消息 ID：{target_message_id}")
             if target_text:
                 lines.append(f"- 目标消息内容：{target_text}")
-            lines.append("（注意：系统初筛认为该条发言可能值得 AI 介入。请以此消息为核心锚点，结合其后群聊的发展情况评估是否仍需要介入）")
+            lines.append(
+                "（注意：系统初筛认为该条发言可能值得 AI 介入。请以此消息为核心锚点，结合其后群聊的发展情况评估是否仍需要介入）"
+            )
             target_message_section = "\n".join(lines) + "\n\n"
 
         hint_section = ""
@@ -202,10 +207,20 @@ class ProactiveScorer:
             raw_content = response.choices[0].message.content or ""
             data = _extract_json_from_llm(raw_content)
 
+            reply_to_id = data.get("reply_to_message_id")
+            if reply_to_id is not None:
+                try:
+                    reply_to_id = int(reply_to_id)
+                    if reply_to_id <= 0:
+                        reply_to_id = None
+                except (ValueError, TypeError):
+                    reply_to_id = None
+
             return ScorerDecision(
                 decision=str(data.get("decision", "NONE")).upper(),
                 confidence=float(data.get("confidence", 0.0)),
                 reason=str(data.get("reason", "")),
+                reply_to_message_id=reply_to_id,
             )
         except Exception as e:
             logger.error("Fast LLM 主动交互决策调用异常: %s", e)

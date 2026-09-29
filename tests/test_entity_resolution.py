@@ -14,7 +14,9 @@ async def test_user_repository_upsert_and_resolve():
     mock_session = AsyncMock()
 
     # 1. 模拟首次插入用户 "张三"
-    mock_session.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))))
+    mock_session.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    )
 
     await repo.upsert_users_batch(
         mock_session,
@@ -30,7 +32,9 @@ async def test_user_repository_upsert_and_resolve():
         historical_names=["张三"],
         historical_usernames=["zhangsan"],
     )
-    mock_session.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user]))))
+    mock_session.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user])))
+    )
 
     await repo.upsert_users_batch(
         mock_session,
@@ -38,7 +42,9 @@ async def test_user_repository_upsert_and_resolve():
     )
 
     # 3. 模拟通过旧名字 "张三" 反查实体
-    mock_session.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user]))))
+    mock_session.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user])))
+    )
     matched_users = await repo.resolve_user_by_name(mock_session, "张三")
     assert len(matched_users) == 1
     assert matched_users[0].user_id == 987654321
@@ -61,9 +67,10 @@ async def test_search_chat_history_with_entity_resolution():
 
     # 模拟 MessageRepository 用 user_id=987654321 搜到了当时叫 "张三" 发出的消息
     mock_message_repo = AsyncMock()
-    mock_message_repo.search_chat_history.return_value = [
-        {"speaker": "张三", "text": "当年我推荐过 4090", "time": "2026-01-01 10:00:00"}
-    ]
+    mock_message_repo.search_chat_history.return_value = (
+        [{"speaker": "张三", "text": "当年我推荐过 4090", "time": "2026-01-01 10:00:00"}],
+        False,
+    )
 
     result = await exec_search_chat_history(
         session=mock_session,
@@ -84,7 +91,8 @@ async def test_search_chat_history_with_entity_resolution():
         user_ids=[987654321],
         speaker_name=None,
         keywords=None,
-        limit=20,
+        limit=50,
+        order="asc",
         timezone_str="Asia/Shanghai",
     )
 

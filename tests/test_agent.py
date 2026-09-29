@@ -107,7 +107,7 @@ async def test_agent_message_id_and_reply_pointer():
 
         # 验证消息头包含 message_id 与 reply_to (含 quote)
         assert "[message_id: 9099]" in content
-        assert "Dave: [reply_to: 9050 (Bob): \"日料店\"] 这家店怎么样？" in content
+        assert 'Dave: [reply_to: 9050 (Bob): "日料店"] 这家店怎么样？' in content
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,9 @@ async def test_agent_react_tool_calling_loop():
     tool_call_mock = MagicMock()
     tool_call_mock.id = "call_abc123"
     tool_call_mock.function.name = "search_chat_history"
-    tool_call_mock.function.arguments = '{"start_time": "2026-09-17T00:00:00+08:00", "end_time": "2026-09-17T23:59:59+08:00"}'
+    tool_call_mock.function.arguments = (
+        '{"start_time": "2026-09-17T00:00:00+08:00", "end_time": "2026-09-17T23:59:59+08:00"}'
+    )
 
     choice1 = MagicMock()
     choice1.message.tool_calls = [tool_call_mock]
@@ -135,8 +137,13 @@ async def test_agent_react_tool_calling_loop():
     choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
     response2 = MagicMock(choices=[choice2])
 
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])) as mock_litellm:
-        with patch("src.services.agent.dispatch_tool_call", new=AsyncMock(return_value=[{"speaker": "张三", "text": "PostgreSQL 向量库不错"}])) as mock_dispatch:
+    with patch(
+        "litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])
+    ) as mock_litellm:
+        with patch(
+            "src.services.agent.dispatch_tool_call",
+            new=AsyncMock(return_value=[{"speaker": "张三", "text": "PostgreSQL 向量库不错"}]),
+        ) as mock_dispatch:
             agent = AgentService()
             reply = await agent.chat(
                 session=mock_session,
@@ -184,7 +191,10 @@ async def test_agent_tool_error_resilience():
 
     with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
         # 模拟工具执行抛出未捕获的严重异常
-        with patch("src.services.agent.dispatch_tool_call", side_effect=Exception("Database connection timeout")):
+        with patch(
+            "src.services.agent.dispatch_tool_call",
+            side_effect=Exception("Database connection timeout"),
+        ):
             agent = AgentService()
             reply = await agent.chat(
                 session=mock_session,
@@ -279,7 +289,10 @@ async def test_agent_reasoning_effort_configurable():
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
     choice_mock.message.content = "思考完成后的结论。"
-    choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "思考完成后的结论。"}
+    choice_mock.message.to_dict.return_value = {
+        "role": "assistant",
+        "content": "思考完成后的结论。",
+    }
     fake_response = MagicMock(choices=[choice_mock])
 
     # 1. 配置 reasoning_effort="high"
@@ -311,4 +324,53 @@ async def test_agent_reasoning_effort_configurable():
         assert "reasoning_effort" not in mock_litellm.call_args.kwargs
 
 
+@pytest.mark.asyncio
+async def test_agent_tool_and_llm_timing_logging(caplog):
+    import logging
 
+    mock_session = AsyncMock()
+
+    tool_call_mock = MagicMock()
+    tool_call_mock.id = "call_xyz"
+    tool_call_mock.function.name = "search_chat_history"
+    tool_call_mock.function.arguments = (
+        '{"start_time": "2026-09-17T00:00:00+08:00", "end_time": "2026-09-17T23:59:59+08:00"}'
+    )
+
+    choice1 = MagicMock()
+    choice1.message.tool_calls = [tool_call_mock]
+    choice1.message.to_dict.return_value = {
+        "role": "assistant",
+        "tool_calls": [{"id": "call_xyz", "function": {"name": "search_chat_history"}}],
+    }
+    response1 = MagicMock(choices=[choice1])
+
+    choice2 = MagicMock()
+    choice2.message.tool_calls = None
+    choice2.message.content = "查询结果展示完毕。"
+    choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
+    response2 = MagicMock(choices=[choice2])
+
+    with caplog.at_level(logging.INFO, logger="memoflow.agent"):
+        with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
+            with patch(
+                "src.services.agent.dispatch_tool_call",
+                new=AsyncMock(return_value=[{"speaker": "Bob", "text": "Hello"}]),
+            ):
+                agent = AgentService()
+                await agent.chat(
+                    session=mock_session,
+                    chat_id=456,
+                    chat_title="Timing Chat",
+                    timezone_str="Asia/Shanghai",
+                    user_query="查记录",
+                    recent_context=[],
+                )
+
+    log_text = caplog.text
+    # 校验工具执行时间日志
+    assert "🛠️ [Tool Executed] Chat: 456 | Tool: search_chat_history | Time:" in log_text
+    # 校验 Agent 完成时的整体时间与 LLM / 工具时间细分
+    assert "🎯 [Agent Completed]" in log_text
+    assert "LLM:" in log_text
+    assert "Tools:" in log_text

@@ -86,11 +86,15 @@ class ProactiveWorker:
             return True
 
         # 2. 检查提问者本人后续是否发言表示问题已解决 (严格限制 message_id > target_message_id 排除原提问自身)
-        followup_stmt = select(Message.text).where(
-            Message.chat_id == chat_id,
-            Message.user_id == trigger_user_id,
-            Message.message_id > target_message_id,
-        ).limit(100)
+        followup_stmt = (
+            select(Message.text)
+            .where(
+                Message.chat_id == chat_id,
+                Message.user_id == trigger_user_id,
+                Message.message_id > target_message_id,
+            )
+            .limit(100)
+        )
         followup_res = await session.execute(followup_stmt)
         solved_keywords = ("解决了", "搞定了", "弄好了", "没事了", "懂了", "好了好了", "谢谢大家")
         for (f_text,) in followup_res.all():
@@ -118,23 +122,35 @@ class ProactiveWorker:
             logger.info("群组 %s 记录不存在，跳过主动交互任务 (message_id=%s)", chat_id, message_id)
             return False
         if not chat.is_active:
-            logger.info("群组 %s 未激活 (is_active=False)，跳过主动交互任务 (message_id=%s)", chat_id, message_id)
+            logger.info(
+                "群组 %s 未激活 (is_active=False)，跳过主动交互任务 (message_id=%s)",
+                chat_id,
+                message_id,
+            )
             return False
         if not chat.proactive_enabled:
-            logger.info("群组 %s 未开启主动讨论 (proactive_enabled=False)，跳过任务 (message_id=%s)", chat_id, message_id)
+            logger.info(
+                "群组 %s 未开启主动讨论 (proactive_enabled=False)，跳过任务 (message_id=%s)",
+                chat_id,
+                message_id,
+            )
             return False
 
         # 检查群工作模式过滤
         if chat.proactive_mode == "utility_only" and track != "utility":
             logger.info(
                 "群组 %s 处于 utility_only 模式，跳过 %s 任务 (message_id=%s)",
-                chat_id, track, message_id
+                chat_id,
+                track,
+                message_id,
             )
             return False
         if chat.proactive_mode == "banter_only" and track != "banter":
             logger.info(
                 "群组 %s 处于 banter_only 模式，跳过 %s 任务 (message_id=%s)",
-                chat_id, track, message_id
+                chat_id,
+                track,
+                message_id,
             )
             return False
 
@@ -142,7 +158,10 @@ class ProactiveWorker:
         if is_in_quiet_hours(chat.proactive_quiet_hours, chat.timezone):
             logger.info(
                 "群组 %s 处于免打扰静默时段 (%s, %s)，跳过主动交互 (message_id=%s)",
-                chat_id, chat.proactive_quiet_hours, chat.timezone, message_id
+                chat_id,
+                chat.proactive_quiet_hours,
+                chat.timezone,
+                message_id,
             )
             return False
 
@@ -202,6 +221,7 @@ class ProactiveWorker:
         context_lines = [m["content"] for m in raw_context_msgs]
         recent_context_str = "\n".join(context_lines)
 
+        is_hot_velocity = track == "banter" and sub_type == "hot_velocity"
         now_local = format_datetime_for_chat(datetime.now(UTC), chat.timezone)
         decision = await self.scorer.evaluate(
             chat_title=chat.title,
@@ -210,9 +230,9 @@ class ProactiveWorker:
             recent_context=recent_context_str,
             candidate_track=track,
             sub_type=sub_type,
-            target_speaker=speaker,
-            target_text=text,
-            target_message_id=message_id,
+            target_speaker=None if is_hot_velocity else speaker,
+            target_text=None if is_hot_velocity else text,
+            target_message_id=None if is_hot_velocity else message_id,
         )
 
         if not decision.should_intervene:
@@ -222,7 +242,7 @@ class ProactiveWorker:
                 decision.decision,
                 decision.confidence,
                 decision.reason,
-                message_id
+                message_id,
             )
             # 决策未通过时设置被拒退避冷静期，避免热聊时不适合介入时频繁空转唤醒 LLM
             rejection_cooldown = getattr(
@@ -246,8 +266,11 @@ class ProactiveWorker:
             message_id,
         )
 
-        # 4. Stage 4 执行生成与消息发送：目标回复消息始终确定为该任务的触发消息 message_id
-        target_reply_id = message_id
+        # 4. Stage 4 执行生成与消息发送
+        if track == "banter" and sub_type == "hot_velocity":
+            target_reply_id = decision.reply_to_message_id
+        else:
+            target_reply_id = message_id
 
         if decision.decision == "UTILITY":
             # 实用模式：调用 AgentService 进行解答与历史检索
@@ -267,7 +290,13 @@ class ProactiveWorker:
             )
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
-            logger.info("群组 %s 实用模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s", chat_id, elapsed, message_id, preview)
+            logger.info(
+                "群组 %s 实用模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s",
+                chat_id,
+                elapsed,
+                message_id,
+                preview,
+            )
             # 添加客气的路过缓冲词前缀（若尚未带有前缀）
             if not any(reply_content.startswith(p) for p in ("路过", "看大家", "冒个泡", "翻了下")):
                 reply_content = f"路过补充一下：\n{reply_content}"
@@ -276,23 +305,37 @@ class ProactiveWorker:
             base_prompt = chat.system_prompt or ""
             banter_system_prompt = (
                 f"{base_prompt}\n\n"
-                "【当前场景特殊指令 - 幽默神补刀模式】\n"
-                "你现在正在以群内幽默搭子与机智群宠的身份主动参与讨论。\n"
-                "1. 核心目标：发表一句极其幽默、一针见血的神补刀或神吐槽（One-Liner，必须控制在 30~50 字以内，发完即走，绝不长篇大论）；\n"
-                "2. 工具赋能：你可以根据需要自主调用所有群记忆、检索与统计工具（如翻看该群友的历史言论、检索过去的话题证据或统计发言频次）作为打脸或调侃的素材；如果你认为当前上下文已经足够精彩，也可以直接针对现场气氛即兴吐槽，无需调用工具；\n"
-                "3. 原则红线：幽默对事不对人，严禁人身攻击、粗口谩骂；严禁无营养的附和（如‘哈哈确实’、‘+1’）。"
+                "【当前场景特殊指令 - 高情商机智搭子模式】\n"
+                "你现在正在以群内“高情商机智搭子与气氛组”的身份主动参与讨论。\n"
+                "1. 核心目标：发表一句风趣幽默、分寸感极佳的趣味发言或根据场景直接参与复读（One-Liner，必须控制在 30~50 字以内，发完即走，轻松自然，绝不长篇大论）；\n"
+                "2. 分寸与情商守则（极重要）：\n"
+                "   - 善意幽默：调侃要像熟络朋友间会心一笑的逗趣，温和风趣，切忌尖酸刻薄、冷嘲热讽或阴阳怪气；\n"
+                "   - 给足台阶：即使发现群友言行矛盾或立Flag，应以轻度打趣、巧妙提醒或捧哏为主，严禁居高临下“公开处刑”让人难堪；\n"
+                "   - 拒绝刻薄与攻击：严禁人身攻击、粗口谩骂，严禁杠精挑刺，严禁无营养的附和（如‘哈哈确实’、‘+1’）；\n"
+                "3. 工具赋能：你可以根据需要自主调用所有群记忆、检索与统计工具寻找趣味素材（如立誓名场面、历史言论趣味对照）；如果你认为当前上下文已经足够精彩，也可以直接针对现场气氛即兴接梗，无需调用工具。"
             ).strip()
 
             if sub_type in ("flag", "assertion"):
                 user_prompt = (
-                    f"【系统触发】群友【{speaker}】刚刚发言：\"{text}\"。\n"
-                    "请自主评估是否需要调用工具查阅该群友的历史记录、立誓言论或统计数据作为素材，最后输出一句 30~50 字以内的幽默神补刀。"
+                    f'【系统触发】群友【{speaker}】刚刚发言："{text}"。\n'
+                    "请自主评估是否需要调用工具查阅该群友的历史记录或立誓线索作为趣味素材，最后输出一句 30~50 字以内、分寸感极好、善意风趣的高情商调侃。"
                 )
+            elif sub_type == "hot_velocity":
+                if target_reply_id:
+                    user_prompt = (
+                        f"【系统触发】群内多位群友正在高频热烈交流，决策评估决定回复消息 [message_id: {target_reply_id}]。\n"
+                        "请结合当前群聊气氛与整体上下文，自主决定是否检索记忆，插一句 30~50 字以内、幽默风趣且高情商的机智接梗/善意调侃。"
+                    )
+                else:
+                    user_prompt = (
+                        "【系统触发】群内多位群友正在高频热烈交流，决策评估决定直接在群内发言（不回复特定单条消息）。\n"
+                        "请结合当前群聊气氛与整体上下文，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
+                    )
             else:
-                # hot_velocity 或其他通用群聊热烈交流
+                # 其他通用群聊热烈交流
                 user_prompt = (
-                    f"【系统触发】群内多位群友正在高频热烈交流（触发发言来自【{speaker}】：\"{text}\"）。\n"
-                    "请结合当前群聊气氛与话题，自主决定是否检索记忆或直接插一句 30~50 字以内的幽默神吐槽/神总结。"
+                    f'【系统触发】群内多位群友正在高频热烈交流（触发发言来自【{speaker}】："{text}"）。\n'
+                    "请结合当前群聊气氛与话题，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
                 )
 
             start_t = time.perf_counter()
@@ -309,12 +352,20 @@ class ProactiveWorker:
             )
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
-            logger.info("群组 %s 幽默模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s", chat_id, elapsed, message_id, preview)
+            logger.info(
+                "群组 %s 幽默模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s",
+                chat_id,
+                elapsed,
+                message_id,
+                preview,
+            )
         else:
             return False
 
         if not reply_content:
-            logger.info("群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", chat_id, message_id)
+            logger.info(
+                "群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", chat_id, message_id
+            )
             return False
 
         # 解析消息跳转链接
@@ -354,7 +405,10 @@ class ProactiveWorker:
             )
             logger.info(
                 "✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s",
-                chat_id, decision.decision, target_reply_id, sent_msg_ids
+                chat_id,
+                decision.decision,
+                target_reply_id,
+                sent_msg_ids,
             )
             return True
 

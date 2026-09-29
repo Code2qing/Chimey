@@ -119,3 +119,94 @@ async def test_proactive_scorer_ky_silent_fallback():
 
         assert decision.decision == "NONE"
         assert decision.should_intervene is False
+
+
+@pytest.mark.asyncio
+async def test_proactive_scorer_hot_velocity_evaluation_modes():
+    scorer = ProactiveScorer()
+
+    # 1. 测试 hot_velocity 评估返回回复特定消息 ID
+    mock_resp1 = MagicMock()
+    mock_resp1.choices = [
+        MagicMock(
+            message=MagicMock(
+                content='{"decision": "BANTER", "confidence": 0.88, "reply_to_message_id": 305, "reason": "群友高频吹水，305号消息槽点极佳"}'
+            )
+        )
+    ]
+
+    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+        mock_acompletion.return_value = mock_resp1
+
+        decision = await scorer.evaluate(
+            chat_title="Chill Group",
+            timezone_str="Asia/Shanghai",
+            current_time_str="2026-09-23 20:00:00",
+            recent_context="[message_id: 304] A: 今天吃了5碗饭\n[message_id: 305] B: 我甚至吃了10碗",
+            candidate_track="banter",
+            sub_type="hot_velocity",
+            target_speaker=None,
+            target_text=None,
+            target_message_id=None,
+        )
+
+        assert decision.decision == "BANTER"
+        assert decision.confidence == 0.88
+        assert decision.should_intervene is True
+        assert decision.reply_to_message_id == 305
+
+        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        # hot_velocity 直接评估整体上下文，绝不包含固定单条目标消息块
+        assert "- 目标发言人：" not in prompt_content
+        assert "系统初筛认为该条发言可能值得 AI 介入" not in prompt_content
+
+    # 2. 测试 hot_velocity 评估返回不回复具体消息直接在群内发言 (reply_to_message_id=None)
+    mock_resp2 = MagicMock()
+    mock_resp2.choices = [
+        MagicMock(
+            message=MagicMock(
+                content='{"decision": "BANTER", "confidence": 0.85, "reply_to_message_id": null, "reason": "群内气氛热烈，直接进行全场幽默总结"}'
+            )
+        )
+    ]
+
+    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+        mock_acompletion.return_value = mock_resp2
+
+        decision2 = await scorer.evaluate(
+            chat_title="Chill Group",
+            timezone_str="Asia/Shanghai",
+            current_time_str="2026-09-23 20:00:00",
+            recent_context="[message_id: 304] A: 哈哈哈\n[message_id: 305] B: 冲冲冲",
+            candidate_track="banter",
+            sub_type="hot_velocity",
+        )
+
+        assert decision2.decision == "BANTER"
+        assert decision2.confidence == 0.85
+        assert decision2.should_intervene is True
+        assert decision2.reply_to_message_id is None
+
+    # 3. 测试 reply_to_message_id 为 0 或负数时防御性转换为 None
+    mock_resp3 = MagicMock()
+    mock_resp3.choices = [
+        MagicMock(
+            message=MagicMock(
+                content='{"decision": "BANTER", "confidence": 0.85, "reply_to_message_id": 0, "reason": "全场发言"}'
+            )
+        )
+    ]
+
+    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+        mock_acompletion.return_value = mock_resp3
+
+        decision3 = await scorer.evaluate(
+            chat_title="Chill Group",
+            timezone_str="Asia/Shanghai",
+            current_time_str="2026-09-23 20:00:00",
+            recent_context="[message_id: 304] A: 哈哈哈",
+            candidate_track="banter",
+            sub_type="hot_velocity",
+        )
+
+        assert decision3.reply_to_message_id is None
