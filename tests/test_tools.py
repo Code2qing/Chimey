@@ -117,6 +117,97 @@ async def test_search_chat_history_tool_schema_and_capping():
     assert props["order"]["default"] == "asc"
     assert "默认 'asc'" in props["order"]["description"]
 
+    assert "after_message_id" in props
+    assert props["after_message_id"]["type"] == "integer"
+    assert "before_message_id" in props
+    assert props["before_message_id"]["type"] == "integer"
+
+
+@pytest.mark.asyncio
+async def test_search_chat_history_cursor_pagination():
+    mock_session = AsyncMock()
+
+    row1 = MagicMock(
+        message_id=101,
+        full_name="Alice",
+        username="alice",
+        text="msg 101",
+        created_at=datetime(2026, 9, 18, 12, 0),
+        reply_to_message_id=None,
+    )
+    row2 = MagicMock(
+        message_id=102,
+        full_name="Bob",
+        username="bob",
+        text="msg 102",
+        created_at=datetime(2026, 9, 18, 12, 1),
+        reply_to_message_id=None,
+    )
+    row3 = MagicMock(
+        message_id=103,
+        full_name="Charlie",
+        username="charlie",
+        text="msg 103",
+        created_at=datetime(2026, 9, 18, 12, 2),
+        reply_to_message_id=None,
+    )
+
+    # 1. order="asc" 且 has_more=True 时，返回 next_after_message_id
+    mock_res_asc = MagicMock()
+    mock_res_asc.fetchall.return_value = [row1, row2, row3]
+    mock_session.execute.return_value = mock_res_asc
+
+    res_asc = await exec_search_chat_history(
+        session=mock_session,
+        chat_id=123,
+        start_time="2026-09-18T00:00:00+08:00",
+        end_time="2026-09-18T23:59:59+08:00",
+        limit=2,
+        order="asc",
+    )
+    assert res_asc["has_more"] is True
+    assert res_asc["next_after_message_id"] == 102
+    assert "next_before_message_id" not in res_asc
+
+    # 2. order="desc" 且 has_more=True 时，返回 next_before_message_id
+    mock_res_desc = MagicMock()
+    mock_res_desc.fetchall.return_value = [row3, row2, row1]
+    mock_session.execute.return_value = mock_res_desc
+
+    res_desc = await exec_search_chat_history(
+        session=mock_session,
+        chat_id=123,
+        start_time="2026-09-18T00:00:00+08:00",
+        end_time="2026-09-18T23:59:59+08:00",
+        limit=2,
+        order="desc",
+    )
+    assert res_desc["has_more"] is True
+    assert res_desc["next_before_message_id"] == 102
+    assert "next_after_message_id" not in res_desc
+
+    # 3. 验证 dispatch_tool_call 透传 after_message_id 和 before_message_id
+    mock_msg_repo = AsyncMock()
+    mock_msg_repo.search_chat_history.return_value = ([], False)
+    mock_user_repo = AsyncMock()
+
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="search_chat_history",
+        args={
+            "start_time": "2026-09-18T00:00:00+08:00",
+            "end_time": "2026-09-18T23:59:59+08:00",
+            "after_message_id": 102,
+            "before_message_id": 200,
+        },
+        message_repo=mock_msg_repo,
+        user_repo=mock_user_repo,
+    )
+    call_kwargs = mock_msg_repo.search_chat_history.call_args[1]
+    assert call_kwargs["after_message_id"] == 102
+    assert call_kwargs["before_message_id"] == 200
+
 
 @pytest.mark.asyncio
 async def test_count_messages_or_events_execution():

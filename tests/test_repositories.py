@@ -104,6 +104,28 @@ async def test_message_repository_operations():
     assert recent[0]["is_bot"] is False
     assert recent[0]["is_self"] is False
 
+    # search_chat_history with after_message_id & before_message_id
+    mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[]))
+    await repo.search_chat_history(
+        session=mock_session,
+        chat_id=123,
+        start_time="2026-09-18T00:00:00+08:00",
+        end_time="2026-09-18T23:59:59+08:00",
+        after_message_id=50,
+    )
+    stmt = mock_session.execute.call_args[0][0]
+    assert "message_id >" in str(stmt)
+
+    await repo.search_chat_history(
+        session=mock_session,
+        chat_id=123,
+        start_time="2026-09-18T00:00:00+08:00",
+        end_time="2026-09-18T23:59:59+08:00",
+        before_message_id=100,
+    )
+    stmt2 = mock_session.execute.call_args[0][0]
+    assert "message_id <" in str(stmt2)
+
 
 @pytest.mark.asyncio
 async def test_chunk_repository_operations():

@@ -93,6 +93,8 @@ async def test_search_chat_history_with_entity_resolution():
         keywords=None,
         limit=50,
         order="asc",
+        after_message_id=None,
+        before_message_id=None,
         timezone_str="Asia/Shanghai",
     )
 

@@ -23,9 +23,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "search_chat_history",
-            "description": ("按指定时间区间、发言人或关键词检索群内原始聊天记录。"
-                            "必须传入带有当前群时区偏移的绝对 ISO-8601 时间戳。返回值包含 messages 列表"
-                            "及 has_more 标记（为 true 表示该时间区间内仍有未展示完的更多记录）。"),
+            "description": "按指定时间区间、发言人或关键词检索群内原始聊天记录。必须传入带有当前群时区偏移的绝对 ISO-8601 时间戳。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -56,6 +54,14 @@ TOOLS_SCHEMA = [
                         "enum": ["asc", "desc"],
                         "description": "按时间排序方式：'asc' 为按时间正序（从旧到新），'desc' 为按时间倒序（从新到旧），默认 'asc'",
                         "default": "asc",
+                    },
+                    "after_message_id": {
+                        "type": "integer",
+                        "description": "可选消息 ID 游标。仅返回大于该 ID 的后续消息。常用于正序 (order='asc') 分页：当 has_more 为 true 时，保持起止时间不变，传入上一批末尾消息的 message_id 即可无缝获取下一页。",
+                    },
+                    "before_message_id": {
+                        "type": "integer",
+                        "description": "可选消息 ID 游标。仅返回小于该 ID 的历史消息。常用于倒序 (order='desc') 分页：当 has_more 为 true 时，保持起止时间不变，传入上一批末尾消息的 message_id 即可无缝获取更早消息。",
                     },
                 },
                 "required": ["start_time", "end_time"],
@@ -170,6 +176,8 @@ async def exec_search_chat_history(
     keywords: str | None = None,
     limit: int = 50,
     order: str = "asc",
+    after_message_id: int | None = None,
+    before_message_id: int | None = None,
     timezone_str: str = "Asia/Shanghai",
     message_repo: MessageRepository | None = None,
     user_repo: UserRepository | None = None,
@@ -205,14 +213,25 @@ async def exec_search_chat_history(
         keywords=keywords,
         limit=limit,
         order=order,
+        after_message_id=after_message_id,
+        before_message_id=before_message_id,
         timezone_str=timezone_str,
     )
 
-    return {
+    result: dict[str, Any] = {
         "entity_resolution": entity_metadata,
         "messages": messages,
         "has_more": has_more,
     }
+    if has_more and messages:
+        last_msg = messages[-1]
+        if isinstance(last_msg, dict) and "message_id" in last_msg:
+            if order == "desc":
+                result["next_before_message_id"] = last_msg["message_id"]
+            else:
+                result["next_after_message_id"] = last_msg["message_id"]
+
+    return result
 
 
 async def exec_count_messages_or_events(
@@ -347,6 +366,17 @@ async def dispatch_tool_call(
         except (ValueError, TypeError):
             limit_val = 50
         order_val = str(args.get("order") or args.get("sort_order") or "asc").strip().lower()
+        raw_after_id = args.get("after_message_id")
+        try:
+            after_id_val = int(raw_after_id) if raw_after_id is not None else None
+        except (ValueError, TypeError):
+            after_id_val = None
+        raw_before_id = args.get("before_message_id")
+        try:
+            before_id_val = int(raw_before_id) if raw_before_id is not None else None
+        except (ValueError, TypeError):
+            before_id_val = None
+
         return await exec_search_chat_history(
             session=session,
             chat_id=chat_id,
@@ -356,6 +386,8 @@ async def dispatch_tool_call(
             keywords=args.get("keywords"),
             limit=limit_val,
             order=order_val,
+            after_message_id=after_id_val,
+            before_message_id=before_id_val,
             timezone_str=timezone_str,
             message_repo=message_repo,
             user_repo=user_repo,

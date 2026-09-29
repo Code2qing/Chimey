@@ -122,6 +122,8 @@ class MessageRepository(BaseRepository[Message]):
         keywords: str | None = None,
         limit: int = 50,
         order: str = "asc",
+        after_message_id: int | None = None,
+        before_message_id: int | None = None,
         timezone_str: str = "Asia/Shanghai",
     ) -> tuple[list[dict[str, Any]], bool]:
         """按时间范围、不可变 user_id、或模糊发言人昵称检索群内原始消息"""
@@ -136,6 +138,11 @@ class MessageRepository(BaseRepository[Message]):
             Message.created_at >= st,
             Message.created_at <= et,
         ]
+
+        if after_message_id is not None:
+            conditions.append(Message.message_id > after_message_id)
+        if before_message_id is not None:
+            conditions.append(Message.message_id < before_message_id)
 
         # 优先使用对齐出的不可变 user_ids，彻底穿透改名
         if user_ids:
