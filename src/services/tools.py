@@ -23,7 +23,9 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "search_chat_history",
-            "description": "按指定时间区间、发言人或关键词检索群内原始聊天记录。必须传入带有当前群时区偏移的绝对 ISO-8601 时间戳。",
+            "description": ("按指定时间区间、发言人或关键词检索群内原始聊天记录。"
+                            "必须传入带有当前群时区偏移的绝对 ISO-8601 时间戳。返回值包含 messages 列表"
+                            "及 has_more 标记（为 true 表示该时间区间内仍有未展示完的更多记录）。"),
             "parameters": {
                 "type": "object",
                 "properties": {
