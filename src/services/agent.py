@@ -13,6 +13,7 @@ from src.config import settings
 from src.services.search import HybridSearchService
 from src.services.tools import dispatch_tool_call, get_tools_schema
 from src.services.web_search import WebSearchService
+from src.utils import format_duration
 
 logger = logging.getLogger("memoflow.agent")
 
@@ -238,15 +239,15 @@ class AgentService:
                 elapsed = time.perf_counter() - start_time
                 total_tokens = total_prompt_tokens + total_completion_tokens
                 logger.info(
-                    '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %.2fs (LLM: %.2fs, Tools: %.2fs) | '
+                    '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
                     "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
                     chat_id,
                     chat_title,
                     rounds_executed,
                     self.max_iterations,
-                    elapsed,
-                    total_llm_time,
-                    total_tool_time,
+                    format_duration(elapsed),
+                    format_duration(total_llm_time),
+                    format_duration(total_tool_time),
                     tools_invoked if tools_invoked else "None",
                     total_tokens,
                     total_prompt_tokens,
@@ -285,19 +286,19 @@ class AgentService:
                     t_elapsed = time.perf_counter() - t_start
                     total_tool_time += t_elapsed
                     logger.info(
-                        "🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %.2fs",
+                        "🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %s",
                         chat_id,
                         func_name,
-                        t_elapsed,
+                        format_duration(t_elapsed),
                     )
                 except Exception as e:
                     t_elapsed = time.perf_counter() - t_start
                     total_tool_time += t_elapsed
                     logger.error(
-                        "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Time: %.2fs | Error: %s",
+                        "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Time: %s | Error: %s",
                         chat_id,
                         func_name,
-                        t_elapsed,
+                        format_duration(t_elapsed),
                         e,
                         exc_info=True,
                     )
@@ -342,15 +343,15 @@ class AgentService:
         elapsed = time.perf_counter() - start_time
         total_tokens = total_prompt_tokens + total_completion_tokens
         logger.info(
-            '🎯 [Agent Completed (Max Rounds Reached)] Chat: %s ("%s") | Rounds: %d/%d | Time: %.2fs (LLM: %.2fs, Tools: %.2fs) | '
+            '🎯 [Agent Completed (Max Rounds Reached)] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
             "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
             chat_id,
             chat_title,
             rounds_executed,
             self.max_iterations,
-            elapsed,
-            total_llm_time,
-            total_tool_time,
+            format_duration(elapsed),
+            format_duration(total_llm_time),
+            format_duration(total_tool_time),
             tools_invoked if tools_invoked else "None",
             total_tokens,
             total_prompt_tokens,

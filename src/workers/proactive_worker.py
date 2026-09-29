@@ -28,6 +28,7 @@ from src.services.memory import MemoryService
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.scorer import ProactiveScorer
 from src.services.proactive.state import ProactiveStateManager, is_in_quiet_hours
+from src.utils import format_duration
 from src.utils.timezone import format_datetime_for_chat
 
 logger = logging.getLogger("memoflow.proactive.worker")
@@ -291,9 +292,9 @@ class ProactiveWorker:
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
             logger.info(
-                "群组 %s 实用模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s",
+                "群组 %s 实用模式 Agent 回复生成完成 (耗时: %s, message_id=%s): %s",
                 chat_id,
-                elapsed,
+                format_duration(elapsed),
                 message_id,
                 preview,
             )
@@ -353,9 +354,9 @@ class ProactiveWorker:
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
             logger.info(
-                "群组 %s 幽默模式 Agent 回复生成完成 (耗时: %.2fs, message_id=%s): %s",
+                "群组 %s 幽默模式 Agent 回复生成完成 (耗时: %s, message_id=%s): %s",
                 chat_id,
-                elapsed,
+                format_duration(elapsed),
                 message_id,
                 preview,
             )
