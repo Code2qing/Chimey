@@ -1,9 +1,28 @@
+"""超级管理员控制台：内联键盘交互面板。
+
+所有群组配置操作均通过三层内联菜单完成，无需手打命令：
+
+    /start（控制台首页）
+      └─ 📋 群组管理 → 群组列表 → 群组设置面板
+      │     ├─ 运行开关 / 导入源切换（一键 toggle）
+      │     ├─ 时区（预设选择 / 自定义输入）
+      │     ├─ 人设（文本输入 / 一键清除）
+      │     ├─ 主动讨论开关 / 模式选择 / 高级配置（文本输入）
+      │     └─ 记忆统计 / 主动讨论统计（面板内查看）
+      └─ 💬 代理对话 → 选择群组进入 FSM 代理问答
+
+文本输入类操作使用 ``AdminPanelInputState`` FSM 管理：
+进入输入状态前会清理残留状态；输入成功或发送 /cancel 后必定
+``state.clear()``，避免状态泄漏污染后续交互。
+"""
+
 import asyncio
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import redis.asyncio as aioredis
 from aiogram import F, Router
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -14,9 +33,13 @@ from aiogram.types import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
-from src.bot.states import AdminProxyChatState
+from src.bot.states import AdminPanelInputState, AdminProxyChatState
 from src.bot.utils.chat_status import set_chat_proactive_config
-from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
+from src.bot.utils.sender import (
+    markdown_to_telegram_html,
+    resolve_telegram_message_links,
+    safe_send_message,
+)
 from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
@@ -30,6 +53,60 @@ from src.services.proactive.state import ProactiveStateManager
 
 admin_router = Router(name="admin_router")
 
+# ---------------------------------------------------------------------------
+# 面板常量
+# ---------------------------------------------------------------------------
+
+TZ_PRESETS = [
+    "Asia/Shanghai",
+    "UTC",
+    "America/New_York",
+    "Europe/London",
+    "Asia/Tokyo",
+]
+
+PROACTIVE_MODES = {
+    "all": "全部介入",
+    "utility_only": "仅实用",
+    "banter_only": "仅闲聊",
+}
+
+# 高级配置项：面板键名 -> (数据库字段名, 显示名, 输入提示)
+ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
+    "cooldown_utility": (
+        "proactive_cooldown_utility",
+        "实用冷却",
+        "请输入实用冷却秒数（整数，如 1800）",
+    ),
+    "cooldown_banter": (
+        "proactive_cooldown_banter",
+        "幽默冷却",
+        "请输入幽默冷却秒数（整数，如 7200）",
+    ),
+    "min_message_gap": (
+        "proactive_min_message_gap",
+        "发言间隔",
+        "请输入两次发言至少间隔的真人消息数（整数，如 20）",
+    ),
+    "max_daily_banter": (
+        "proactive_max_daily_banter",
+        "每日幽默上限",
+        "请输入每日幽默插话上限次数（整数，如 3）",
+    ),
+    "quiet_hours": (
+        "proactive_quiet_hours",
+        "免打扰时段",
+        "请输入免打扰时段 `HH:MM-HH:MM`（如 01:00-08:00），发送 “无” 则清除",
+    ),
+}
+
+QUIET_HOURS_RE = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+
+
+# ---------------------------------------------------------------------------
+# 通用小工具
+# ---------------------------------------------------------------------------
+
 
 async def _keep_typing_alive(bot, chat_id: int) -> None:
     """每 4 秒向 Telegram 发送一次 typing 状态以维持客户端界面的输入状态动画"""
@@ -41,39 +118,206 @@ async def _keep_typing_alive(bot, chat_id: int) -> None:
         pass
 
 
-def parse_chat_id_and_arg(args_str: str | None) -> tuple[int | None, str | None]:
-    """解析命令行参数中的群组 ID 与附加参数"""
-    if not args_str:
-        return None, None
-    parts = args_str.strip().split(maxsplit=1)
+def _parse_cb_chat_id(data: str, index: int = 2) -> int | None:
+    """从 `adm:xxx:{chat_id}...` 回调数据中解析群组 ID"""
     try:
-        chat_id = int(parts[0])
-    except ValueError:
-        return None, None
-    extra = parts[1].strip() if len(parts) > 1 else None
-    return chat_id, extra
+        return int(data.split(":")[index])
+    except (ValueError, IndexError):
+        return None
+
+
+async def _edit_panel(
+    callback: CallbackQuery,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    """在回调来源消息上原地刷新面板文本（Markdown 转 HTML）。
+
+    若回调已无附带消息（如消息被删），则降级为发送一条新消息。
+    """
+    html_text = markdown_to_telegram_html(text)
+    if callback.message:
+        try:
+            await callback.message.edit_text(
+                html_text, parse_mode="HTML", reply_markup=reply_markup
+            )
+            return
+        except Exception:
+            pass
+    await callback.bot.send_message(
+        chat_id=callback.from_user.id,
+        text=html_text,
+        parse_mode="HTML",
+        reply_markup=reply_markup,
+    )
+
+
+async def _get_chat_or_alert(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_id: int,
+    repo: ChatRepository,
+):
+    """获取群组记录；不存在时弹提示并返回 None"""
+    chat = await repo.get_chat(session, chat_id)
+    if not chat:
+        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+        return None
+    return chat
+
+
+# ---------------------------------------------------------------------------
+# 面板渲染
+# ---------------------------------------------------------------------------
+
+
+def _build_root_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📋 群组管理", callback_data="adm:groups")],
+            [InlineKeyboardButton(text="💬 代理对话", callback_data="adm:proxy")],
+        ]
+    )
+
+
+def _render_root_text() -> str:
+    return (
+        "👑 **超级管理员控制台 (Memoflow)**\n\n"
+        "欢迎回来，所有群组配置均可通过下方按钮完成，无需手打命令。\n\n"
+        "📋 **群组管理**：查看群组列表并进入设置面板\n"
+        "💬 **代理对话**：选择群组，在私聊中代入其记忆问答\n\n"
+        "💡 文本输入过程中可随时发送 /cancel 取消。"
+    )
+
+
+def _build_groups_keyboard(chats: list) -> InlineKeyboardMarkup:
+    buttons = []
+    for c in chats:
+        status_icon = "🟢" if c.is_active else "🔴"
+        btn_text = f"{status_icon} {c.title or f'Chat {c.chat_id}'}"
+        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"adm:menu:{c.chat_id}")])
+    buttons.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _render_chat_menu_text(chat) -> str:
+    active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
+    prompt_tag = "已自定义" if chat.system_prompt else "默认"
+    proactive_tag = (
+        f"🟢 开启（{PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)}）"
+        if chat.proactive_enabled
+        else "🔴 关闭"
+    )
+    return (
+        "⚙️ **群组设置**\n\n"
+        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+        f"- 运行状态：{active_tag}\n"
+        f"- 时区：`{chat.timezone}`\n"
+        f"- 导入源：`{chat.ingestion_source}`\n"
+        f"- 人设：{prompt_tag}\n"
+        f"- 主动讨论：{proactive_tag}"
+    )
+
+
+def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
+    cid = chat.chat_id
+    active_btn = "🟢 已启用（点击停用）" if chat.is_active else "🔴 已停用（点击启用）"
+    source_btn = f"🤖 导入源：{chat.ingestion_source}（点击切换）"
+    pro_btn = (
+        "💬 主动讨论：已开启（点击关闭）"
+        if chat.proactive_enabled
+        else "💬 主动讨论：已关闭（点击开启）"
+    )
+    mode_row = [
+        InlineKeyboardButton(
+            text=f"{'✅ ' if chat.proactive_mode == m else ''}{label}",
+            callback_data=f"adm:pmode:{cid}:{m}",
+        )
+        for m, label in PROACTIVE_MODES.items()
+    ]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=active_btn, callback_data=f"adm:toggle_active:{cid}")],
+            [
+                InlineKeyboardButton(
+                    text=f"🌍 时区：{chat.timezone}", callback_data=f"adm:tzmenu:{cid}"
+                )
+            ],
+            [InlineKeyboardButton(text=source_btn, callback_data=f"adm:toggle_source:{cid}")],
+            [
+                InlineKeyboardButton(text="✏️ 设置人设", callback_data=f"adm:prompt:{cid}"),
+                InlineKeyboardButton(text="🗑️ 清除人设", callback_data=f"adm:prompt_clear:{cid}"),
+            ],
+            [InlineKeyboardButton(text=pro_btn, callback_data=f"adm:pro_toggle:{cid}")],
+            mode_row,
+            [InlineKeyboardButton(text="🔧 高级配置", callback_data=f"adm:cfgmenu:{cid}")],
+            [
+                InlineKeyboardButton(text="📊 记忆统计", callback_data=f"adm:stats:{cid}"),
+                InlineKeyboardButton(text="📈 主动统计", callback_data=f"adm:pstats:{cid}"),
+            ],
+            [InlineKeyboardButton(text="🔙 返回群组列表", callback_data="adm:groups")],
+        ]
+    )
+
+
+def _build_tzmenu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(text=tz, callback_data=f"adm:settz:{chat_id}:{tz}")]
+        for tz in TZ_PRESETS
+    ]
+    buttons.append(
+        [InlineKeyboardButton(text="✏️ 自定义输入…", callback_data=f"adm:tzcustom:{chat_id}")]
+    )
+    buttons.append([InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _build_cfgmenu_keyboard(chat, chat_id: int) -> InlineKeyboardMarkup:
+    buttons = []
+    for key, (db_field, label, _hint) in ADVANCED_CONFIG_ITEMS.items():
+        current = getattr(chat, db_field, None)
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{label}：{current if current is not None else '未设置'}",
+                    callback_data=f"adm:cfg:{chat_id}:{key}",
+                )
+            ]
+        )
+    buttons.append(
+        [InlineKeyboardButton(text="🧹 重置负反馈计数", callback_data=f"adm:reset_neg:{chat_id}")]
+    )
+    buttons.append([InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def _refresh_chat_menu(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_id: int,
+    repo: ChatRepository,
+) -> None:
+    """操作完成后原地刷新群组设置面板"""
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+    await _edit_panel(callback, _render_chat_menu_text(chat), _build_chat_menu_keyboard(chat))
+
+
+# ---------------------------------------------------------------------------
+# 入口：/start 控制台面板
+# ---------------------------------------------------------------------------
 
 
 @admin_router.message(Command("start"), SuperAdminFilter())
 async def cmd_admin_start(message: Message) -> None:
     bot = message.bot
-    text = (
-        "👑 **超级管理员控制台 (Memoflow)**\n\n"
-        "您已登录超管后台，可在此私聊对已接入的群组进行配置。\n\n"
-        "🛠 **管理指令列表**：\n"
-        "- `/chats` - 列出所有已记录群组及其配置状态\n"
-        "- `/chat [chat_id]` - 💬 选择或指定群组，在私聊中发起代理对话\n"
-        "- `/exit` - 🔴 退出当前的群组代理对话模式\n"
-        "- `/set_active <chat_id> <true|false>` - 启用或停用指定群组\n"
-        "- `/timezone <chat_id> <时区>` - 设定群组时区 (如 `Asia/Shanghai`, `UTC`)\n"
-        "- `/set_prompt <chat_id> [人设]` - 自定义群组人设 (不填人设则清除)\n"
-        "- `/set_source <chat_id> <bot|userbot>` - 切换群组消息导入通道 (默认 `bot`)\n"
-        "- `/set_proactive <chat_id> <on|off> [all|utility_only|banter_only]` - 开启/关闭群组AI自主讨论并设置模式\n"
-        "- `/proactive_config <chat_id> [key=value...]` - 配置冷却时间与静默时段\n"
-        "- `/proactive_stats <chat_id>` - 查看自主交互状态与频控统计\n"
-        "- `/stats <chat_id>` - 查看指定群组的记忆统计与配置"
+    await safe_send_message(bot, message.chat.id, _render_root_text())
+    await bot.send_message(
+        chat_id=message.chat.id,
+        text="👇 请选择操作：",
+        reply_markup=_build_root_keyboard(),
     )
-    await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)
 
 
 @admin_router.message(Command("start"), F.chat.type == "private")
@@ -92,97 +336,264 @@ async def cmd_user_start(message: Message) -> None:
     await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)
 
 
-@admin_router.message(Command("chats"), SuperAdminFilter())
-async def cmd_chats(
-    message: Message,
-    session: AsyncSession,
-    chat_repo: ChatRepository | None = None,
-) -> None:
+@admin_router.message(Command("cancel"), SuperAdminFilter(), F.chat.type == "private")
+async def cmd_cancel_input(message: Message, state: FSMContext) -> None:
+    """取消任何进行中的面板文本输入 / 代理会话，回到干净状态"""
     bot = message.bot
-    repo = chat_repo or default_chat_repo
-    chats = await repo.list_all_chats(session)
-
-    if not chats:
+    current = await state.get_state()
+    await state.clear()
+    if current:
         await safe_send_message(
             bot,
             message.chat.id,
-            "📋 当前暂无任何已记录的群组。",
+            "✅ 已取消当前操作，状态已重置。",
             reply_to_message_id=message.message_id,
         )
-        return
-
-    lines = ["📋 **已托管群组列表**\n"]
-    for idx, c in enumerate(chats, 1):
-        status_tag = "🟢 已启用" if c.is_active else "🔴 未启用"
-        prompt_tag = "已设置" if c.system_prompt else "默认"
-        lines.append(
-            f"{idx}. **{c.title}** (`{c.chat_id}`)\n"
-            f"   状态: {status_tag} (`is_active={c.is_active}`)\n"
-            f"   时区: `{c.timezone}` | 导入源: `{c.ingestion_source}` | 人设: {prompt_tag}"
+    else:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "ℹ️ 当前没有进行中的操作。",
+            reply_to_message_id=message.message_id,
         )
 
-    text = "\n\n".join(lines)
-    await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)
+
+# ---------------------------------------------------------------------------
+# 控制台首页 / 群组列表
+# ---------------------------------------------------------------------------
 
 
-@admin_router.message(Command("set_active"), SuperAdminFilter())
-async def cmd_set_active(
-    message: Message,
-    command: CommandObject,
+@admin_router.callback_query(F.data == "adm:root", SuperAdminFilter())
+async def cb_panel_root(callback: CallbackQuery, state: FSMContext) -> None:
+    """回到控制台首页；顺带清理可能残留的文本输入状态"""
+    await state.clear()
+    await _edit_panel(callback, _render_root_text(), _build_root_keyboard())
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == "adm:groups", SuperAdminFilter())
+async def cb_panel_groups(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    await state.clear()
+    repo = chat_repo or default_chat_repo
+    chats = await repo.list_all_chats(session)
+    if not chats:
+        await _edit_panel(
+            callback,
+            "📋 当前暂无任何已记录的群组。\n\n请先将 Bot 添加到目标群组中。",
+            InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")]
+                ]
+            ),
+        )
+        await callback.answer()
+        return
+    await _edit_panel(
+        callback,
+        "📋 **已托管群组列表**\n\n点击进入群组设置面板：",
+        _build_groups_keyboard(chats),
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == "adm:proxy", SuperAdminFilter())
+async def cb_panel_proxy_entry(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """控制台上的代理对话入口：复用群组选择键盘"""
+    await state.clear()
+    repo = chat_repo or default_chat_repo
+    chats = await repo.list_all_chats(session)
+    if not chats:
+        await callback.answer("暂无可用群组，请先将 Bot 添加到目标群组", show_alert=True)
+        return
+    await _edit_panel(
+        callback,
+        "💬 **请选择要进入对话上下文的目标群组：**",
+        _build_proxy_chat_keyboard(chats),
+    )
+    await callback.answer()
+
+
+# ---------------------------------------------------------------------------
+# 群组设置面板
+# ---------------------------------------------------------------------------
+
+
+@admin_router.callback_query(F.data.startswith("adm:menu:"), SuperAdminFilter())
+async def cb_chat_menu(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    await state.clear()
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:toggle_active:"), SuperAdminFilter())
+async def cb_toggle_active(
+    callback: CallbackQuery,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    bot = message.bot
-    chat_id, val = parse_chat_id_and_arg(command.args)
-
-    if (
-        chat_id is None
-        or val is None
-        or val.lower() not in ("true", "false", "1", "0", "on", "off", "enable", "disable")
-    ):
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n使用方法：`/set_active <chat_id> <true|false>`\n例如：`/set_active -1001234567890 true`",
-            reply_to_message_id=message.message_id,
-        )
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
         return
 
-    is_active = val.lower() in ("true", "1", "on", "enable")
+    new_active = not chat.is_active
     r = redis_client or get_redis_client()
-    repo = chat_repo or default_chat_repo
-
-    await repo.update_is_active(session, chat_id=chat_id, is_active=is_active)
+    await repo.update_is_active(session, chat_id=chat_id, is_active=new_active)
     await session.commit()
-    await r.set(f"tg:chat:{chat_id}:is_active", "1" if is_active else "0")
+    await r.set(f"tg:chat:{chat_id}:is_active", "1" if new_active else "0")
 
-    status_str = "🟢 已启用 (活跃)" if is_active else "🔴 已停用 (暂停入库与问答)"
-    await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 已成功将群组 `{chat_id}` 的状态更新为：{status_str}",
-        reply_to_message_id=message.message_id,
+    await callback.answer("🟢 已启用" if new_active else "🔴 已停用")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+@admin_router.callback_query(F.data.startswith("adm:toggle_source:"), SuperAdminFilter())
+async def cb_toggle_source(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+
+    new_source = "userbot" if chat.ingestion_source == "bot" else "bot"
+    await repo.update_ingestion_source(session, chat_id=chat_id, source=new_source)
+    await session.commit()
+    r = redis_client or get_redis_client()
+    await r.set(f"tg:chat:{chat_id}:source", new_source)
+
+    await callback.answer(f"导入源已切换为 {new_source}")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+# ---------------------------------------------------------------------------
+# 时区设置
+# ---------------------------------------------------------------------------
+
+
+@admin_router.callback_query(F.data.startswith("adm:tzmenu:"), SuperAdminFilter())
+async def cb_timezone_menu(callback: CallbackQuery) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    await _edit_panel(callback, "🌍 **请选择群组时区：**", _build_tzmenu_keyboard(chat_id))
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:settz:"), SuperAdminFilter())
+async def cb_set_timezone(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    parts = callback.data.split(":", 3)
+    chat_id = _parse_cb_chat_id(callback.data)
+    tz_str = parts[3] if len(parts) > 3 else None
+    if chat_id is None or not tz_str:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    try:
+        ZoneInfo(tz_str)
+    except ZoneInfoNotFoundError:
+        await callback.answer(f"无效的时区名称: {tz_str}", show_alert=True)
+        return
+
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+    await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+    await session.commit()
+    await callback.answer(f"时区已更新为 {tz_str}")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+@admin_router.callback_query(F.data.startswith("adm:tzcustom:"), SuperAdminFilter())
+async def cb_timezone_custom(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """进入自定义时区文本输入状态"""
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_tz_custom)
+    await state.update_data(panel_chat_id=chat_id)
+    await _edit_panel(
+        callback,
+        f"🌍 **自定义时区**\n\n当前时区：`{chat.timezone}`\n\n"
+        "请直接发送时区名称（如 `Asia/Shanghai`、`UTC`、`America/New_York`）。\n"
+        "发送 /cancel 可取消。",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:tzmenu:{chat_id}")]
+            ]
+        ),
     )
+    await callback.answer()
 
 
-@admin_router.message(Command("timezone"), SuperAdminFilter())
-async def cmd_timezone(
+@admin_router.message(
+    AdminPanelInputState.waiting_tz_custom,
+    SuperAdminFilter(),
+    F.chat.type == "private",
+    F.text,
+)
+async def handle_custom_timezone_input(
     message: Message,
-    command: CommandObject,
+    state: FSMContext,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
 ) -> None:
     bot = message.bot
-    chat_id, tz_str = parse_chat_id_and_arg(command.args)
+    data = await state.get_data()
+    chat_id = data.get("panel_chat_id")
+    tz_str = (message.text or "").strip()
 
-    if chat_id is None or not tz_str:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n使用方法：`/timezone <chat_id> <时区>`\n例如：`/timezone -1001234567890 Asia/Shanghai`",
-            reply_to_message_id=message.message_id,
-        )
+    if not chat_id:
+        await state.clear()
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
         return
 
     try:
@@ -191,191 +602,163 @@ async def cmd_timezone(
         await safe_send_message(
             bot,
             message.chat.id,
-            f"❌ 无效的时区名称: `{tz_str}`。常见示例：`Asia/Shanghai`、`UTC`、`America/New_York`",
+            f"❌ 无效的时区名称：`{tz_str}`。\n请重新发送有效时区，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
         )
-        return
+        return  # 保持在输入状态，允许重试
 
     repo = chat_repo or default_chat_repo
     await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
     await session.commit()
+    await state.clear()
 
+    chat = await repo.get_chat(session, chat_id)
     await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 已成功将群组 `{chat_id}` 的时区更新为：`{tz_str}`",
-        reply_to_message_id=message.message_id,
+        bot, message.chat.id, f"✅ 群组 `{chat_id}` 的时区已更新为 `{tz_str}`。"
     )
+    if chat:
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text=markdown_to_telegram_html(_render_chat_menu_text(chat)),
+            parse_mode="HTML",
+            reply_markup=_build_chat_menu_keyboard(chat),
+        )
 
 
-@admin_router.message(Command("set_prompt"), SuperAdminFilter())
-async def cmd_set_prompt(
+# ---------------------------------------------------------------------------
+# 人设设置
+# ---------------------------------------------------------------------------
+
+
+@admin_router.callback_query(F.data.startswith("adm:prompt:"), SuperAdminFilter())
+async def cb_prompt_input(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """进入人设文本输入状态"""
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_prompt)
+    await state.update_data(panel_chat_id=chat_id)
+    current = (
+        f"\n\n当前人设：\n> {chat.system_prompt}"
+        if chat.system_prompt
+        else "\n\n当前为默认人设（未自定义）。"
+    )
+    await _edit_panel(
+        callback,
+        f"✏️ **设置群组人设**{current}\n\n请直接发送新的人设文本。\n发送 /cancel 可取消。",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:menu:{chat_id}")]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:prompt_clear:"), SuperAdminFilter())
+async def cb_prompt_clear(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+    await repo.update_system_prompt(session, chat_id=chat_id, system_prompt=None)
+    await session.commit()
+    await callback.answer("已清除自定义人设，恢复默认")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+@admin_router.message(
+    AdminPanelInputState.waiting_prompt,
+    SuperAdminFilter(),
+    F.chat.type == "private",
+    F.text,
+)
+async def handle_prompt_input(
     message: Message,
-    command: CommandObject,
+    state: FSMContext,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
 ) -> None:
     bot = message.bot
-    chat_id, new_prompt = parse_chat_id_and_arg(command.args)
+    data = await state.get_data()
+    chat_id = data.get("panel_chat_id")
+    new_prompt = (message.text or "").strip()
 
-    if chat_id is None:
+    if not chat_id:
+        await state.clear()
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        return
+    if not new_prompt:
         await safe_send_message(
             bot,
             message.chat.id,
-            "⚠️ 参数格式错误。\n使用方法：`/set_prompt <chat_id> [人设文本]`\n若不填写人设文本，则清除自定义人设并恢复默认。\n例如：`/set_prompt -1001234567890 你是一个专业的助手`",
+            "⚠️ 人设文本为空，请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
         )
-        return
+        return  # 保持在输入状态，允许重试
 
     repo = chat_repo or default_chat_repo
-
-    if not new_prompt:
-        await repo.update_system_prompt(session, chat_id=chat_id, system_prompt=None)
-        await session.commit()
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            f"✅ 已清除群组 `{chat_id}` 的自定义人设提示词，恢复默认系统设定。",
-            reply_to_message_id=message.message_id,
-        )
-        return
-
     await repo.update_system_prompt(session, chat_id=chat_id, system_prompt=new_prompt)
     await session.commit()
-    await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 已成功更新群组 `{chat_id}` 的自定义人设：\n\n> {new_prompt}",
-        reply_to_message_id=message.message_id,
-    )
+    await state.clear()
+
+    await safe_send_message(bot, message.chat.id, f"✅ 群组 `{chat_id}` 的人设已更新。")
+    chat = await repo.get_chat(session, chat_id)
+    if chat:
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text=markdown_to_telegram_html(_render_chat_menu_text(chat)),
+            parse_mode="HTML",
+            reply_markup=_build_chat_menu_keyboard(chat),
+        )
 
 
-@admin_router.message(Command("set_source"), SuperAdminFilter())
-async def cmd_set_source(
-    message: Message,
-    command: CommandObject,
+# ---------------------------------------------------------------------------
+# 主动讨论：开关 / 模式 / 高级配置
+# ---------------------------------------------------------------------------
+
+
+@admin_router.callback_query(F.data.startswith("adm:pro_toggle:"), SuperAdminFilter())
+async def cb_proactive_toggle(
+    callback: CallbackQuery,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    bot = message.bot
-    chat_id, source_str = parse_chat_id_and_arg(command.args)
-
-    if chat_id is None or not source_str or source_str.lower() not in ("bot", "userbot"):
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n使用方法：`/set_source <chat_id> <bot|userbot>`\n例如：`/set_source -1001234567890 userbot`",
-            reply_to_message_id=message.message_id,
-        )
-        return
-
-    source = source_str.lower()
-    repo = chat_repo or default_chat_repo
-    await repo.update_ingestion_source(session, chat_id=chat_id, source=source)
-    await session.commit()
-
-    r = redis_client or get_redis_client()
-    await r.set(f"tg:chat:{chat_id}:source", source)
-
-    await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 群组 `{chat_id}` 的消息导入源已切换为：`{source}`\n"
-        f"（若为 `userbot`，将由 Telethon MTProto 旁路捕获包含其他机器人在内的全量发言）",
-        reply_to_message_id=message.message_id,
-    )
-
-
-@admin_router.message(Command("stats"), SuperAdminFilter())
-async def cmd_stats(
-    message: Message,
-    command: CommandObject,
-    session: AsyncSession,
-    chat_repo: ChatRepository | None = None,
-) -> None:
-    bot = message.bot
-    chat_id, _ = parse_chat_id_and_arg(command.args)
-
+    chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n使用方法：`/stats <chat_id>`\n例如：`/stats -1001234567890`",
-            reply_to_message_id=message.message_id,
-        )
+        await callback.answer("参数解析失败", show_alert=True)
         return
-
     repo = chat_repo or default_chat_repo
-    stats = await repo.get_chat_stats(session, chat_id)
-    chat_rec = stats.get("chat")
-    msg_count = stats.get("message_count", 0)
-    chunk_count = stats.get("chunk_count", 0)
-
-    tz_str = chat_rec.timezone if chat_rec else "Asia/Shanghai"
-    source = chat_rec.ingestion_source if chat_rec else "bot"
-    is_active = chat_rec.is_active if chat_rec else False
-    has_custom_prompt = bool(chat_rec and chat_rec.system_prompt)
-
-    stats_text = (
-        f"📊 **群组记忆统计 (`{chat_id}`)**\n\n"
-        f"- **群组标题**：{chat_rec.title if chat_rec else '未知群组'}\n"
-        f"- **运行状态**：{'🟢 已启用' if is_active else '🔴 未启用'}\n"
-        f"- **当前时区**：`{tz_str}`\n"
-        f"- **导入来源**：`{source}`\n"
-        f"- **自定义人设**：{'已启用' if has_custom_prompt else '未设置 (使用默认)'}\n"
-        f"- **已记忆消息总数**：`{msg_count}` 条\n"
-        f"- **长期分块记忆数**：`{chunk_count}` 块"
-    )
-    await safe_send_message(bot, message.chat.id, stats_text, reply_to_message_id=message.message_id)
-
-
-@admin_router.message(Command("set_proactive"), SuperAdminFilter())
-async def cmd_set_proactive(
-    message: Message,
-    command: CommandObject,
-    session: AsyncSession,
-    chat_repo: ChatRepository | None = None,
-    redis_client: aioredis.Redis | None = None,
-) -> None:
-    """开启/关闭群组主动讨论功能并配置模式"""
-    bot = message.bot
-    chat_id, arg = parse_chat_id_and_arg(command.args)
-
-    if chat_id is None or not arg:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n"
-            "使用方法：`/set_proactive <chat_id> <on|off> [all|utility_only|banter_only]`\n"
-            "例如：`/set_proactive -1001234567890 on all`",
-            reply_to_message_id=message.message_id,
-        )
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
         return
 
-    parts = arg.split(maxsplit=1)
-    status_str = parts[0].lower()
-    if status_str not in ("on", "off", "true", "false", "1", "0"):
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 状态参数无效，仅支持 `on` 或 `off`。",
-            reply_to_message_id=message.message_id,
-        )
-        return
-
-    enabled = status_str in ("on", "true", "1")
-    mode = "all"
-    if len(parts) > 1:
-        req_mode = parts[1].lower()
-        if req_mode in ("all", "utility_only", "banter_only"):
-            mode = req_mode
-
+    new_enabled = not chat.proactive_enabled
     r = redis_client or get_redis_client()
-    repo = chat_repo or default_chat_repo
 
-    # 若为主动开启 (enabled=True)，自动解除惩罚静默并重置负反馈记录，让群组恢复健康就绪状态
-    if enabled:
+    # 重新开启时自动解除惩罚静默并重置负反馈，让群组恢复健康就绪状态
+    if new_enabled:
         state_mgr = ProactiveStateManager(r)
         await state_mgr.clear_penalty_and_negative_feedbacks(chat_id)
         await repo.reset_negative_feedback(session, chat_id)
@@ -385,152 +768,273 @@ async def cmd_set_proactive(
         session,
         chat_id=chat_id,
         chat_repo=repo,
-        proactive_enabled=enabled,
-        proactive_mode=mode,
+        proactive_enabled=new_enabled,
+        proactive_mode=chat.proactive_mode or "all",
     )
     await session.commit()
 
-    state_desc = "🟢 开启" if enabled else "🔴 关闭"
-    await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 已成功更新群组 `{chat_id}` 的主动讨论配置：\n"
-        f"- **状态**：{state_desc}\n"
-        f"- **工作模式**：`{mode}`\n\n"
-        f"提示：可发送 `/proactive_stats {chat_id}` 查看详细状态与频控。",
-        reply_to_message_id=message.message_id,
-    )
+    await callback.answer("🟢 主动讨论已开启" if new_enabled else "🔴 主动讨论已关闭")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
 
 
-@admin_router.message(Command("proactive_config"), SuperAdminFilter())
-async def cmd_proactive_config(
-    message: Message,
-    command: CommandObject,
+@admin_router.callback_query(F.data.startswith("adm:pmode:"), SuperAdminFilter())
+async def cb_proactive_mode(
+    callback: CallbackQuery,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """自定义群组主动讨论的冷却时间与免打扰时段"""
-    bot = message.bot
-    chat_id, extra = parse_chat_id_and_arg(command.args)
-
-    if chat_id is None or not extra:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 参数格式错误。\n"
-            "使用方法：`/proactive_config <chat_id> key=value [key=value...]`\n"
-            "支持的配置项：\n"
-            "- `cooldown_utility=<秒数>` (如 1800)\n"
-            "- `cooldown_banter=<秒数>` (如 7200)\n"
-            "- `min_message_gap=<条数>` (两次发言间隔真人消息数，如 15)\n"
-            "- `max_daily_banter=<次数>` (每日幽默插话上限，如 3)\n"
-            "- `quiet_hours=<HH:MM-HH:MM>` (如 01:00-08:00)\n"
-            "例如：`/proactive_config -1001234567890 min_message_gap=20 max_daily_banter=5`",
-            reply_to_message_id=message.message_id,
-        )
+    parts = callback.data.split(":", 3)
+    chat_id = _parse_cb_chat_id(callback.data)
+    mode = parts[3] if len(parts) > 3 else None
+    if chat_id is None or mode not in PROACTIVE_MODES:
+        await callback.answer("参数解析失败", show_alert=True)
         return
 
     repo = chat_repo or default_chat_repo
-    chat = await repo.get_chat(session, chat_id)
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
     if not chat:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            f"❌ 未找到群组 `{chat_id}` 的记录。",
-            reply_to_message_id=message.message_id,
-        )
+        return
+    r = redis_client or get_redis_client()
+    await set_chat_proactive_config(
+        r, session, chat_id=chat_id, chat_repo=repo, proactive_mode=mode
+    )
+    await session.commit()
+
+    await callback.answer(f"介入模式已设为：{PROACTIVE_MODES[mode]}")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+@admin_router.callback_query(F.data.startswith("adm:cfgmenu:"), SuperAdminFilter())
+async def cb_advanced_config_menu(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+    await _edit_panel(
+        callback,
+        "🔧 **主动讨论高级配置**\n\n点击配置项后直接发送新值，发送 /cancel 可取消：",
+        _build_cfgmenu_keyboard(chat, chat_id),
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:cfg:"), SuperAdminFilter())
+async def cb_advanced_config_input(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """进入某高级配置项的文本输入状态"""
+    parts = callback.data.split(":", 3)
+    chat_id = _parse_cb_chat_id(callback.data)
+    key = parts[3] if len(parts) > 3 else None
+    if chat_id is None or key not in ADVANCED_CONFIG_ITEMS:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
         return
 
-    update_kwargs = {}
-    for item in extra.split():
-        if "=" in item:
-            k, v = item.split("=", 1)
-            k = k.strip().lower()
-            v = v.strip()
-            if k in ("cooldown_utility", "proactive_cooldown_utility"):
-                try:
-                    update_kwargs["proactive_cooldown_utility"] = int(v)
-                except ValueError:
-                    pass
-            elif k in ("cooldown_banter", "proactive_cooldown_banter"):
-                try:
-                    update_kwargs["proactive_cooldown_banter"] = int(v)
-                except ValueError:
-                    pass
-            elif k in ("min_message_gap", "proactive_min_message_gap"):
-                try:
-                    update_kwargs["proactive_min_message_gap"] = int(v)
-                except ValueError:
-                    pass
-            elif k in ("max_daily_banter", "proactive_max_daily_banter"):
-                try:
-                    update_kwargs["proactive_max_daily_banter"] = int(v)
-                except ValueError:
-                    pass
-            elif k in ("quiet_hours", "proactive_quiet_hours"):
-                update_kwargs["proactive_quiet_hours"] = v
-            elif k in ("reset_negative", "reset_negative_feedback") and v.lower() in ("true", "1", "yes"):
-                update_kwargs["proactive_negative_feedback_count"] = 0
+    db_field, label, hint = ADVANCED_CONFIG_ITEMS[key]
+    current = getattr(chat, db_field, None)
 
-    if not update_kwargs:
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_config_value)
+    await state.update_data(panel_chat_id=chat_id, config_key=key)
+    await _edit_panel(
+        callback,
+        f"🔧 **{label}**\n\n当前值：`{current if current is not None else '未设置'}`\n\n"
+        f"{hint}\n发送 /cancel 可取消。",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:cfgmenu:{chat_id}")]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+def _parse_config_value(key: str, raw: str):
+    """解析高级配置输入值；返回 (ok, 值或错误信息)。"""
+    raw = raw.strip()
+    if key == "quiet_hours":
+        if raw in ("无", "none", "None", "NONE", ""):
+            return True, None
+        if QUIET_HOURS_RE.match(raw):
+            return True, raw
+        return False, "格式错误，应为 `HH:MM-HH:MM`（如 01:00-08:00）或发送 “无” 清除"
+    try:
+        val = int(raw)
+    except ValueError:
+        return False, "请输入整数"
+    if val < 0:
+        return False, "请输入非负整数"
+    return True, val
+
+
+@admin_router.message(
+    AdminPanelInputState.waiting_config_value,
+    SuperAdminFilter(),
+    F.chat.type == "private",
+    F.text,
+)
+async def handle_config_value_input(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    bot = message.bot
+    data = await state.get_data()
+    chat_id = data.get("panel_chat_id")
+    key = data.get("config_key")
+
+    if not chat_id or key not in ADVANCED_CONFIG_ITEMS:
+        await state.clear()
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        return
+
+    ok, parsed = _parse_config_value(key, message.text or "")
+    if not ok:
         await safe_send_message(
             bot,
             message.chat.id,
-            "⚠️ 未识别到有效的配置项，请检查参数输入。",
+            f"❌ {parsed}\n请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
         )
+        return  # 保持在输入状态，允许重试
+
+    db_field, label, _hint = ADVANCED_CONFIG_ITEMS[key]
+    repo = chat_repo or default_chat_repo
+    r = redis_client or get_redis_client()
+
+    if key == "quiet_hours" and parsed is None:
+        # 清除免打扰时段
+        await repo.update_proactive_config(session, chat_id=chat_id, proactive_quiet_hours=None)
+    else:
+        await set_chat_proactive_config(
+            r, session, chat_id=chat_id, chat_repo=repo, **{db_field: parsed}
+        )
+    await session.commit()
+    await state.clear()
+
+    display = parsed if parsed is not None else "已清除"
+    await safe_send_message(bot, message.chat.id, f"✅ **{label}** 已更新为 `{display}`。")
+    chat = await repo.get_chat(session, chat_id)
+    if chat:
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text=markdown_to_telegram_html("🔧 **主动讨论高级配置**"),
+            parse_mode="HTML",
+            reply_markup=_build_cfgmenu_keyboard(chat, chat_id),
+        )
+
+
+@admin_router.callback_query(F.data.startswith("adm:reset_neg:"), SuperAdminFilter())
+async def cb_reset_negative_feedback(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
         return
 
     r = redis_client or get_redis_client()
-    if update_kwargs.get("proactive_negative_feedback_count") == 0:
-        state_mgr = ProactiveStateManager(r)
-        await state_mgr.clear_penalty_and_negative_feedbacks(chat_id)
-
-    await set_chat_proactive_config(
-        r, session, chat_id=chat_id, chat_repo=repo, **update_kwargs
-    )
+    state_mgr = ProactiveStateManager(r)
+    await state_mgr.clear_penalty_and_negative_feedbacks(chat_id)
+    await repo.reset_negative_feedback(session, chat_id)
     await session.commit()
 
-    detail_lines = "\n".join(f"- `{k}`: `{v}`" for k, v in update_kwargs.items())
-    await safe_send_message(
-        bot,
-        message.chat.id,
-        f"✅ 群组 `{chat_id}` 高级配置已更新：\n{detail_lines}",
-        reply_to_message_id=message.message_id,
+    await callback.answer("负反馈计数与惩罚静默已重置")
+    chat = await repo.get_chat(session, chat_id)
+    if chat:
+        await _edit_panel(
+            callback,
+            "🔧 **主动讨论高级配置**",
+            _build_cfgmenu_keyboard(chat, chat_id),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 统计查看（面板内展示）
+# ---------------------------------------------------------------------------
+
+
+def _back_to_menu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")]
+        ]
     )
 
 
-@admin_router.message(Command("proactive_stats"), SuperAdminFilter())
-async def cmd_proactive_stats(
-    message: Message,
-    command: CommandObject,
+@admin_router.callback_query(F.data.startswith("adm:stats:"), SuperAdminFilter())
+async def cb_chat_stats(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    stats = await repo.get_chat_stats(session, chat_id)
+    chat_rec = stats.get("chat")
+    msg_count = stats.get("message_count", 0)
+    chunk_count = stats.get("chunk_count", 0)
+
+    if not chat_rec:
+        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+        return
+
+    text = (
+        f"📊 **群组记忆统计 (`{chat_id}`)**\n\n"
+        f"- **群组标题**：{chat_rec.title or '未知群组'}\n"
+        f"- **运行状态**：{'🟢 已启用' if chat_rec.is_active else '🔴 未启用'}\n"
+        f"- **当前时区**：`{chat_rec.timezone}`\n"
+        f"- **导入来源**：`{chat_rec.ingestion_source}`\n"
+        f"- **自定义人设**：{'已启用' if chat_rec.system_prompt else '未设置 (使用默认)'}\n"
+        f"- **已记忆消息总数**：`{msg_count}` 条\n"
+        f"- **长期分块记忆数**：`{chunk_count}` 块"
+    )
+    await _edit_panel(callback, text, _back_to_menu_keyboard(chat_id))
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:pstats:"), SuperAdminFilter())
+async def cb_proactive_stats(
+    callback: CallbackQuery,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """查看群组主动讨论的详细状态与频控统计"""
-    bot = message.bot
-    chat_id, _ = parse_chat_id_and_arg(command.args)
-
+    chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "⚠️ 请指定群组 ID。\n使用方法：`/proactive_stats <chat_id>`",
-            reply_to_message_id=message.message_id,
-        )
+        await callback.answer("参数解析失败", show_alert=True)
         return
-
     repo = chat_repo or default_chat_repo
-    chat = await repo.get_chat(session, chat_id)
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
     if not chat:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            f"❌ 未找到群组 `{chat_id}` 的记录。",
-            reply_to_message_id=message.message_id,
-        )
         return
 
     r = redis_client or get_redis_client()
@@ -551,7 +1055,7 @@ async def cmd_proactive_stats(
     utility_status = f"⏳冷却中 (剩余 {remain_utility}s)" if in_cooldown_utility else "✅就绪"
     banter_status = f"⏳冷却中 (剩余 {remain_banter}s)" if in_cooldown_banter else "✅就绪"
 
-    stats_text = (
+    text = (
         f"📊 **群组 `{chat_id}` 主动讨论状态报告**\n\n"
         f"🏷 **群组名称**：{chat.title}\n"
         f"🔘 **主动讨论开关**：{'🟢 开启' if chat.proactive_enabled else '🔴 关闭'}\n"
@@ -567,7 +1071,13 @@ async def cmd_proactive_stats(
         f"- 自上次发言后真实消息：{msg_counter} 条 (当前门槛: {chat.proactive_min_message_gap} 条)\n"
         f"- 最近 2 分钟热度：{velocity_msgs} 条消息 / {velocity_users} 位群友"
     )
-    await safe_send_message(bot, message.chat.id, stats_text, reply_to_message_id=message.message_id)
+    await _edit_panel(callback, text, _back_to_menu_keyboard(chat_id))
+    await callback.answer()
+
+
+# ---------------------------------------------------------------------------
+# 代理对话（保留原有 FSM 流程，入口已并入控制台面板）
+# ---------------------------------------------------------------------------
 
 
 def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:
@@ -576,7 +1086,9 @@ def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:
     for c in chats:
         status_icon = "🟢" if c.is_active else "🔴"
         btn_text = f"{status_icon} {c.title or f'Chat {c.chat_id}'}"
-        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"proxy_chat:{c.chat_id}")])
+        buttons.append(
+            [InlineKeyboardButton(text=btn_text, callback_data=f"proxy_chat:{c.chat_id}")]
+        )
     buttons.append([InlineKeyboardButton(text="❌ 取消", callback_data="proxy_cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -584,7 +1096,6 @@ def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:
 @admin_router.message(Command("chat"), SuperAdminFilter(), F.chat.type == "private")
 async def cmd_proxy_chat(
     message: Message,
-    command: CommandObject,
     state: FSMContext,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
@@ -592,54 +1103,8 @@ async def cmd_proxy_chat(
     """在私聊中发起指定群组的代理问答会话（基于 FSM 有限状态机）"""
     bot = message.bot
     repo = chat_repo or default_chat_repo
-    chat_id, _ = parse_chat_id_and_arg(command.args)
 
-    if chat_id is not None:
-        chat_rec = await repo.get_chat(session, chat_id)
-        if not chat_rec:
-            await safe_send_message(
-                bot,
-                message.chat.id,
-                f"❌ 未找到群组 `{chat_id}` 的记录。请先发送 `/chats` 查看已接入的群组列表。",
-                reply_to_message_id=message.message_id,
-            )
-            return
-
-        await state.set_state(AdminProxyChatState.chatting)
-        await state.update_data(
-            target_chat_id=chat_rec.chat_id,
-            target_chat_title=chat_rec.title or f"Chat {chat_rec.chat_id}",
-            timezone=chat_rec.timezone or "Asia/Shanghai",
-            custom_prompt=chat_rec.system_prompt,
-        )
-
-        kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(text="❌ 退出会话", callback_data="proxy_exit"),
-                    InlineKeyboardButton(text="🔄 切换群组", callback_data="proxy_switch"),
-                ]
-            ]
-        )
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            f"🟢 **已进入【{chat_rec.title}】的代理会话模式！**\n\n"
-            f"- **目标群 ID**：`{chat_rec.chat_id}`\n"
-            f"- **群组时区**：`{chat_rec.timezone}`\n"
-            f"- **自定义人设**：{'已生效' if chat_rec.system_prompt else '默认'}\n\n"
-            f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答（绝对不会打扰真实群聊）。\n\n"
-            f"👉 发送 `/exit` 或点击下方按钮随时退出。",
-            reply_to_message_id=message.message_id,
-        )
-        await bot.send_message(
-            chat_id=message.chat.id,
-            text="快捷操作面板：",
-            reply_markup=kb,
-        )
-        return
-
-    # 未指定具体 chat_id 时，列出所有群组供管理员选择
+    # /chat 不再接受 chat_id 参数，统一走内联键盘选择
     chats = await repo.list_all_chats(session)
     if not chats:
         await safe_send_message(
@@ -650,6 +1115,7 @@ async def cmd_proxy_chat(
         )
         return
 
+    await state.clear()
     kb = _build_proxy_chat_keyboard(chats)
     await bot.send_message(
         chat_id=message.chat.id,
@@ -678,6 +1144,7 @@ async def cb_select_proxy_chat(
         await callback.answer("未找到该群组记录", show_alert=True)
         return
 
+    await state.clear()
     await state.set_state(AdminProxyChatState.chatting)
     await state.update_data(
         target_chat_id=chat_rec.chat_id,
@@ -701,10 +1168,12 @@ async def cb_select_proxy_chat(
         f"- **群组时区**：`{chat_rec.timezone}`\n"
         f"- **自定义人设**：{'已生效' if chat_rec.system_prompt else '默认'}\n\n"
         f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答。\n\n"
-        f"👉 发送 `/exit` 或点击下方按钮随时退出。"
+        f"👉 发送 /exit、/cancel 或点击下方按钮随时退出。"
     )
     if callback.message:
-        await callback.message.edit_text(confirm_text, reply_markup=kb)
+        await callback.message.edit_text(
+            markdown_to_telegram_html(confirm_text), parse_mode="HTML", reply_markup=kb
+        )
     await callback.answer(f"已切换至 {chat_rec.title}")
 
 
@@ -718,7 +1187,9 @@ async def cb_exit_proxy_chat(
     title = data.get("target_chat_title", "群组")
     await state.clear()
     if callback.message:
-        await callback.message.edit_text(f"🔴 已退出【{title}】的代理会话模式，恢复管理员普通控制台。")
+        await callback.message.edit_text(
+            f"🔴 已退出【{title}】的代理会话模式，恢复管理员普通控制台。"
+        )
     await callback.answer("已退出会话模式")
 
 
@@ -760,7 +1231,7 @@ async def cmd_exit_proxy(
         await safe_send_message(
             bot,
             message.chat.id,
-            "ℹ️ 您当前未处于任何群组的代理会话模式中。\n发送 `/chat` 可选择目标群组进入会话。",
+            "ℹ️ 您当前未处于任何群组的代理会话模式中。\n发送 /chat 可选择目标群组进入会话。",
             reply_to_message_id=message.message_id,
         )
         return
@@ -803,7 +1274,7 @@ async def handle_proxy_chat_message(
         await safe_send_message(
             bot,
             message.chat.id,
-            "⚠️ 会话状态已失效，已退出代理模式。请重新发送 `/chat` 选择群组。",
+            "⚠️ 会话状态已失效，已退出代理模式。请重新发送 /chat 选择群组。",
             reply_to_message_id=message.message_id,
         )
         return

@@ -13,20 +13,12 @@ from src.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 超管私聊专属快捷管理命令列表
+# 超管私聊专属快捷命令列表（群组配置已全部迁移至 /start 内联面板）
 ADMIN_PRIVATE_COMMANDS = [
-    BotCommand(command="chats", description="列出已接入群组与状态"),
+    BotCommand(command="start", description="打开超级管理员控制台"),
     BotCommand(command="chat", description="选择群组进入私聊代理问答"),
     BotCommand(command="exit", description="退出群组代理问答模式"),
-    BotCommand(command="set_active", description="启用或停用群组 <chat_id> <true|false>"),
-    BotCommand(command="set_proactive", description="启闭主动讨论 <chat_id> <on|off> [mode]"),
-    BotCommand(command="proactive_config", description="配置主动讨论频控 <chat_id> k=v..."),
-    BotCommand(command="proactive_stats", description="查看主动讨论状态与统计 <chat_id>"),
-    BotCommand(command="stats", description="查看群组记忆统计 <chat_id>"),
-    BotCommand(command="timezone", description="设置群组时区 <chat_id> <时区>"),
-    BotCommand(command="set_prompt", description="设置群组人设 <chat_id> [人设]"),
-    BotCommand(command="set_source", description="切换消息抓取通道 <chat_id> <bot|userbot>"),
-    BotCommand(command="start", description="打开超级管理员控制台"),
+    BotCommand(command="cancel", description="取消当前输入操作并重置状态"),
 ]
 
 # 普通用户私聊命令列表
@@ -40,7 +32,7 @@ async def setup_bot_commands(bot: Bot) -> None:
 
     - 群组/超级群：显示 /ask 命令
     - 普通私聊：显示 /start 命令
-    - 超级管理员私聊：显示全量管理命令菜单 (/chats, /set_proactive, /proactive_config 等)
+    - 超级管理员私聊：显示控制台入口与会话命令 (/start, /chat, /exit, /cancel)
     - 全局兜底：显示 /ask 与 /start 命令
     """
     try:

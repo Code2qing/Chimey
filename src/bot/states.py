@@ -5,3 +5,16 @@ class AdminProxyChatState(StatesGroup):
     """管理员私聊代理群组问答状态"""
 
     chatting = State()
+
+
+class AdminPanelInputState(StatesGroup):
+    """管理员面板文本输入状态（人设 / 自定义时区 / 高级配置项）
+
+    进入任一状态时，state data 中携带：
+    - ``panel_chat_id``: 正在配置的目标群组 ID
+    - ``config_key``: 仅 waiting_config_value 使用，待输入的高级配置键名
+    """
+
+    waiting_prompt = State()
+    waiting_tz_custom = State()
+    waiting_config_value = State()
