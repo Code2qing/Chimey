@@ -4,30 +4,30 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.bot.handlers.admin import (
-    _parse_config_value,
-    cb_chat_menu,
-    cb_chat_stats,
-    cb_panel_groups,
-    cb_panel_proxy_entry,
-    cb_panel_root,
-    cb_prompt_clear,
-    cb_prompt_input,
-    cb_select_proxy_chat,
-    cb_set_timezone,
-    cb_timezone_custom,
-    cb_timezone_menu,
-    cb_toggle_active,
-    cb_toggle_source,
+from src.bot.handlers.admin.entry import (
     cmd_admin_start,
     cmd_cancel_input,
     cmd_exit_proxy,
     cmd_proxy_chat,
     cmd_user_start,
-    handle_config_value_input,
+)
+from src.bot.handlers.admin.panel import (
+    cb_chat_menu,
+    cb_panel_groups,
+    cb_panel_proxy_entry,
+    cb_panel_root,
+    cb_toggle_active,
+    cb_toggle_source,
+)
+from src.bot.handlers.admin.proactive import _parse_config_value, handle_config_value_input
+from src.bot.handlers.admin.prompt import cb_prompt_clear, cb_prompt_input, handle_prompt_input
+from src.bot.handlers.admin.proxy import cb_select_proxy_chat, handle_proxy_chat_message
+from src.bot.handlers.admin.stats import cb_chat_stats
+from src.bot.handlers.admin.timezone import (
+    cb_set_timezone,
+    cb_timezone_custom,
+    cb_timezone_menu,
     handle_custom_timezone_input,
-    handle_prompt_input,
-    handle_proxy_chat_message,
 )
 from src.bot.states import AdminPanelInputState, AdminProxyChatState
 

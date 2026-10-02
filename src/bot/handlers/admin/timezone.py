@@ -1,0 +1,146 @@
+"""群组时区设置：预设选择与自定义文本输入。"""
+
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from aiogram import F
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.bot.filters.admin import SuperAdminFilter
+from src.bot.handlers.admin import admin_router
+from src.bot.states import AdminPanelInputState
+from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.db.repositories import ChatRepository
+from src.db.repositories import chat_repo as default_chat_repo
+
+from .keyboards import (
+    _build_chat_menu_keyboard,
+    _build_tzmenu_keyboard,
+    _refresh_chat_menu,
+    _render_chat_menu_text,
+)
+from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
+
+
+@admin_router.callback_query(F.data.startswith("adm:tzmenu:"), SuperAdminFilter())
+async def cb_timezone_menu(callback: CallbackQuery) -> None:
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    await _edit_panel(callback, "🌍 **请选择群组时区：**", _build_tzmenu_keyboard(chat_id))
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:settz:"), SuperAdminFilter())
+async def cb_set_timezone(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    parts = callback.data.split(":", 3)
+    chat_id = _parse_cb_chat_id(callback.data)
+    tz_str = parts[3] if len(parts) > 3 else None
+    if chat_id is None or not tz_str:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    try:
+        ZoneInfo(tz_str)
+    except ZoneInfoNotFoundError:
+        await callback.answer(f"无效的时区名称: {tz_str}", show_alert=True)
+        return
+
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+    await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+    await session.commit()
+    await callback.answer(f"时区已更新为 {tz_str}")
+    await _refresh_chat_menu(callback, session, chat_id, repo)
+
+
+@admin_router.callback_query(F.data.startswith("adm:tzcustom:"), SuperAdminFilter())
+async def cb_timezone_custom(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    """进入自定义时区文本输入状态"""
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    repo = chat_repo or default_chat_repo
+    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    if not chat:
+        return
+
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_tz_custom)
+    await state.update_data(panel_chat_id=chat_id)
+    await _edit_panel(
+        callback,
+        f"🌍 **自定义时区**\n\n当前时区：`{chat.timezone}`\n\n"
+        "请直接发送时区名称（如 `Asia/Shanghai`、`UTC`、`America/New_York`）。\n"
+        "发送 /cancel 可取消。",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:tzmenu:{chat_id}")]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@admin_router.message(
+    AdminPanelInputState.waiting_tz_custom,
+    SuperAdminFilter(),
+    F.chat.type == "private",
+    F.text,
+)
+async def handle_custom_timezone_input(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    chat_repo: ChatRepository | None = None,
+) -> None:
+    bot = message.bot
+    data = await state.get_data()
+    chat_id = data.get("panel_chat_id")
+    tz_str = (message.text or "").strip()
+
+    if not chat_id:
+        await state.clear()
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        return
+
+    try:
+        ZoneInfo(tz_str)
+    except ZoneInfoNotFoundError:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"❌ 无效的时区名称：`{tz_str}`。\n请重新发送有效时区，或发送 /cancel 取消。",
+            reply_to_message_id=message.message_id,
+        )
+        return  # 保持在输入状态，允许重试
+
+    repo = chat_repo or default_chat_repo
+    await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+    await session.commit()
+    await state.clear()
+
+    chat = await repo.get_chat(session, chat_id)
+    await safe_send_message(
+        bot, message.chat.id, f"✅ 群组 `{chat_id}` 的时区已更新为 `{tz_str}`。"
+    )
+    if chat:
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text=markdown_to_telegram_html(_render_chat_menu_text(chat)),
+            parse_mode="HTML",
+            reply_markup=_build_chat_menu_keyboard(chat),
+        )

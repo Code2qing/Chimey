@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.bot.handlers.admin import (
+from src.bot.handlers.admin.proactive import (
     cb_advanced_config_input,
     cb_advanced_config_menu,
     cb_proactive_mode,
-    cb_proactive_stats,
     cb_proactive_toggle,
     cb_reset_negative_feedback,
 )
+from src.bot.handlers.admin.stats import cb_proactive_stats
 from src.bot.states import AdminPanelInputState
 
 
