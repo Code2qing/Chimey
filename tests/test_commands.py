@@ -36,15 +36,17 @@ async def test_setup_bot_commands_success():
     assert isinstance(call_private.kwargs["scope"], BotCommandScopeAllPrivateChats)
     assert any(cmd.command == "start" for cmd in call_private.kwargs["commands"])
 
-    # 3. 验证管理员专属私聊命令
+    # 3. 验证管理员专属私聊命令（群组配置已迁移至 /start 内联面板，仅保留入口命令）
     call_admin = bot.set_my_commands.call_args_list[2]
     assert isinstance(call_admin.kwargs["scope"], BotCommandScopeChat)
     assert call_admin.kwargs["scope"].chat_id == 12345678
     admin_cmds = [cmd.command for cmd in call_admin.kwargs["commands"]]
-    assert "chats" in admin_cmds
-    assert "set_proactive" in admin_cmds
-    assert "proactive_config" in admin_cmds
-    assert "proactive_stats" in admin_cmds
+    assert set(admin_cmds) == {"start", "chat", "exit", "cancel"}
+    assert "chats" not in admin_cmds
+    assert "set_active" not in admin_cmds
+    assert "set_proactive" not in admin_cmds
+    assert "proactive_config" not in admin_cmds
+    assert "proactive_stats" not in admin_cmds
 
     # 4. 验证默认兜底命令
     call_default = bot.set_my_commands.call_args_list[3]
