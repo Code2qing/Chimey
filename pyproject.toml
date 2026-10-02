@@ -16,7 +16,7 @@ dependencies = [
     "telethon>=1.38.0",
     "markdown-it-py>=3.0.0",
     "tavily-python>=0.8.4",
-    "duckduckgo-search>=8.1.1",
+    "ddgs>=9.16.0",
 ]
 
 [dependency-groups]

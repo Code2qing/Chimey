@@ -1,3 +1,4 @@
+from src.services.web_fetch import WebFetchService
 from src.services.web_search.base import (
     BaseSearchProvider,
     SearchResult,
@@ -22,4 +23,5 @@ __all__ = [
     "register_search_provider",
     "get_search_provider",
     "WebSearchService",
+    "WebFetchService",
 ]
