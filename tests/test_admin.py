@@ -82,9 +82,12 @@ async def test_cmd_admin_start_shows_panel(mock_bot):
     message.bot = mock_bot
     message.chat.id = 123
     message.message_id = 105
+    mock_state = AsyncMock()
 
-    await cmd_admin_start(message)
+    await cmd_admin_start(message, mock_state)
 
+    # 打开控制台即清理残留状态
+    mock_state.clear.assert_called_once()
     # 第一条是面板说明，第二条带内联键盘
     assert mock_bot.send_message.call_count == 2
     first_text = mock_bot.send_message.call_args_list[0].kwargs["text"]
@@ -213,6 +216,46 @@ async def test_cb_panel_root_clears_state():
     mock_state.clear.assert_called_once()
     text = cb.message.edit_text.call_args.args[0]
     assert "超级管理员控制台" in text
+
+
+@pytest.mark.asyncio
+async def test_edit_panel_message_not_modified_no_duplicate():
+    """内容无变化时 edit 报 not modified：直接返回，不降级新发一条面板"""
+    from aiogram.exceptions import TelegramBadRequest
+
+    from src.bot.handlers.admin.utils import _edit_panel
+
+    cb = make_callback("adm:menu:-100456")
+    cb.message.edit_text = AsyncMock(
+        side_effect=TelegramBadRequest(
+            method=MagicMock(), message="Bad Request: message is not modified"
+        )
+    )
+    cb.bot.send_message = AsyncMock()
+
+    await _edit_panel(cb, "面板文本")
+
+    cb.bot.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_edit_panel_other_error_falls_back_to_new_message():
+    """其他编辑异常仍降级为发送新消息"""
+    from aiogram.exceptions import TelegramBadRequest
+
+    from src.bot.handlers.admin.utils import _edit_panel
+
+    cb = make_callback("adm:menu:-100456")
+    cb.message.edit_text = AsyncMock(
+        side_effect=TelegramBadRequest(
+            method=MagicMock(), message="Bad Request: message can't be edited"
+        )
+    )
+    cb.bot.send_message = AsyncMock()
+
+    await _edit_panel(cb, "面板文本")
+
+    cb.bot.send_message.assert_called_once()
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,9 @@ from .keyboards import (
 
 
 @admin_router.message(Command("start"), SuperAdminFilter())
-async def cmd_admin_start(message: Message) -> None:
+async def cmd_admin_start(message: Message, state: FSMContext) -> None:
+    # 打开控制台即视为离开其他流程，清理可能残留的文本输入/代理会话状态
+    await state.clear()
     bot = message.bot
     await safe_send_message(bot, message.chat.id, _render_root_text())
     await bot.send_message(

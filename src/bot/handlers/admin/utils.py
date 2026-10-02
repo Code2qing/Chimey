@@ -2,6 +2,7 @@
 
 import asyncio
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +35,9 @@ async def _edit_panel(
 ) -> None:
     """在回调来源消息上原地刷新面板文本（Markdown 转 HTML）。
 
-    若回调已无附带消息（如消息被删），则降级为发送一条新消息。
+    - 内容无变化时（Telegram 报 "message is not modified"）直接返回，
+      避免降级分支重复发送一条新面板。
+    - 若回调已无附带消息（如消息被删）或编辑失败，则降级为发送一条新消息。
     """
     html_text = markdown_to_telegram_html(text)
     if callback.message:
@@ -43,6 +46,9 @@ async def _edit_panel(
                 html_text, parse_mode="HTML", reply_markup=reply_markup
             )
             return
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                return
         except Exception:
             pass
     await callback.bot.send_message(
