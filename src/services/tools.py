@@ -14,7 +14,6 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.search import HybridSearchService
-from src.services.web_fetch import WebFetchService
 from src.services.web_search import WebSearchService
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
@@ -156,28 +155,6 @@ WEB_SEARCH_TOOL_SCHEMA = {
     },
 }
 
-WEB_FETCH_TOOL_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "web_fetch",
-        "description": "抓取并提取指定网页 URL 的正文内容（Markdown 格式）。通常用于通过 web_search 检索到感兴趣的链接后深入阅读网页详情，或当用户直接提供了网页 URL 需要获取其内容时调用。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "url": {
-                    "type": "string",
-                    "description": "要抓取和解析正文的网页完整 URL 地址（必须以 http:// 或 https:// 开头）",
-                },
-                "max_length": {
-                    "type": "integer",
-                    "description": "期望提取的正文最大字符长度，默认 4000。此长度受系统安全硬上限保护，传入值若超过系统配置将自动截断收敛",
-                },
-            },
-            "required": ["url"],
-        },
-    },
-}
-
 
 def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, Any]]:
     """根据配置或入参动态获取工具清单"""
@@ -187,7 +164,6 @@ def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, An
     tools = list(TOOLS_SCHEMA)
     if is_search_enabled:
         tools.append(WEB_SEARCH_TOOL_SCHEMA)
-        tools.append(WEB_FETCH_TOOL_SCHEMA)
     return tools
 
 
@@ -368,16 +344,6 @@ async def exec_web_search(
     return await service.search(query=query, max_results=max_results)
 
 
-async def exec_web_fetch(
-    url: str,
-    max_length: int | None = None,
-    web_fetch_service: WebFetchService | None = None,
-) -> dict[str, Any]:
-    """执行网页正文抓取与提取"""
-    service = web_fetch_service or WebFetchService()
-    return await service.fetch(url=url, max_length=max_length)
-
-
 async def dispatch_tool_call(
     session: AsyncSession,
     chat_id: int,
@@ -386,7 +352,6 @@ async def dispatch_tool_call(
     timezone_str: str = "Asia/Shanghai",
     search_service: HybridSearchService | None = None,
     web_search_service: WebSearchService | None = None,
-    web_fetch_service: WebFetchService | None = None,
     message_repo: MessageRepository | None = None,
     user_repo: UserRepository | None = None,
 ) -> Any:
@@ -466,20 +431,6 @@ async def dispatch_tool_call(
             query=query,
             max_results=max_results,
             web_search_service=web_search_service,
-        )
-    elif func_name == "web_fetch":
-        url = str(args.get("url", "")).strip()
-        if not url:
-            return {"error": "网页地址 (url) 不能为空。"}
-        raw_max_len = args.get("max_length")
-        try:
-            max_len_val = int(raw_max_len) if raw_max_len is not None else None
-        except (ValueError, TypeError):
-            max_len_val = None
-        return await exec_web_fetch(
-            url=url,
-            max_length=max_len_val,
-            web_fetch_service=web_fetch_service,
         )
     else:
         return {"error": f"Unknown tool: {func_name}"}

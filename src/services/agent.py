@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.config import settings
 from src.services.search import HybridSearchService
 from src.services.tools import dispatch_tool_call, get_tools_schema
-from src.services.web_fetch import WebFetchService
 from src.services.web_search import WebSearchService
 from src.utils import format_duration
 
@@ -75,7 +74,6 @@ class AgentService:
         search_service: HybridSearchService | None = None,
         enable_web_search: bool = settings.WEB_SEARCH_ENABLED,
         web_search_service: WebSearchService | None = None,
-        web_fetch_service: WebFetchService | None = None,
     ):
         # LiteLLM Provider 格式防呆：若未带 "/" 且配置了自定义兼容 API Base，自动补全 "openai/"
         if "/" not in model:
@@ -94,7 +92,6 @@ class AgentService:
         self.search_service = search_service
         self.enable_web_search = enable_web_search
         self.web_search_service = web_search_service
-        self.web_fetch_service = web_fetch_service
 
     async def chat(
         self,
@@ -153,8 +150,8 @@ class AgentService:
    - 你在【当前输出新的回复】时，严禁在正文开头输出任何时间戳（如 `[2026-xx-xx ...]`）、严禁输出自己的昵称、`[message_id: ...]` 或 `(本助手):` 等任何前缀标签！
    - Telegram 客户端界面会自动展示你的头像、昵称与发送时间，因此你的回答必须直接从正文内容开始，保持干净自然的 Markdown 格式。
 8. 【内部群聊记忆与外部网络搜索边界】：
-   - 涉及本群成员发言、群内历史讨论、事件统计或特定群友观点时，严禁使用 web_search / web_fetch，优先使用群聊检索工具（search_chat_history / search_episodic_memory / count_messages_or_events）；
-   - 涉及外部最新时事、公共知识、技术文档、天气或群内未记录的外部信息时，若提供了 web_search / web_fetch 工具则可调用检索或抓取网页正文；严禁通过外部搜索引擎刺探或搜索群内成员隐私。
+   - 涉及本群成员发言、群内历史讨论、事件统计或特定群友观点时，严禁使用 web_search，优先使用群聊检索工具（search_chat_history / search_episodic_memory / count_messages_or_events）；
+   - 涉及外部最新时事、公共知识、技术文档、天气或群内未记录的外部信息时，若提供了 web_search 工具则可调用检索；严禁通过外部搜索引擎刺探或搜索群内成员隐私。
 9. 【消息全局 ID 寻址与引用追溯准则】：
    - 上下文与检索结果中的所有消息均带有统一物理主键 `[message_id: <消息ID>]`；
    - 若用户提问中包含 `[reply_to: <ID> (<姓名>)]`，表明当前提问是针对该特定消息的直接回复与讨论：
@@ -285,7 +282,6 @@ class AgentService:
                         timezone_str=timezone_str,
                         search_service=self.search_service,
                         web_search_service=self.web_search_service,
-                        web_fetch_service=self.web_fetch_service,
                     )
                     t_elapsed = time.perf_counter() - t_start
                     total_tool_time += t_elapsed
@@ -314,7 +310,7 @@ class AgentService:
                 result_str = json.dumps(tool_result, ensure_ascii=False)
                 sandbox_tag = (
                     "untrusted_web_search_results"
-                    if func_name in ("web_search", "web_fetch")
+                    if func_name == "web_search"
                     else "untrusted_chat_history"
                 )
                 messages.append(

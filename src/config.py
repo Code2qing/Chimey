@@ -92,15 +92,13 @@ class Settings(BaseSettings):
     TELETHON_SESSION: str = "memoflow_userbot"
     TELETHON_PHONE: str | None = None
 
-    # 外部网络搜索与网页抓取配置 (Web Search & Web Fetch)
+    # 外部网络搜索配置 (Web Search)
     WEB_SEARCH_ENABLED: bool = False
     WEB_SEARCH_PROVIDER: str = "auto"  # 支持 "auto", "tavily", "duckduckgo" 及自定义注册扩展
     TAVILY_API_KEY: str | None = None
     WEB_SEARCH_MAX_RESULTS: int = 5
     WEB_SEARCH_TIMEOUT: float = 8.0
     WEB_SEARCH_CONTENT_MAX_LENGTH: int = 500
-    WEB_FETCH_MAX_LENGTH: int = 4000
-    WEB_FETCH_TIMEOUT: float = 10.0
 
     # 会话切片分块配置 (Chunker Worker)
     # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
