@@ -454,5 +454,5 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
             final_kwargs = mock_litellm.call_args_list[1].kwargs
             assert "tools" not in final_kwargs
             last_msg = final_kwargs["messages"][-1]
-            assert last_msg["role"] == "user"
+            assert last_msg["role"] == "system"
             assert "已达到最大查询步数" in last_msg["content"]
