@@ -239,9 +239,10 @@ class AgentService:
             if not response_msg.tool_calls:
                 elapsed = time.perf_counter() - start_time
                 total_tokens = total_prompt_tokens + total_completion_tokens
+                finish_reason = getattr(response.choices[0], "finish_reason", None)
                 logger.info(
                     '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-                    "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
+                    "Tools called: %s | Tokens: %d (prompt=%d, completion=%d) | Finish reason: %s",
                     chat_id,
                     chat_title,
                     rounds_executed,
@@ -253,8 +254,21 @@ class AgentService:
                     total_tokens,
                     total_prompt_tokens,
                     total_completion_tokens,
+                    finish_reason,
                 )
-                return _clean_bot_response(response_msg.content) or "已收到您的消息。"
+                cleaned = _clean_bot_response(response_msg.content)
+                if cleaned:
+                    return cleaned
+
+                # content 为空：不区分具体原因（各模型 finish_reason 口径不一），
+                # 直接坦诚告知无法回答；真正的兜底总结留到达到最大步数后统一处理
+                logger.warning(
+                    "⚠️ [Empty Response] Chat: %s | Finish reason: %s | Query: %s",
+                    chat_id,
+                    finish_reason,
+                    user_query[:100],
+                )
+                return "抱歉，此类问题我无法回答，换个问法试试吧。"
 
             # 顺序执行本轮产出的所有工具调用
             for tool_call in response_msg.tool_calls:
@@ -323,7 +337,15 @@ class AgentService:
                     }
                 )
 
-        # 达到最大迭代轮次后，进行最终无工具总结作答
+        # 达到最大迭代轮次后，进行最终无工具总结作答；
+        # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
+        messages.append(
+            {
+                "role": "system",
+                "content": "已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答"
+                "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
+            }
+        )
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -361,5 +383,5 @@ class AgentService:
 
         return (
             _clean_bot_response(final_summary.choices[0].message.content)
-            or "已为您完成检索，但受限于查询步数未能获取更完整信息。"
+            or "未能收集到足够信息以回答此问题，请尝试更换时间范围或关键词后再次提问。"
         )
