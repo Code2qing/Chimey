@@ -268,7 +268,7 @@ class AgentService:
                     finish_reason,
                     user_query[:100],
                 )
-                return "抱歉，这个问题我暂时无法回答，换个问法试试吧。"
+                return "抱歉，此类问题我无法回答，换个问法试试吧。"
 
             # 顺序执行本轮产出的所有工具调用
             for tool_call in response_msg.tool_calls:
@@ -341,7 +341,7 @@ class AgentService:
         # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
         messages.append(
             {
-                "role": "user",
+                "role": "system",
                 "content": "已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答"
                 "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
             }
@@ -383,5 +383,5 @@ class AgentService:
 
         return (
             _clean_bot_response(final_summary.choices[0].message.content)
-            or "已为您完成检索，但受限于查询步数未能获取更完整信息。"
+            or "未能收集到足够信息以回答此问题，请尝试更换时间范围或关键词后再次提问。"
         )
