@@ -239,9 +239,10 @@ class AgentService:
             if not response_msg.tool_calls:
                 elapsed = time.perf_counter() - start_time
                 total_tokens = total_prompt_tokens + total_completion_tokens
+                finish_reason = getattr(response.choices[0], "finish_reason", None)
                 logger.info(
                     '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-                    "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
+                    "Tools called: %s | Tokens: %d (prompt=%d, completion=%d) | Finish reason: %s",
                     chat_id,
                     chat_title,
                     rounds_executed,
@@ -253,8 +254,55 @@ class AgentService:
                     total_tokens,
                     total_prompt_tokens,
                     total_completion_tokens,
+                    finish_reason,
                 )
-                return _clean_bot_response(response_msg.content) or "已收到您的消息。"
+                cleaned = _clean_bot_response(response_msg.content)
+                if cleaned:
+                    return cleaned
+
+                # content 为空：大概率触发内容安全过滤，直接说明原因而非假装收到
+                if finish_reason == "content_filter":
+                    logger.warning(
+                        "⚠️ [Content Filtered] Chat: %s | Query: %s",
+                        chat_id,
+                        user_query[:100],
+                    )
+                    return "抱歉，这个问题触发了内容安全过滤，我无法回答。换个问法试试吧。"
+
+                # 其他空回复：追加一次无工具兜底追问，要求模型直接输出文本结论
+                logger.warning(
+                    "⚠️ [Empty Response] Chat: %s | Finish reason: %s | 尝试一次无工具兜底追问",
+                    chat_id,
+                    finish_reason,
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "请基于以上已知信息，直接给出你的最终回答（不要调用工具，直接输出文本）。",
+                    }
+                )
+                retry_kwargs: dict[str, Any] = {
+                    "model": self.model,
+                    "messages": messages,
+                    "api_base": self.api_base,
+                    "api_key": self.api_key or "sk-dummy",
+                }
+                if self.reasoning_effort:
+                    retry_kwargs["reasoning_effort"] = self.reasoning_effort
+                retry_response = await litellm.acompletion(**retry_kwargs)
+                if hasattr(retry_response, "usage") and retry_response.usage:
+                    total_prompt_tokens += getattr(retry_response.usage, "prompt_tokens", 0) or 0
+                    total_completion_tokens += (
+                        getattr(retry_response.usage, "completion_tokens", 0) or 0
+                    )
+                retry_cleaned = _clean_bot_response(retry_response.choices[0].message.content)
+                if retry_cleaned:
+                    return retry_cleaned
+                logger.warning(
+                    "⚠️ [Empty Response] Chat: %s | 兜底追问仍返回空",
+                    chat_id,
+                )
+                return "抱歉，我暂时没能组织出回答，请换个问法再试一次。"
 
             # 顺序执行本轮产出的所有工具调用
             for tool_call in response_msg.tool_calls:

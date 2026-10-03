@@ -374,3 +374,85 @@ async def test_agent_tool_and_llm_timing_logging(caplog):
     assert "🎯 [Agent Completed]" in log_text
     assert "LLM:" in log_text
     assert "Tools:" in log_text
+
+
+def _make_text_response(content, finish_reason="stop"):
+    """构造无工具调用的文本回复 mock"""
+    choice = MagicMock()
+    choice.message.tool_calls = None
+    choice.message.content = content
+    choice.finish_reason = finish_reason
+    choice.message.to_dict.return_value = {"role": "assistant", "content": content}
+    resp = MagicMock(choices=[choice])
+    resp.usage = None
+    return resp
+
+
+@pytest.mark.asyncio
+async def test_agent_content_filter_returns_honest_message():
+    """触发内容安全过滤（空 content + content_filter）时：直接说明原因，不做无意义追问"""
+    mock_session = AsyncMock()
+    fake_response = _make_text_response("", finish_reason="content_filter")
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="讲个恐怖故事",
+            recent_context=[],
+        )
+
+        assert "内容安全过滤" in reply
+        assert "已收到您的消息" not in reply
+        # 过滤场景不做兜底追问
+        assert mock_litellm.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_empty_content_retry_recovers():
+    """非过滤的空回复：追加一次无工具追问，追问成功则返回其内容"""
+    mock_session = AsyncMock()
+    first = _make_text_response("", finish_reason="stop")
+    second = _make_text_response("这是兜底追问后的回答。", finish_reason="stop")
+
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=[first, second])) as mock_litellm:
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="你好呀",
+            recent_context=[],
+        )
+
+        assert reply == "这是兜底追问后的回答。"
+        assert mock_litellm.call_count == 2
+        # 兜底追问不带 tools 参数
+        assert "tools" not in mock_litellm.call_args_list[1].kwargs
+
+
+@pytest.mark.asyncio
+async def test_agent_empty_content_retry_still_empty():
+    """兜底追问仍为空：返回诚实提示，而非假装收到"""
+    mock_session = AsyncMock()
+    first = _make_text_response("", finish_reason="stop")
+    second = _make_text_response(None, finish_reason="stop")
+
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=[first, second])) as mock_litellm:
+        agent = AgentService()
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="你好呀",
+            recent_context=[],
+        )
+
+        assert "没能组织出回答" in reply
+        assert "已收到您的消息" not in reply
+        assert mock_litellm.call_count == 2
