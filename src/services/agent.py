@@ -260,49 +260,15 @@ class AgentService:
                 if cleaned:
                     return cleaned
 
-                # content 为空：大概率触发内容安全过滤，直接说明原因而非假装收到
-                if finish_reason == "content_filter":
-                    logger.warning(
-                        "⚠️ [Content Filtered] Chat: %s | Query: %s",
-                        chat_id,
-                        user_query[:100],
-                    )
-                    return "抱歉，这个问题触发了内容安全过滤，我无法回答。换个问法试试吧。"
-
-                # 其他空回复：追加一次无工具兜底追问，要求模型直接输出文本结论
+                # content 为空：不区分具体原因（各模型 finish_reason 口径不一），
+                # 直接坦诚告知无法回答；真正的兜底总结留到达到最大步数后统一处理
                 logger.warning(
-                    "⚠️ [Empty Response] Chat: %s | Finish reason: %s | 尝试一次无工具兜底追问",
+                    "⚠️ [Empty Response] Chat: %s | Finish reason: %s | Query: %s",
                     chat_id,
                     finish_reason,
+                    user_query[:100],
                 )
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "请基于以上已知信息，直接给出你的最终回答（不要调用工具，直接输出文本）。",
-                    }
-                )
-                retry_kwargs: dict[str, Any] = {
-                    "model": self.model,
-                    "messages": messages,
-                    "api_base": self.api_base,
-                    "api_key": self.api_key or "sk-dummy",
-                }
-                if self.reasoning_effort:
-                    retry_kwargs["reasoning_effort"] = self.reasoning_effort
-                retry_response = await litellm.acompletion(**retry_kwargs)
-                if hasattr(retry_response, "usage") and retry_response.usage:
-                    total_prompt_tokens += getattr(retry_response.usage, "prompt_tokens", 0) or 0
-                    total_completion_tokens += (
-                        getattr(retry_response.usage, "completion_tokens", 0) or 0
-                    )
-                retry_cleaned = _clean_bot_response(retry_response.choices[0].message.content)
-                if retry_cleaned:
-                    return retry_cleaned
-                logger.warning(
-                    "⚠️ [Empty Response] Chat: %s | 兜底追问仍返回空",
-                    chat_id,
-                )
-                return "抱歉，我暂时没能组织出回答，请换个问法再试一次。"
+                return "抱歉，这个问题我暂时无法回答，换个问法试试吧。"
 
             # 顺序执行本轮产出的所有工具调用
             for tool_call in response_msg.tool_calls:
@@ -371,7 +337,15 @@ class AgentService:
                     }
                 )
 
-        # 达到最大迭代轮次后，进行最终无工具总结作答
+        # 达到最大迭代轮次后，进行最终无工具总结作答；
+        # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
+        messages.append(
+            {
+                "role": "user",
+                "content": "已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答"
+                "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
+            }
+        )
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,

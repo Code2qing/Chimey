@@ -389,8 +389,8 @@ def _make_text_response(content, finish_reason="stop"):
 
 
 @pytest.mark.asyncio
-async def test_agent_content_filter_returns_honest_message():
-    """触发内容安全过滤（空 content + content_filter）时：直接说明原因，不做无意义追问"""
+async def test_agent_empty_content_returns_honest_message():
+    """循环内空 content：不区分原因，直接坦诚告知无法回答，不做循环内追问"""
     mock_session = AsyncMock()
     fake_response = _make_text_response("", finish_reason="content_filter")
 
@@ -405,54 +405,54 @@ async def test_agent_content_filter_returns_honest_message():
             recent_context=[],
         )
 
-        assert "内容安全过滤" in reply
+        assert "无法回答" in reply
         assert "已收到您的消息" not in reply
-        # 过滤场景不做兜底追问
+        # 循环内不做兜底追问，只调用一次
         assert mock_litellm.call_count == 1
 
 
 @pytest.mark.asyncio
-async def test_agent_empty_content_retry_recovers():
-    """非过滤的空回复：追加一次无工具追问，追问成功则返回其内容"""
+async def test_agent_max_rounds_final_summary_appends_nudge():
+    """达到最大步数后的兜底总结：追加显式提示词且不带 tools 参数"""
     mock_session = AsyncMock()
-    first = _make_text_response("", finish_reason="stop")
-    second = _make_text_response("这是兜底追问后的回答。", finish_reason="stop")
 
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=[first, second])) as mock_litellm:
-        agent = AgentService()
-        reply = await agent.chat(
-            session=mock_session,
-            chat_id=123,
-            chat_title="Test Chat",
-            timezone_str="Asia/Shanghai",
-            user_query="你好呀",
-            recent_context=[],
-        )
+    tool_call_mock = MagicMock()
+    tool_call_mock.id = "call_xyz"
+    tool_call_mock.function.name = "search_chat_history"
+    tool_call_mock.function.arguments = "{}"
+    choice1 = MagicMock()
+    choice1.message.tool_calls = [tool_call_mock]
+    choice1.message.to_dict.return_value = {"role": "assistant", "tool_calls": []}
+    response1 = MagicMock(choices=[choice1])
 
-        assert reply == "这是兜底追问后的回答。"
-        assert mock_litellm.call_count == 2
-        # 兜底追问不带 tools 参数
-        assert "tools" not in mock_litellm.call_args_list[1].kwargs
+    final_choice = MagicMock()
+    final_choice.message.tool_calls = None
+    final_choice.message.content = "根据已有结果总结如下。"
+    final_choice.message.to_dict.return_value = {"role": "assistant", "content": "x"}
+    final_response = MagicMock(choices=[final_choice])
+    final_response.usage = None
 
+    with patch(
+        "litellm.acompletion", new=AsyncMock(side_effect=[response1, final_response])
+    ) as mock_litellm:
+        with patch(
+            "src.services.agent.dispatch_tool_call",
+            new=AsyncMock(return_value=[{"speaker": "Bob", "text": "hi"}]),
+        ):
+            agent = AgentService(max_iterations=1)
+            reply = await agent.chat(
+                session=mock_session,
+                chat_id=123,
+                chat_title="Test Chat",
+                timezone_str="Asia/Shanghai",
+                user_query="查记录",
+                recent_context=[],
+            )
 
-@pytest.mark.asyncio
-async def test_agent_empty_content_retry_still_empty():
-    """兜底追问仍为空：返回诚实提示，而非假装收到"""
-    mock_session = AsyncMock()
-    first = _make_text_response("", finish_reason="stop")
-    second = _make_text_response(None, finish_reason="stop")
-
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=[first, second])) as mock_litellm:
-        agent = AgentService()
-        reply = await agent.chat(
-            session=mock_session,
-            chat_id=123,
-            chat_title="Test Chat",
-            timezone_str="Asia/Shanghai",
-            user_query="你好呀",
-            recent_context=[],
-        )
-
-        assert "没能组织出回答" in reply
-        assert "已收到您的消息" not in reply
-        assert mock_litellm.call_count == 2
+            assert reply == "根据已有结果总结如下。"
+            assert mock_litellm.call_count == 2
+            final_kwargs = mock_litellm.call_args_list[1].kwargs
+            assert "tools" not in final_kwargs
+            last_msg = final_kwargs["messages"][-1]
+            assert last_msg["role"] == "user"
+            assert "已达到最大查询步数" in last_msg["content"]
