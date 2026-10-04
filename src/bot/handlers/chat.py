@@ -11,6 +11,7 @@ from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFi
 from src.bot.utils.chat_status import set_chat_proactive_config
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
+from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
@@ -158,9 +159,15 @@ async def handle_inactive_group_prompt(
     except Exception:
         pass
 
+    admin = (settings.INACTIVE_PROMPT_ADMIN_USERNAME or "").strip()
+    if admin:
+        contact = admin if admin.startswith("@") else f"@{admin}"
+        contact_line = f"请联系管理员 {contact} 激活本群后再试～"
+    else:
+        contact_line = "请联系管理员在后台激活本群后再试～"
+
     await message.reply(
-        "👋 本群还未激活 Memoflow 智能问答，呼叫功能暂不可用。\n"
-        "请联系管理员在后台激活本群后再试～"
+        "👋 本群还未激活 Memoflow 智能问答，呼叫功能暂不可用。\n" + contact_line
     )
     try:
         await r.set(cooldown_key, "1", ex=INACTIVE_PROMPT_COOLDOWN_SECONDS)

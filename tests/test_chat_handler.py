@@ -273,3 +273,26 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
     # 冷却期内再次呼叫：不再回复
     await handle_inactive_group_prompt(message=message, redis_client=fake_redis)
     assert message.reply.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_handle_inactive_group_prompt_with_admin_contact(fake_redis):
+    message = MagicMock()
+    message.chat.id = -100123456789
+    message.reply = AsyncMock()
+
+    # 配置了管理员用户名（不带 @）：提示中自动补 @
+    with patch("src.bot.handlers.chat.settings") as mock_settings:
+        mock_settings.INACTIVE_PROMPT_ADMIN_USERNAME = "myadmin"
+        await handle_inactive_group_prompt(message=message, redis_client=fake_redis)
+    assert "@myadmin" in message.reply.await_args.args[0]
+
+    # 已带 @ 的不再重复加
+    message2 = MagicMock()
+    message2.chat.id = -100987654321
+    message2.reply = AsyncMock()
+    with patch("src.bot.handlers.chat.settings") as mock_settings:
+        mock_settings.INACTIVE_PROMPT_ADMIN_USERNAME = "@boss"
+        await handle_inactive_group_prompt(message=message2, redis_client=fake_redis)
+    reply_text = message2.reply.await_args.args[0]
+    assert "@boss" in reply_text and "@@boss" not in reply_text
