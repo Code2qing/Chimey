@@ -413,7 +413,7 @@ async def test_agent_empty_content_returns_honest_message():
 
 @pytest.mark.asyncio
 async def test_agent_max_rounds_final_summary_appends_nudge():
-    """达到最大步数后的兜底总结：追加显式提示词且不带 tools 参数"""
+    """达到最大步数后的兜底总结：追加显式提示词；保留 tools 参数保缓存，tool_choice=none 禁止再调工具"""
     mock_session = AsyncMock()
 
     tool_call_mock = MagicMock()
@@ -452,7 +452,9 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
             assert reply == "根据已有结果总结如下。"
             assert mock_litellm.call_count == 2
             final_kwargs = mock_litellm.call_args_list[1].kwargs
-            assert "tools" not in final_kwargs
+            # tools 参数保留（与循环内一致，保 prompt 缓存），但禁止再发起工具调用
+            assert "tools" in final_kwargs
+            assert final_kwargs["tool_choice"] == "none"
             last_msg = final_kwargs["messages"][-1]
             assert last_msg["role"] == "system"
             assert "已达到最大查询步数" in last_msg["content"]

@@ -337,7 +337,7 @@ class AgentService:
                     }
                 )
 
-        # 达到最大迭代轮次后，进行最终无工具总结作答；
+        # 达到最大迭代轮次后，进行最终总结作答；
         # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
         messages.append(
             {
@@ -346,9 +346,13 @@ class AgentService:
                 "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
             }
         )
+        # 保留 tools 参数（与循环内完全一致）以命中 prompt 前缀缓存，
+        # 同时用 tool_choice="none" 禁止模型再发起工具调用
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
+            "tools": active_tools,
+            "tool_choice": "none",
             "api_base": self.api_base,
             "api_key": self.api_key or "sk-dummy",
         }
