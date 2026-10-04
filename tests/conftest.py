@@ -8,6 +8,7 @@ class FakeRedis:
         self.data = {}
         self.streams = {}
         self.sorted_sets = {}
+        self._acked = set()  # {(stream_key, msg_id)} 已 ack 的消息
 
     async def get(self, key: str):
         val = self.data.get(key)
@@ -43,12 +44,20 @@ class FakeRedis:
 
     async def xreadgroup(self, groupname: str, consumername: str, streams: dict, count=100, block=1000):
         res = []
-        for stream_key in streams:
+        for stream_key, stream_id in streams.items():
             messages = self.streams.get(stream_key, [])
-            res.append((stream_key, messages[:count]))
+            # mock 语义：" >" 读未 ack 的新消息；"0" 读未 ack 的 pending 历史
+            unacked = [
+                (mid, fields)
+                for mid, fields in messages
+                if (stream_key, mid) not in self._acked
+            ]
+            res.append((stream_key, unacked[:count]))
         return res
 
     async def xack(self, stream_key: str, group_name: str, *msg_ids):
+        for mid in msg_ids:
+            self._acked.add((stream_key, mid))
         return len(msg_ids)
 
     def pipeline(self):

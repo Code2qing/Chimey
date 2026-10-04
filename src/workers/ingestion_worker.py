@@ -67,12 +67,21 @@ class StreamIngestionWorker:
             if "BUSYGROUP" not in str(e):
                 raise
 
-    async def process_batch(self, count: int = 100, block: int = 1000) -> int:
-        """拉取并处理一批消息"""
+    async def process_batch(
+        self,
+        count: int = 100,
+        block: int | None = 1000,
+        stream_id: str = ">",
+    ) -> int:
+        """拉取并处理一批消息
+
+        :param stream_id: ">" 读新消息；"0" 只读本消费者的 pending 历史
+            （启动重放用，此时不传 block，server 直接返回不阻塞）
+        """
         entries = await self.redis.xreadgroup(
             groupname=self.group_name,
             consumername=self.consumer_name,
-            streams={self.stream_key: ">"},
+            streams={self.stream_key: stream_id},
             count=count,
             block=block,
         )
@@ -172,10 +181,34 @@ class StreamIngestionWorker:
 
         return total_processed
 
+    async def drain_pending(self, count: int = 100) -> int:
+        """启动时重放本消费者未 ack 的 pending 消息，返回重放条数。
+
+        覆盖崩溃/异常停机时"已投递未 ack"的缺口；入库幂等，重放安全。
+        """
+        total = 0
+        while self.running:
+            # "0" 表示只读 pending 历史；不传 block，server 直接返回不阻塞
+            n = await self.process_batch(count=count, block=None, stream_id="0")
+            if n == 0:
+                break
+            total += n
+        return total
+
     async def run(self) -> None:
         """常驻执行循环"""
         await self.setup_group()
         logger.info("StreamIngestionWorker consumer loop started on group '%s'", self.group_name)
+        # 启动时先重放 pending：覆盖上次崩溃/异常停机时已投递未 ack 的消息。
+        # 入库幂等，重放安全；失败只记日志，不阻塞主循环启动。
+        try:
+            recovered = await self.drain_pending()
+            if recovered:
+                logger.info("🔄 [Pending Recovered] %d pending messages replayed on startup", recovered)
+        except asyncio.CancelledError:
+            return
+        except Exception as e:
+            logger.error("❌ [Pending Recovery Error]: %s", e, exc_info=True)
         while self.running:
             try:
                 await self.process_batch()

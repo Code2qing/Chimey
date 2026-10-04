@@ -144,3 +144,77 @@ async def test_ingestion_worker_process_batch(fake_redis):
     # 验证执行了 3 次 execute (Chat upsert, User upsert 查询与 Message insert) 及 commit
     assert mock_session.execute.call_count >= 3
     mock_session.commit.assert_called_once()
+
+
+def _make_worker_with_mock_db(fake_redis, stream_key="tg:stream:messages"):
+    """构造带 mock DB 会话的 ingestion worker（复用现有测试的 mock 方式）"""
+    mock_session = AsyncMock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.all.return_value = []
+    mock_session.execute = AsyncMock(return_value=mock_res)
+    mock_session.commit = AsyncMock()
+
+    class SessionContext:
+        async def __aenter__(self):
+            return mock_session
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    session_factory = MagicMock(return_value=SessionContext())
+    worker = StreamIngestionWorker(
+        redis_client=fake_redis,
+        session_factory=session_factory,
+        stream_key=stream_key,
+    )
+    return worker, mock_session
+
+
+@pytest.mark.asyncio
+async def test_ingestion_worker_drain_pending_on_startup(fake_redis):
+    """模拟崩溃场景：消息已投递（pending）但没 ack，重启后 drain_pending 应重放并 ack"""
+    stream_key = "tg:stream:messages"
+    group = "db_ingest_group"
+
+    await fake_redis.xgroup_create(stream_key, group, id="0", mkstream=True)
+    await fake_redis.xadd(
+        stream_key,
+        {
+            "chat_id": "-100111",
+            "chat_title": "AI Group",
+            "message_id": "201",
+            "user_id": "301",
+            "username": "tester",
+            "full_name": "Tester",
+            "reply_to_message_id": "",
+            "text": "Testing pending recovery",
+            "media_type": "text",
+            "media_meta": "{}",
+            "created_at": "2026-09-18T10:00:00",
+            "is_bot": "0",
+            "is_self": "0",
+        },
+    )
+    # 用 worker_1 投递但故意不 ack，模拟崩溃前状态
+    delivered = await fake_redis.xreadgroup(
+        group, "worker_1", streams={stream_key: ">"}, count=10
+    )
+    assert delivered and delivered[0][1], "消息应已投递"
+    # 投递后未 ack：直接读 pending 历史应能看到它
+    pending_read = await fake_redis.xreadgroup(
+        group, "worker_1", streams={stream_key: "0"}, count=10
+    )
+    assert pending_read and pending_read[0][1], "应有 1 条 pending"
+
+    # 新 worker（同消费者名）启动时重放 pending
+    worker, mock_session = _make_worker_with_mock_db(fake_redis, stream_key)
+    recovered = await worker.drain_pending(count=10)
+
+    assert recovered == 1
+    mock_session.commit.assert_called_once()
+    # 重放后 pending 清空（已 xack）：再读 pending 历史为空，且 drain 返回 0
+    pending_read = await fake_redis.xreadgroup(
+        group, "worker_1", streams={stream_key: "0"}, count=10
+    )
+    assert not pending_read or not pending_read[0][1]
+    assert await worker.drain_pending(count=10) == 0
