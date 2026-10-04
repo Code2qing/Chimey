@@ -6,15 +6,20 @@ from src.config import settings
 _redis_client: aioredis.Redis | None = None
 
 
+def create_redis_client() -> aioredis.Redis:
+    """创建一个新的 Redis 异步客户端（非单例，调用方负责关闭）"""
+    return aioredis.from_url(
+        settings.REDIS_URL,
+        encoding="utf-8",
+        decode_responses=False,
+    )
+
+
 def get_redis_client() -> aioredis.Redis:
     """获取 Redis 异步客户端单例"""
     global _redis_client
     if _redis_client is None:
-        _redis_client = aioredis.from_url(
-            settings.REDIS_URL,
-            encoding="utf-8",
-            decode_responses=False,
-        )
+        _redis_client = create_redis_client()
     return _redis_client
 
 
