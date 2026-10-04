@@ -275,6 +275,8 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
         assert send_kwargs["chat_id"] == -100123456789
         assert send_kwargs["reply_to_message_id"] == 111
         assert "尚未激活" in send_kwargs["text"]
+        # Memoflow 加粗（HTML 解析）
+        assert "<b>Memoflow</b>" in send_kwargs["text"]
         # 提示中带上群组 ID，方便超管复制去 /activate
         assert "-100123456789" in send_kwargs["text"]
 
