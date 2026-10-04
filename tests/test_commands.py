@@ -41,7 +41,7 @@ async def test_setup_bot_commands_success():
     assert isinstance(call_admin.kwargs["scope"], BotCommandScopeChat)
     assert call_admin.kwargs["scope"].chat_id == 12345678
     admin_cmds = [cmd.command for cmd in call_admin.kwargs["commands"]]
-    assert set(admin_cmds) == {"start", "chat", "exit", "cancel"}
+    assert set(admin_cmds) == {"start", "chat", "activate", "exit", "cancel"}
     assert "chats" not in admin_cmds
     assert "set_active" not in admin_cmds
     assert "set_proactive" not in admin_cmds

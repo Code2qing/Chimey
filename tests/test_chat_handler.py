@@ -275,6 +275,8 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
         assert send_kwargs["chat_id"] == -100123456789
         assert send_kwargs["reply_to_message_id"] == 111
         assert "尚未激活" in send_kwargs["text"]
+        # 提示中带上群组 ID，方便超管复制去 /activate
+        assert "-100123456789" in send_kwargs["text"]
 
         # 冷却期内再次呼叫：不再回复
         await handle_inactive_group_prompt(message=message, bot=bot, redis_client=fake_redis)

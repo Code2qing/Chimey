@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.bot.handlers.admin.entry import (
+    cmd_activate_group,
     cmd_admin_start,
     cmd_cancel_input,
     cmd_exit_proxy,
@@ -673,3 +674,96 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     await cmd_exit_proxy(exit_msg, mock_state)
     assert mock_state.clear.call_count == 3
     assert "已退出" in mock_bot.send_message.call_args.kwargs["text"]
+
+
+# ---------------------------------------------------------------------------
+# /activate 私聊按 ID 激活群组
+# ---------------------------------------------------------------------------
+
+
+def _make_private_activate_message(args, chat_id=111):
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.chat.type = "private"
+    msg.from_user.id = chat_id
+    msg.message_id = 7
+    msg.bot = AsyncMock()
+    cmd = MagicMock()
+    cmd.args = args
+    return msg, cmd
+
+
+@pytest.mark.asyncio
+async def test_cmd_activate_group_private_success(fake_redis, monkeypatch):
+    mock_set_active = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
+    mock_send = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
+
+    msg, cmd = _make_private_activate_message("-100999")
+    msg.bot.get_chat = AsyncMock(return_value=MagicMock(title="目标群"))
+    mock_session = AsyncMock()
+    mock_session.commit = AsyncMock()
+
+    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+
+    mock_set_active.assert_called_once_with(
+        fake_redis, mock_session, -100999, True, title="目标群"
+    )
+    mock_session.commit.assert_called_once()
+    assert "已激活" in mock_send.call_args.args[2]
+    assert "-100999" in mock_send.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_cmd_activate_group_private_no_args_shows_usage(fake_redis, monkeypatch):
+    mock_set_active = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
+    mock_send = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
+
+    msg, cmd = _make_private_activate_message(None)
+    mock_session = AsyncMock()
+
+    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+
+    mock_set_active.assert_not_called()
+    assert "用法" in mock_send.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_cmd_activate_group_private_bad_id(fake_redis, monkeypatch):
+    mock_set_active = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
+    mock_send = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
+
+    msg, cmd = _make_private_activate_message("not-a-number")
+    mock_session = AsyncMock()
+
+    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+
+    mock_set_active.assert_not_called()
+    assert "格式不正确" in mock_send.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_cmd_activate_group_private_get_chat_fails(fake_redis, monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+
+    mock_set_active = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
+    mock_send = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
+
+    msg, cmd = _make_private_activate_message("-100999")
+    msg.bot.get_chat = AsyncMock(
+        side_effect=TelegramBadRequest(method="getChat", message="Bad Request: chat not found")
+    )
+    mock_session = AsyncMock()
+
+    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+
+    mock_set_active.assert_not_called()
+    mock_session.commit.assert_not_called()
+    assert "无法获取该群组信息" in mock_send.call_args.args[2]
