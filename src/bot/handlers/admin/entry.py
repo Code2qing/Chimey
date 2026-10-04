@@ -4,8 +4,10 @@
 避免输入过程中误发的命令被当成输入文本吞掉。
 """
 
+import redis.asyncio as aioredis
 from aiogram import F
-from aiogram.filters import Command
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminProxyChatState
+from src.bot.utils.chat_status import set_chat_active
 from src.bot.utils.sender import safe_send_message
+from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 
@@ -73,6 +77,63 @@ async def cmd_cancel_input(message: Message, state: FSMContext) -> None:
             "ℹ️ 当前没有进行中的操作。",
             reply_to_message_id=message.message_id,
         )
+
+
+@admin_router.message(Command("activate"), SuperAdminFilter(), F.chat.type == "private")
+async def cmd_activate_group(
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """私聊激活指定群组：/activate <chat_id>。
+
+    破除死循环：未激活群组的消息被摄入中间件直接跳过，worker 永远见不到，
+    chat 表也就永远没有该群的行，管理面板里根本选不到它。
+    超管在私聊里用群 ID 直接建行 + 激活（upsert，一步完成）。
+    群 ID 可从未激活群的提示消息里复制。
+    """
+    bot = message.bot
+    raw = (command.args or "").strip().split()
+    if not raw:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "用法：/activate <群组ID>\n例如：/activate -100123456789\n\n"
+            "群组 ID 可在未激活群的提示消息里复制。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+    try:
+        chat_id = int(raw[0])
+    except ValueError:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "❌ 群组 ID 格式不正确，应为数字（例如 -100123456789）。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+    try:
+        chat = await bot.get_chat(chat_id)
+    except TelegramBadRequest:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "❌ 无法获取该群组信息，请确认 ID 正确且 Bot 已在群内。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+    title = getattr(chat, "title", None) or "Telegram Group"
+    r = redis_client or get_redis_client()
+    await set_chat_active(r, session, chat_id, True, title=title)
+    await session.commit()
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        f"✅ 群组「{title}」(<code>{chat_id}</code>)已激活，消息开始入库。",
+        reply_to_message_id=message.message_id,
+    )
 
 
 @admin_router.message(Command("chat"), SuperAdminFilter(), F.chat.type == "private")

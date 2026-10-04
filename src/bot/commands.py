@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 ADMIN_PRIVATE_COMMANDS = [
     BotCommand(command="start", description="打开超级管理员控制台"),
     BotCommand(command="chat", description="选择群组进入私聊代理问答"),
+    BotCommand(command="activate", description="按群组 ID 激活群组"),
     BotCommand(command="exit", description="退出群组代理问答模式"),
     BotCommand(command="cancel", description="取消当前输入操作并重置状态"),
 ]
