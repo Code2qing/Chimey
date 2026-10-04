@@ -4,7 +4,9 @@ import redis.asyncio as aioredis
 from aiogram.types import Message as TgMessage
 
 from src.bot.utils.normalizer import extract_message_payload, serialize_stream_payload
+from src.config import settings
 from src.db.redis import get_redis_client
+from src.utils.stream import retention_minid
 
 logger = logging.getLogger("memoflow.services.ingestion")
 
@@ -43,7 +45,13 @@ class IngestionService:
         stream_data = serialize_stream_payload(payload)
         target_stream = stream_key or self.stream_key
         r = self._get_redis(redis_client)
-        await r.xadd(target_stream, stream_data)
+        # 写入时按时间裁剪 (MINID)，只保留最近 N 天的消息，防止 stream 无限增长
+        await r.xadd(
+            target_stream,
+            stream_data,
+            minid=retention_minid(settings.REDIS_STREAM_RETENTION_DAYS),
+            approximate=True,
+        )
         return stream_data
 
 
