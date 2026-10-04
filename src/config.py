@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     # Telegram 配置
     TELEGRAM_BOT_TOKEN: str = ""
     SUPER_ADMIN_IDS: list[int] | str = []
+    # 非激活群组友好提示中展示的管理员联系方式（用户名，可带或不带 @；留空则只显示通用提示）
+    INACTIVE_PROMPT_ADMIN_USERNAME: str | None = None
 
     # PostgreSQL 数据库配置
     POSTGRES_USER: str = "postgres"

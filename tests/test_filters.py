@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.bot.filters.admin import SuperAdminFilter
-from src.bot.filters.invocation import BotInvocationFilter
+from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 
 
 @pytest.mark.asyncio
@@ -191,3 +191,49 @@ async def test_super_admin_filter():
     cb_group.message = MagicMock()
     cb_group.message.chat.type = "supergroup"
     assert await admin_filter(cb_group) is False
+
+
+def _make_invoke_msg(chat_id):
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "supergroup"
+    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+    return msg
+
+
+@pytest.mark.asyncio
+async def test_inactive_filter_invoked_but_inactive(mock_bot, fake_redis):
+    """被呼叫 + 未激活 → 命中友好提示 filter"""
+    filt = BotInvokedInactiveFilter()
+    chat_id = -100999
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+
+    assert await filt(_make_invoke_msg(chat_id), mock_bot, redis_client=fake_redis) is True
+
+
+@pytest.mark.asyncio
+async def test_inactive_filter_active_group(mock_bot, fake_redis):
+    """被呼叫 + 已激活 → 不命中（走正常问答流程）"""
+    filt = BotInvokedInactiveFilter()
+    chat_id = -100999
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    assert await filt(_make_invoke_msg(chat_id), mock_bot, redis_client=fake_redis) is False
+
+
+@pytest.mark.asyncio
+async def test_inactive_filter_not_invoked(mock_bot, fake_redis):
+    """未被呼叫 + 未激活 → 不命中（普通聊天不打扰）"""
+    filt = BotInvokedInactiveFilter()
+    chat_id = -100999
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "Just chatting with others"
+
+    assert await filt(msg, mock_bot, redis_client=fake_redis) is False
