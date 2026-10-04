@@ -31,6 +31,17 @@ def _clean_bot_response(content: str | None) -> str:
     return text.strip()
 
 
+def _get_cached_tokens(response) -> int:
+    """读取 prompt 缓存命中 token 数（OpenAI 标准位置：usage.prompt_tokens_details.cached_tokens，
+    litellm 会将各家 provider 的字段标准化到此处）"""
+    try:
+        usage = getattr(response, "usage", None)
+        details = getattr(usage, "prompt_tokens_details", None)
+        return int(getattr(details, "cached_tokens", 0) or 0)
+    except Exception:
+        return 0
+
+
 def format_user_query_message(
     user_query: str,
     current_time_str: str,
@@ -203,6 +214,7 @@ class AgentService:
         start_time = time.perf_counter()
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        total_cached_tokens = 0
         total_llm_time = 0.0
         total_tool_time = 0.0
         tools_invoked: list[str] = []
@@ -227,10 +239,20 @@ class AgentService:
             response = await litellm.acompletion(**call_kwargs)
             total_llm_time += time.perf_counter() - llm_start
 
-            # 累加 Token 消耗
+            # 累加 Token 消耗（含 prompt 缓存命中数）
             if hasattr(response, "usage") and response.usage:
                 total_prompt_tokens += getattr(response.usage, "prompt_tokens", 0) or 0
                 total_completion_tokens += getattr(response.usage, "completion_tokens", 0) or 0
+                cached = _get_cached_tokens(response)
+                total_cached_tokens += cached
+                logger.info(
+                    "🧠 [LLM Call] Chat: %s | Round %d | prompt=%d (cached=%d) completion=%d",
+                    chat_id,
+                    rounds_executed,
+                    getattr(response.usage, "prompt_tokens", 0) or 0,
+                    cached,
+                    getattr(response.usage, "completion_tokens", 0) or 0,
+                )
 
             response_msg = response.choices[0].message
             messages.append(response_msg.to_dict())
@@ -242,7 +264,7 @@ class AgentService:
                 finish_reason = getattr(response.choices[0], "finish_reason", None)
                 logger.info(
                     '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-                    "Tools called: %s | Tokens: %d (prompt=%d, completion=%d) | Finish reason: %s",
+                    "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Finish reason: %s",
                     chat_id,
                     chat_title,
                     rounds_executed,
@@ -253,6 +275,7 @@ class AgentService:
                     tools_invoked if tools_invoked else "None",
                     total_tokens,
                     total_prompt_tokens,
+                    total_cached_tokens,
                     total_completion_tokens,
                     finish_reason,
                 )
@@ -337,7 +360,7 @@ class AgentService:
                     }
                 )
 
-        # 达到最大迭代轮次后，进行最终无工具总结作答；
+        # 达到最大迭代轮次后，进行最终总结作答；
         # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
         messages.append(
             {
@@ -346,9 +369,13 @@ class AgentService:
                 "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
             }
         )
+        # 保留 tools 参数（与循环内完全一致）以命中 prompt 前缀缓存，
+        # 同时用 tool_choice="none" 禁止模型再发起工具调用
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
+            "tools": active_tools,
+            "tool_choice": "none",
             "api_base": self.api_base,
             "api_key": self.api_key or "sk-dummy",
         }
@@ -362,12 +389,21 @@ class AgentService:
         if hasattr(final_summary, "usage") and final_summary.usage:
             total_prompt_tokens += getattr(final_summary.usage, "prompt_tokens", 0) or 0
             total_completion_tokens += getattr(final_summary.usage, "completion_tokens", 0) or 0
+            final_cached = _get_cached_tokens(final_summary)
+            total_cached_tokens += final_cached
+            logger.info(
+                "🧠 [LLM Call] Chat: %s | Final summary | prompt=%d (cached=%d) completion=%d",
+                chat_id,
+                getattr(final_summary.usage, "prompt_tokens", 0) or 0,
+                final_cached,
+                getattr(final_summary.usage, "completion_tokens", 0) or 0,
+            )
 
         elapsed = time.perf_counter() - start_time
         total_tokens = total_prompt_tokens + total_completion_tokens
         logger.info(
             '🎯 [Agent Completed (Max Rounds Reached)] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-            "Tools called: %s | Tokens: %d (prompt=%d, completion=%d)",
+            "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d)",
             chat_id,
             chat_title,
             rounds_executed,
@@ -378,6 +414,7 @@ class AgentService:
             tools_invoked if tools_invoked else "None",
             total_tokens,
             total_prompt_tokens,
+            total_cached_tokens,
             total_completion_tokens,
         )
 
