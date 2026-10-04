@@ -41,5 +41,6 @@ EXPOSE 8000
 RUN chmod +x /app/docker/entrypoint.sh
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 
-# 默认启动命令：直接运行 Alembic 数据库迁移后启动主服务（无需 uv run，避免运行时重新检查/安装依赖）
-CMD ["sh", "-c", "alembic upgrade head && python -m src.main"]
+# 默认启动命令（exec 格式：无中间 sh 包裹，ENTRYPOINT 会先做日志分流与数据库迁移，
+# 再 exec 本命令；配合 init: true 使应用进程能收到停止信号）
+CMD ["python", "-m", "src.main"]

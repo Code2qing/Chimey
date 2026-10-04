@@ -49,6 +49,9 @@ services:
       dockerfile: Dockerfile
     container_name: memoflow-app
     restart: unless-stopped
+    # 用 tini 做 PID 1：转发 SIGTERM/SIGINT 给应用进程并回收僵尸进程，
+    # docker stop 时应用能收到停止信号而非卡 10 秒后被 SIGKILL
+    init: true
     env_file:
       - .env
     environment:
