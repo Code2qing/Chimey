@@ -8,6 +8,7 @@ from typing import Any
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from src.config import settings
 from src.db.repositories import (
     ChatRepository,
     MessageRepository,
@@ -209,8 +210,22 @@ class StreamIngestionWorker:
             return
         except Exception as e:
             logger.error("❌ [Pending Recovery Error]: %s", e, exc_info=True)
+        sweep_interval = settings.STREAM_PENDING_SWEEP_SECONDS
+        last_sweep = 0.0
         while self.running:
             try:
+                # 定期重捞 pending：覆盖"已投递、处理中抛异常、未 XACK"的缺口。
+                # 稳态循环只读 ">" 新消息，PEL 里卡住的消息不靠重启也能被捡回来。
+                # drain_pending 内部 block=None 不阻塞，pending 为空时一次空读即返回。
+                now = time.monotonic()
+                if now - last_sweep >= sweep_interval:
+                    last_sweep = now
+                    swept = await self.drain_pending()
+                    if swept:
+                        logger.info(
+                            "🔄 [Pending Swept] %d pending messages recovered in main loop",
+                            swept,
+                        )
                 await self.process_batch()
             except asyncio.CancelledError:
                 break

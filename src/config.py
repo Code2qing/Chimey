@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: str | None = None
     REDIS_STREAM_KEY: str = "tg:stream:messages"
+    # Redis Stream 按时间裁剪 (XADD MINID)，保留最近 N 天的消息
+    REDIS_STREAM_RETENTION_DAYS: int = 3
+    # IngestionWorker 主循环定期重捞 pending 的间隔 (秒)
+    STREAM_PENDING_SWEEP_SECONDS: float = 60.0
 
     @property
     def REDIS_URL(self) -> str:

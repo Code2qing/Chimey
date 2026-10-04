@@ -5,6 +5,7 @@ from telethon import TelegramClient, events
 
 from src.bot.utils.chat_status import is_chat_active
 from src.config import settings
+from src.utils.stream import retention_minid
 
 
 class TelethonUserbotListener:
@@ -107,7 +108,13 @@ class TelethonUserbotListener:
             }
 
             # 统一推入同一个 Redis Stream，复用批量持久化流水线
-            await self.redis.xadd(self.stream_key, payload)
+            # 写入时按时间裁剪 (MINID)，只保留最近 N 天的消息，防止 stream 无限增长
+            await self.redis.xadd(
+                self.stream_key,
+                payload,
+                minid=retention_minid(settings.REDIS_STREAM_RETENTION_DAYS),
+                approximate=True,
+            )
 
     async def stop(self) -> None:
         if self.client and self.client.is_connected():

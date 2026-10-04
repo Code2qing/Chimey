@@ -30,11 +30,12 @@ class FakeRedis:
                 count += 1
         return count
 
-    async def xadd(self, stream_key: str, fields: dict):
+    async def xadd(self, stream_key: str, fields: dict, minid=None, approximate=True, **kwargs):
         if stream_key not in self.streams:
             self.streams[stream_key] = []
         msg_id = f"{len(self.streams[stream_key]) + 1}-0"
         self.streams[stream_key].append((msg_id, fields))
+        # mock 语义：minid 按"保留最近 N 条"近似（测试不校验时间裁剪精度）
         return msg_id
 
     async def xgroup_create(self, stream_key: str, group_name: str, id="0", mkstream=False):
