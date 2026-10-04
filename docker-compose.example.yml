@@ -63,6 +63,8 @@ services:
     volumes:
       # 挂载本地 data 目录（方便存放导出的 JSON 文件）
       - ./data:/app/data
+      # 挂载控制台日志目录（entrypoint.sh 分流所有 stdout/stderr 到此，容器重建后历史日志不丢失）
+      - ./logs:/app/logs
       # 挂载 Telethon session 目录（如果启用了 Userbot 旁路监听）
       - ./sessions:/app/sessions
 
