@@ -172,8 +172,11 @@ async def handle_inactive_group_prompt(
         chat_id=chat_id,
         text=(
             "👋 您好！我是 **Memoflow**\n"
+            "\n"
             "❗️本群尚未激活，我不会对任何消息进行回复，也不会存储索引本群消息\n"
+            "\n"
             f"🆔 群组 ID：`{chat_id}`\n"
+            "\n"
         )
         + contact_line,
         reply_to_message_id=message.message_id,
