@@ -11,7 +11,7 @@ from src.bot.middlewares.db import DatabaseSessionMiddleware
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
 from src.bot.middlewares.logging import UpdateLoggingMiddleware, setup_event_logger
 from src.config import settings
-from src.db.redis import get_redis_client
+from src.db.redis import create_redis_client, get_redis_client
 from src.db.session import async_session_factory
 
 
@@ -29,7 +29,15 @@ def create_dispatcher(
 
     if storage is None:
         if isinstance(redis_client, aioredis.Redis):
-            storage = RedisStorage(redis=redis_client, state_ttl=60 * 60 * 24)
+            # FSM storage 必须用独立 client：aiogram 在停机时（Dispatcher.__init__
+            # 注册的 self.shutdown -> self.fsm.close）会 close storage 的 redis，
+            # 若与 worker 共享单例，会把 worker 在途的 xreadgroup BLOCK 读一起掐断
+            # （读到 EOF -> ConnectionError: Connection closed by server）。
+            # 独立 client 的关闭完全归 aiogram 所有，worker 的单例不受影响。
+            storage = RedisStorage(
+                redis=create_redis_client(),
+                state_ttl=60 * 60 * 24,
+            )
         else:
             storage = MemoryStorage()
 
