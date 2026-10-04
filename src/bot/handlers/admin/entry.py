@@ -131,7 +131,7 @@ async def cmd_activate_group(
     await safe_send_message(
         bot,
         message.chat.id,
-        f"✅ 群组「{title}」(<code>{chat_id}</code>)已激活，消息开始入库。",
+        f"✅ 群组「{title}」(`{chat_id}`)已激活，消息开始入库。",
         reply_to_message_id=message.message_id,
     )
 
