@@ -36,5 +36,11 @@ RUN uv sync --frozen --no-dev
 # 暴露端口（如后续有 Webhook 或监控）
 EXPOSE 8000
 
-# 默认启动命令：直接运行 Alembic 数据库迁移后启动主服务（无需 uv run，避免运行时重新检查/安装依赖）
-CMD ["sh", "-c", "alembic upgrade head && python -m src.main"]
+# 容器入口：分流所有控制台输出到挂载的日志目录（容器重建不丢日志），
+# 最后 exec "$@" 执行下面的 CMD，保持信号透传
+RUN chmod +x /app/docker/entrypoint.sh
+ENTRYPOINT ["/app/docker/entrypoint.sh"]
+
+# 默认启动命令（exec 格式：无中间 sh 包裹，ENTRYPOINT 会先做日志分流与数据库迁移，
+# 再 exec 本命令；配合 init: true 使应用进程能收到停止信号）
+CMD ["python", "-m", "src.main"]
