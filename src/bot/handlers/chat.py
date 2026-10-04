@@ -143,6 +143,7 @@ def extract_reply_info(message: Message) -> dict[str, Any] | None:
 @chat_router.message(BotInvokedInactiveFilter())
 async def handle_inactive_group_prompt(
     message: Message,
+    bot: Bot,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """非激活群组被呼叫时的友好提示。
@@ -162,12 +163,18 @@ async def handle_inactive_group_prompt(
     admin = (settings.INACTIVE_PROMPT_ADMIN_USERNAME or "").strip()
     if admin:
         contact = admin if admin.startswith("@") else f"@{admin}"
-        contact_line = f"请联系管理员 {contact} 激活本群后再试～"
+        contact_line = f"请联系 BOT 管理员 {contact} 激活本群后再试～"
     else:
-        contact_line = "请联系管理员在后台激活本群后再试～"
+        contact_line = "请联系 BOT 管理员激活本群后再试～"
 
-    await message.reply(
-        "👋 本群还未激活 Memoflow 智能问答，呼叫功能暂不可用。\n" + contact_line
+    await safe_send_message(
+        bot=bot,
+        chat_id=chat_id,
+        text=(
+            "👋 您好！我是 **Memoflow** 群聊时空记忆智能体。\n"
+            "👋 本群尚未激活，我不会对任何消息进行回复，也不会存储本群消息。\n"
+        ) + contact_line
+        reply_to_message_id=message.message_id,
     )
     try:
         await r.set(cooldown_key, "1", ex=INACTIVE_PROMPT_COOLDOWN_SECONDS)
