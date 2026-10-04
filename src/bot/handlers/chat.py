@@ -7,7 +7,7 @@ from aiogram import Bot, Router
 from aiogram.types import Message, MessageReactionUpdated
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.bot.filters.invocation import BotInvocationFilter
+from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 from src.bot.utils.chat_status import set_chat_proactive_config
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
@@ -31,6 +31,9 @@ NEGATIVE_FEEDBACK_PATTERN = re.compile(
     r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",
     re.IGNORECASE,
 )
+
+# 非激活群组友好提示的按群冷却（秒），避免持续 @ 机器人导致刷屏
+INACTIVE_PROMPT_COOLDOWN_SECONDS = 300
 
 
 async def check_and_handle_negative_feedback(
@@ -134,6 +137,35 @@ def extract_reply_info(message: Message) -> dict[str, Any] | None:
         "speaker": r_speaker,
         "quote_text": quote_text,
     }
+
+
+@chat_router.message(BotInvokedInactiveFilter())
+async def handle_inactive_group_prompt(
+    message: Message,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """非激活群组被呼叫时的友好提示。
+
+    与 handle_agent_chat 的 filter 互斥（激活 vs 未激活），不会重复触发。
+    按群冷却，避免有人持续 @ 机器人导致刷屏。
+    """
+    r = redis_client or get_redis_client()
+    chat_id = message.chat.id
+    cooldown_key = f"tg:chat:{chat_id}:inactive_prompt"
+    try:
+        if await r.get(cooldown_key):
+            return
+    except Exception:
+        pass
+
+    await message.reply(
+        "👋 本群还未激活 Memoflow 智能问答，呼叫功能暂不可用。\n"
+        "请联系管理员在后台激活本群后再试～"
+    )
+    try:
+        await r.set(cooldown_key, "1", ex=INACTIVE_PROMPT_COOLDOWN_SECONDS)
+    except Exception:
+        pass
 
 
 @chat_router.message(BotInvocationFilter())

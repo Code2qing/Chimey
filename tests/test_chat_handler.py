@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.bot.handlers.chat import handle_agent_chat
+from src.bot.handlers.chat import handle_agent_chat, handle_inactive_group_prompt
 
 
 @pytest.mark.asyncio
@@ -256,3 +256,20 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
         }
 
 
+
+
+@pytest.mark.asyncio
+async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis):
+    message = MagicMock()
+    message.chat.id = -100123456789
+    message.reply = AsyncMock()
+
+    # 第一次呼叫：回复友好提示
+    await handle_inactive_group_prompt(message=message, redis_client=fake_redis)
+    assert message.reply.await_count == 1
+    reply_text = message.reply.await_args.args[0]
+    assert "未激活" in reply_text
+
+    # 冷却期内再次呼叫：不再回复
+    await handle_inactive_group_prompt(message=message, redis_client=fake_redis)
+    assert message.reply.await_count == 1
