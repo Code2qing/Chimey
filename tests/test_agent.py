@@ -458,3 +458,52 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
             last_msg = final_kwargs["messages"][-1]
             assert last_msg["role"] == "system"
             assert "已达到最大查询步数" in last_msg["content"]
+
+
+def _make_usage(prompt=1000, completion=50, cached=800):
+    usage = MagicMock()
+    usage.prompt_tokens = prompt
+    usage.completion_tokens = completion
+    details = MagicMock()
+    details.cached_tokens = cached
+    usage.prompt_tokens_details = details
+    return usage
+
+
+def test_get_cached_tokens():
+    from src.services.agent import _get_cached_tokens
+
+    # 标准位置有值
+    assert _get_cached_tokens(MagicMock(usage=_make_usage(cached=800))) == 800
+    # 无 details
+    assert _get_cached_tokens(MagicMock(usage=MagicMock(prompt_tokens_details=None))) == 0
+    # 无 usage
+    assert _get_cached_tokens(MagicMock(usage=None)) == 0
+    # cached 为 None
+    assert _get_cached_tokens(MagicMock(usage=_make_usage(cached=None))) == 0
+
+
+@pytest.mark.asyncio
+async def test_agent_logs_cached_tokens_per_call(caplog):
+    """每次 LLM 调用的缓存命中数打进日志；汇总行含 cached 总数"""
+    import logging
+
+    mock_session = AsyncMock()
+    resp = _make_text_response("你好呀。", finish_reason="stop")
+    resp.usage = _make_usage(prompt=1000, completion=50, cached=800)
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=resp)):
+        agent = AgentService()
+        with caplog.at_level(logging.INFO, logger="memoflow.agent"):
+            reply = await agent.chat(
+                session=mock_session,
+                chat_id=123,
+                chat_title="Test Chat",
+                timezone_str="Asia/Shanghai",
+                user_query="你好呀",
+                recent_context=[],
+            )
+
+    assert reply == "你好呀。"
+    assert "prompt=1000 (cached=800) completion=50" in caplog.text
+    assert "cached=800" in caplog.text
