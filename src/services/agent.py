@@ -373,13 +373,14 @@ class AgentService:
                 "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
             }
         )
-        # 保留 tools 参数（与循环内完全一致）以命中 prompt 前缀缓存，
-        # 同时用 tool_choice="none" 禁止模型再发起工具调用
+        # final 调用的全部参数必须与循环内一字不差（tools / tool_choice="auto"），
+        # 否则 prompt 前缀缓存失效（实测 tool_choice="none" 会丢缓存）；
+        # 禁止再调工具靠上面追加的 system 指令约束，违抗时由空 content 兜底接住
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "tools": active_tools,
-            "tool_choice": "none",
+            "tool_choice": "auto",
             "api_base": self.api_base,
             "api_key": self.api_key or "sk-dummy",
         }

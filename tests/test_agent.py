@@ -452,9 +452,10 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
             assert reply == "根据已有结果总结如下。"
             assert mock_litellm.call_count == 2
             final_kwargs = mock_litellm.call_args_list[1].kwargs
-            # tools 参数保留（与循环内一致，保 prompt 缓存），但禁止再发起工具调用
+            # final 调用参数与循环内一字不差（tools + tool_choice="auto"），保 prompt 前缀缓存；
+            # 禁止再调工具靠追加的 system 指令约束（实测 tool_choice="none" 会丢缓存）
             assert "tools" in final_kwargs
-            assert final_kwargs["tool_choice"] == "none"
+            assert final_kwargs["tool_choice"] == "auto"
             last_msg = final_kwargs["messages"][-1]
             assert last_msg["role"] == "system"
             assert "已达到最大查询步数" in last_msg["content"]
