@@ -57,11 +57,13 @@ def make_state(scope="agent_flow", key="max_concurrency"):
 async def test_cb_flowctl_menu():
     chat = make_flow_chat()
     cb = make_callback("adm:flowmenu:-1001234567890")
+    mock_state = AsyncMock()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_flowctl_menu(cb, AsyncMock(), chat_repo=mock_repo)
+    await cb_flowctl_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
 
+    mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
     assert "问答流控" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]

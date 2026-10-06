@@ -120,11 +120,13 @@ async def test_cb_proactive_mode_invalid():
 async def test_cb_advanced_config_menu():
     chat = make_proactive_chat()
     cb = make_callback("adm:cfgmenu:-1001234567890")
+    mock_state = AsyncMock()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_advanced_config_menu(cb, AsyncMock(), chat_repo=mock_repo)
+    await cb_advanced_config_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
 
+    mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
     assert "高级配置" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]

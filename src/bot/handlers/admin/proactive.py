@@ -96,9 +96,11 @@ async def cb_proactive_mode(
 @admin_router.callback_query(F.data.startswith("adm:cfgmenu:"), SuperAdminFilter())
 async def cb_advanced_config_menu(
     callback: CallbackQuery,
+    state: FSMContext,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
 ) -> None:
+    await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
