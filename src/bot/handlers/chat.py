@@ -197,7 +197,7 @@ async def handle_agent_chat(
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得并发锁且在限流阈值内）
+    """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得信号量 permit 且在限流阈值内）
 
     触发条件：群聊中 /ask 命令、@机器人 或 直接回复机器人的发言；且群组 is_active 为 True
     """

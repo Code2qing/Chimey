@@ -16,8 +16,13 @@ from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.services.proactive.state import ProactiveStateManager
 
-from .consts import ADVANCED_CONFIG_ITEMS, PROACTIVE_MODES, QUIET_HOURS_RE
-from .keyboards import _build_cfgmenu_keyboard, _refresh_chat_menu
+from .consts import (
+    ADVANCED_CONFIG_ITEMS,
+    AGENT_FLOW_CONTROL_ITEMS,
+    PROACTIVE_MODES,
+    QUIET_HOURS_RE,
+)
+from .keyboards import _build_cfgmenu_keyboard, _build_flowctl_keyboard, _refresh_chat_menu
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
 
@@ -183,8 +188,10 @@ async def handle_config_value_input(
     data = await state.get_data()
     chat_id = data.get("panel_chat_id")
     key = data.get("config_key")
+    scope = data.get("config_scope", "proactive")
+    items = AGENT_FLOW_CONTROL_ITEMS if scope == "agent_flow" else ADVANCED_CONFIG_ITEMS
 
-    if not chat_id or key not in ADVANCED_CONFIG_ITEMS:
+    if not chat_id or key not in items:
         await state.clear()
         await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
         return
@@ -198,12 +205,22 @@ async def handle_config_value_input(
             reply_to_message_id=message.message_id,
         )
         return  # 保持在输入状态，允许重试
+    if scope == "agent_flow" and key == "max_concurrency" and parsed < 1:
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            "❌ 并发数至少为 1\n请重新发送，或发送 /cancel 取消。",
+            reply_to_message_id=message.message_id,
+        )
+        return  # 保持在输入状态，允许重试
 
-    db_field, label, _hint = ADVANCED_CONFIG_ITEMS[key]
+    db_field, label, _hint = items[key]
     repo = chat_repo or default_chat_repo
     r = redis_client or get_redis_client()
 
-    if key == "quiet_hours" and parsed is None:
+    if scope == "agent_flow":
+        await repo.update_agent_flow_control(session, chat_id=chat_id, **{db_field: parsed})
+    elif key == "quiet_hours" and parsed is None:
         # 清除免打扰时段
         await repo.update_proactive_config(session, chat_id=chat_id, proactive_quiet_hours=None)
     else:
@@ -217,11 +234,17 @@ async def handle_config_value_input(
     await safe_send_message(bot, message.chat.id, f"✅ **{label}** 已更新为 `{display}`。")
     chat = await repo.get_chat(session, chat_id)
     if chat:
+        if scope == "agent_flow":
+            menu_title = "🚦 **问答流控配置**"
+            menu_keyboard = _build_flowctl_keyboard(chat, chat_id)
+        else:
+            menu_title = "🔧 **主动讨论高级配置**"
+            menu_keyboard = _build_cfgmenu_keyboard(chat, chat_id)
         await bot.send_message(
             chat_id=message.chat.id,
-            text=markdown_to_telegram_html("🔧 **主动讨论高级配置**"),
+            text=markdown_to_telegram_html(menu_title),
             parse_mode="HTML",
-            reply_markup=_build_cfgmenu_keyboard(chat, chat_id),
+            reply_markup=menu_keyboard,
         )
 
 

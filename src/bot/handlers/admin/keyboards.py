@@ -5,7 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.repositories import ChatRepository
 
-from .consts import ADVANCED_CONFIG_ITEMS, PROACTIVE_MODES, TZ_PRESETS
+from .consts import (
+    ADVANCED_CONFIG_ITEMS,
+    AGENT_FLOW_CONTROL_ITEMS,
+    PROACTIVE_MODES,
+    TZ_PRESETS,
+)
 from .utils import _edit_panel, _get_chat_or_alert
 
 
@@ -89,6 +94,7 @@ def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=pro_btn, callback_data=f"adm:pro_toggle:{cid}")],
             mode_row,
             [InlineKeyboardButton(text="🔧 高级配置", callback_data=f"adm:cfgmenu:{cid}")],
+            [InlineKeyboardButton(text="🚦 问答流控", callback_data=f"adm:flowmenu:{cid}")],
             [
                 InlineKeyboardButton(text="📊 记忆统计", callback_data=f"adm:stats:{cid}"),
                 InlineKeyboardButton(text="📈 主动统计", callback_data=f"adm:pstats:{cid}"),
@@ -127,6 +133,32 @@ def _build_cfgmenu_keyboard(chat, chat_id: int) -> InlineKeyboardMarkup:
     )
     buttons.append([InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _build_flowctl_keyboard(chat, chat_id: int) -> InlineKeyboardMarkup:
+    """构建 Agent 问答流控配置菜单"""
+    buttons = []
+    for key, (db_field, label, _hint) in AGENT_FLOW_CONTROL_ITEMS.items():
+        current = getattr(chat, db_field, None)
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{label}：{current if current is not None else '未设置'}",
+                    callback_data=f"adm:flow:{chat_id}:{key}",
+                )
+            ]
+        )
+    buttons.append([InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _render_flowctl_text(chat) -> str:
+    return (
+        "🚦 **问答流控配置**\n\n"
+        f"并发问答数：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
+        f"24h 问答上限：`{chat.agent_daily_limit}`（滚动 24 小时内问答次数上限）\n\n"
+        "点击下方按钮修改，并发数至少为 1。"
+    )
 
 
 async def _refresh_chat_menu(

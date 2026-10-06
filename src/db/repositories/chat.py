@@ -142,6 +142,23 @@ class ChatRepository(BaseRepository[Chat]):
             return
         await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
 
+    async def update_agent_flow_control(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        title: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """更新群组 Agent 问答流控配置 (agent_max_concurrency, agent_daily_limit)，安全保留已有有效标题"""
+        allowed_keys = {
+            "agent_max_concurrency",
+            "agent_daily_limit",
+        }
+        filtered = {k: v for k, v in kwargs.items() if k in allowed_keys}
+        if not filtered:
+            return
+        await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
+
     async def increment_negative_feedback(
         self,
         session: AsyncSession,

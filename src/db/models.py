@@ -57,6 +57,9 @@ class Chat(Base):
         String(16), default="bot", nullable=False
     )  # 消息导入源: 'bot' (默认) 或 'userbot'
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Agent 问答流控：群级并发数与 24h 窗口限额（均可在管理面板按群配置）
+    agent_max_concurrency: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    agent_daily_limit: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     # AI 主动加入群聊讨论 (Proactive Chat) 配置
     proactive_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     proactive_mode: Mapped[str] = mapped_column(String(32), default="all", nullable=False)

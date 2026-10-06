@@ -2,7 +2,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.bot.utils.throttler import AgentExecutionGuard, rate_limit_and_lock
+from src.bot.utils.throttler import (
+    AgentExecutionGuard,
+    _resolve_chat_flow_control,
+    rate_limit_and_lock,
+)
+
+SEM_KEY = "tg:sem:chat:123"
 
 
 @pytest.mark.asyncio
@@ -15,31 +21,67 @@ async def test_agent_execution_guard_normal_allowed(fake_redis):
     async with guard:
         assert guard.allowed is True
         assert guard.reject_reason is None
-        # 验证分布式锁已在 Redis 中设置
-        lock_val = await fake_redis.get(f"tg:lock:chat:{chat_id}")
-        assert lock_val is not None
+        # 验证信号量 permit 已在 Redis ZSET 中占用
+        permits = fake_redis.sorted_sets.get(SEM_KEY, {})
+        assert len(permits) == 1
 
-    # 退出上下文管理器后，分布式锁已被安全释放
-    released_val = await fake_redis.get(f"tg:lock:chat:{chat_id}")
-    assert released_val is None
+    # 退出上下文管理器后，permit 已被释放
+    permits = fake_redis.sorted_sets.get(SEM_KEY, {})
+    assert len(permits) == 0
 
 
 @pytest.mark.asyncio
-async def test_agent_execution_guard_concurrency_lock_rejected(fake_redis):
+async def test_agent_execution_guard_semaphore_default_two(fake_redis):
+    """默认并发数为 2：前两个放行，第三个被拒"""
     chat_id = 123
-    user_id_1 = 456
-    user_id_2 = 789
+    guards = [AgentExecutionGuard(fake_redis, chat_id, 456 + i) for i in range(3)]
 
-    guard1 = AgentExecutionGuard(fake_redis, chat_id, user_id_1)
-    guard2 = AgentExecutionGuard(fake_redis, chat_id, user_id_2)
+    async with guards[0]:
+        assert guards[0].allowed is True
+        async with guards[1]:
+            assert guards[1].allowed is True
+            async with guards[2]:
+                assert guards[2].allowed is False
+                assert "已达上限" in guards[2].reject_reason
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_semaphore_custom_one(fake_redis):
+    """max_concurrency=1 时退化为旧二元锁行为"""
+    chat_id = 123
+    guard1 = AgentExecutionGuard(fake_redis, chat_id, 456, max_concurrency=1)
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, 789, max_concurrency=1)
 
     async with guard1:
         assert guard1.allowed is True
-
-        # 当 guard1 仍在执行中时，群内另一个提问 guard2 尝试执行
         async with guard2:
             assert guard2.allowed is False
-            assert "正在检索思考上一个问题" in guard2.reject_reason
+            assert "已达上限" in guard2.reject_reason
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_semaphore_released_on_exit(fake_redis):
+    """permit 释放后，新的 guard 可重新占用"""
+    chat_id = 123
+    async with AgentExecutionGuard(fake_redis, chat_id, 456, max_concurrency=1):
+        pass
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, 789, max_concurrency=1)
+    async with guard2:
+        assert guard2.allowed is True
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_daily_limit(fake_redis):
+    """群级 24h 窗口：daily_limit=1 时第二次被拒"""
+    chat_id = 123
+    guard1 = AgentExecutionGuard(fake_redis, chat_id, 456, daily_limit=1)
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, 789, daily_limit=1)
+
+    async with guard1:
+        assert guard1.allowed is True
+    async with guard2:
+        assert guard2.allowed is False
+        assert "24 小时内问答次数已达上限" in guard2.reject_reason
 
 
 @pytest.mark.asyncio
@@ -47,7 +89,7 @@ async def test_agent_execution_guard_rate_limit_exceeded(fake_redis):
     chat_id = 123
     user_id = 456
 
-    # 模拟该用户在滑动窗口内已达到 5 次上限
+    # 模拟该用户在滑动窗口内已达到上限
     guard = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=1)
 
     # 模拟 redis pipeline execute 返回的计数 >= rate_limit_count
@@ -58,6 +100,40 @@ async def test_agent_execution_guard_rate_limit_exceeded(fake_redis):
     async with guard:
         assert guard.allowed is False
         assert "您提问过于频繁" in guard.reject_reason
+
+
+@pytest.mark.asyncio
+async def test_resolve_chat_flow_control_defaults():
+    """无 session/chat_repo 时回退默认值"""
+    max_c, daily = await _resolve_chat_flow_control({}, 123)
+    assert (max_c, daily) == (2, 60)
+
+
+@pytest.mark.asyncio
+async def test_resolve_chat_flow_control_from_db():
+    """从 DB 读取群配置"""
+    chat = MagicMock()
+    chat.agent_max_concurrency = 5
+    chat.agent_daily_limit = 100
+    repo = MagicMock()
+    repo.get_chat = AsyncMock(return_value=chat)
+
+    max_c, daily = await _resolve_chat_flow_control(
+        {"session": MagicMock(), "chat_repo": repo}, 123
+    )
+    assert (max_c, daily) == (5, 100)
+
+
+@pytest.mark.asyncio
+async def test_resolve_chat_flow_control_db_error_fail_open():
+    """DB 异常时 fail-open 回退默认值"""
+    repo = MagicMock()
+    repo.get_chat = AsyncMock(side_effect=RuntimeError("db down"))
+
+    max_c, daily = await _resolve_chat_flow_control(
+        {"session": MagicMock(), "chat_repo": repo}, 123
+    )
+    assert (max_c, daily) == (2, 60)
 
 
 @pytest.mark.asyncio
@@ -74,19 +150,20 @@ async def test_rate_limit_and_lock_decorator_success(fake_redis):
     assert res == "executed"
     mock_func.assert_called_once_with(msg)
 
-    # 退出后锁被释放
-    lock = await fake_redis.get("tg:lock:chat:999")
-    assert lock is None
+    # 退出后信号量 permit 被释放
+    permits = fake_redis.sorted_sets.get("tg:sem:chat:999", {})
+    assert len(permits) == 0
 
 
 @pytest.mark.asyncio
 async def test_rate_limit_and_lock_decorator_rejected(fake_redis):
-    """测试 @rate_limit_and_lock 装饰器命中锁互斥时被拦截，目标函数不执行"""
+    """测试 @rate_limit_and_lock 装饰器信号量占满时被拦截，目标函数不执行"""
     mock_func = AsyncMock(return_value="executed")
     decorated = rate_limit_and_lock(redis_client=fake_redis)(mock_func)
 
-    # 预设锁已被占用
-    await fake_redis.set("tg:lock:chat:999", "other_token")
+    # 预占满信号量（默认 2 并发）
+    sem_key = "tg:sem:chat:999"
+    fake_redis.sorted_sets[sem_key] = {"tok1": 9999999999.0, "tok2": 9999999999.0}
 
     msg = MagicMock()
     msg.chat.id = 999
@@ -99,4 +176,4 @@ async def test_rate_limit_and_lock_decorator_rejected(fake_redis):
     mock_func.assert_not_called()
     # 给用户回复了等待提示
     msg.reply.assert_called_once()
-    assert "正在检索思考上一个问题" in msg.reply.call_args[0][0]
+    assert "已达上限" in msg.reply.call_args[0][0]
