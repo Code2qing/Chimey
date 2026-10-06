@@ -216,7 +216,6 @@ async def handle_config_value_input(
 
     db_field, label, _hint = items[key]
     repo = chat_repo or default_chat_repo
-    r = redis_client or get_redis_client()
 
     if scope == "agent_flow":
         await repo.update_agent_flow_control(session, chat_id=chat_id, **{db_field: parsed})
@@ -224,6 +223,7 @@ async def handle_config_value_input(
         # 清除免打扰时段
         await repo.update_proactive_config(session, chat_id=chat_id, proactive_quiet_hours=None)
     else:
+        r = redis_client or get_redis_client()
         await set_chat_proactive_config(
             r, session, chat_id=chat_id, chat_repo=repo, **{db_field: parsed}
         )

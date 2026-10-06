@@ -85,6 +85,15 @@ async def test_agent_execution_guard_daily_limit(fake_redis):
 
 
 @pytest.mark.asyncio
+async def test_agent_execution_guard_daily_limit_zero_disables(fake_redis):
+    """daily_limit=0 表示禁用本群问答：直接拒绝"""
+    guard = AgentExecutionGuard(fake_redis, 123, 456, daily_limit=0)
+    async with guard:
+        assert guard.allowed is False
+        assert "24 小时内问答次数已达上限" in guard.reject_reason
+
+
+@pytest.mark.asyncio
 async def test_agent_execution_guard_rate_limit_exceeded(fake_redis):
     chat_id = 123
     user_id = 456

@@ -57,6 +57,6 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     "daily_limit": (
         "agent_daily_limit",
         "24h 问答上限",
-        "请输入该群 24 小时内问答上限次数（整数，默认 60）",
+        "请输入该群 24 小时内问答上限次数（整数，默认 60；填 0 则禁用本群问答）",
     ),
 }
