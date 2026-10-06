@@ -46,3 +46,17 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
 }
 
 QUIET_HOURS_RE = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+
+# Agent 问答流控配置项：面板键名 -> (数据库字段名, 显示名, 输入提示)
+AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
+    "max_concurrency": (
+        "agent_max_concurrency",
+        "并发问答数",
+        "请输入该群同时进行的问答上限（整数，至少为 1，默认 2）",
+    ),
+    "daily_limit": (
+        "agent_daily_limit",
+        "24h 问答上限",
+        "请输入该群 24 小时内问答上限次数（整数，默认 60；填 0 则禁用本群问答）",
+    ),
+}

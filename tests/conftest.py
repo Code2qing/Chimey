@@ -75,6 +75,32 @@ class FakeRedis:
         return pipe
 
     async def eval(self, script: str, numkeys: int, *args):
+        # 按脚本标记分发：信号量占用 / 信号量释放 / 24h 滑动窗口（真实 ZSET 语义）
+        if "tg-sem-acquire" in script:
+            key, now, ttl, limit, token = args[0], float(args[1]), float(args[2]), int(args[3]), args[4]
+            zset = self.sorted_sets.setdefault(key, {})
+            for m, s in list(zset.items()):
+                if s <= now:
+                    del zset[m]
+            if len(zset) < limit:
+                zset[token] = now + ttl
+                return 1
+            return 0
+        if "tg-sem-release" in script:
+            key, token = args[0], args[1]
+            zset = self.sorted_sets.get(key, {})
+            return 1 if zset.pop(token, None) is not None else 0
+        if "tg-daily-allow" in script:
+            key, now, window, limit, member = args[0], float(args[1]), float(args[2]), int(args[3]), args[4]
+            zset = self.sorted_sets.setdefault(key, {})
+            for m, s in list(zset.items()):
+                if s <= now - window:
+                    del zset[m]
+            if len(zset) < limit:
+                zset[member] = now
+                return 1
+            return 0
+        # 旧二元锁释放脚本（兼容）
         if len(args) >= 2:
             key, token = args[0], args[1]
             if self.data.get(key) == token:
