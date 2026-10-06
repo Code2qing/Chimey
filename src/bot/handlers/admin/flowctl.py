@@ -19,10 +19,12 @@ from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 @admin_router.callback_query(F.data.startswith("adm:flowmenu:"), SuperAdminFilter())
 async def cb_flowctl_menu(
     callback: CallbackQuery,
+    state: FSMContext,
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
 ) -> None:
-    """进入 Agent 问答流控配置菜单"""
+    """进入 Agent 问答流控配置菜单；顺带清理可能残留的文本输入状态"""
+    await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
