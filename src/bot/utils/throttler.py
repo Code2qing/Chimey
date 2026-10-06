@@ -8,6 +8,7 @@ import redis.asyncio as aioredis
 from aiogram.types import Message
 
 from src.db.redis import get_redis_client
+from src.db.repositories import chat_repo as default_chat_repo
 
 # Agent 问答流控默认值（DB 未配置 / 群组无记录 / DB 不可用时的回退）
 DEFAULT_MAX_CONCURRENCY = 2
@@ -155,12 +156,16 @@ class AgentExecutionGuard:
 
 
 async def _resolve_chat_flow_control(kwargs: dict, chat_id: int) -> tuple[int, int]:
-    """从 DB 读取群级流控配置；群无记录 / 字段缺失 / DB 不可用时回退默认值（fail-open）。"""
+    """从 DB 读取群级流控配置；群无记录 / 字段缺失 / DB 不可用时回退默认值（fail-open）。
+
+    注意：aiogram DI 并不注入 chat_repo（dispatcher 只注入 session），
+    因此沿用全仓库惯例 `chat_repo or default_chat_repo`，否则按群配置永远读不到。
+    """
     try:
         session = kwargs.get("session")
-        chat_repo = kwargs.get("chat_repo")
-        if session is None or chat_repo is None:
+        if session is None:
             return DEFAULT_MAX_CONCURRENCY, DEFAULT_DAILY_LIMIT
+        chat_repo = kwargs.get("chat_repo") or default_chat_repo
         chat = await chat_repo.get_chat(session, chat_id)
         if chat is None:
             return DEFAULT_MAX_CONCURRENCY, DEFAULT_DAILY_LIMIT

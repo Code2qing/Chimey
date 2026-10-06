@@ -113,9 +113,30 @@ async def test_agent_execution_guard_rate_limit_exceeded(fake_redis):
 
 @pytest.mark.asyncio
 async def test_resolve_chat_flow_control_defaults():
-    """无 session/chat_repo 时回退默认值"""
+    """无 session 时回退默认值"""
     max_c, daily = await _resolve_chat_flow_control({}, 123)
     assert (max_c, daily) == (2, 60)
+
+
+@pytest.mark.asyncio
+async def test_resolve_chat_flow_control_no_repo_in_kwargs_uses_default_repo(monkeypatch):
+    """生产环境 aiogram DI 不注入 chat_repo：仅凭 session 也必须经 default_chat_repo 读到群配置。
+
+    回归测试：此前实现中 chat_repo=None 直接回退默认值，导致按群配置永远不生效。
+    """
+    import src.bot.utils.throttler as throttler_mod
+
+    chat = MagicMock()
+    chat.agent_max_concurrency = 3
+    chat.agent_daily_limit = 1
+    repo = MagicMock()
+    repo.get_chat = AsyncMock(return_value=chat)
+    monkeypatch.setattr(throttler_mod, "default_chat_repo", repo)
+
+    # kwargs 里只有 session（生产环境真实情况），没有 chat_repo
+    max_c, daily = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
+    assert (max_c, daily) == (3, 1)
+    repo.get_chat.assert_called_once()
 
 
 @pytest.mark.asyncio
