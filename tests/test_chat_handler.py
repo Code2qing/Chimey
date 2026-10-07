@@ -356,3 +356,50 @@ async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
     text = mock_send.call_args.args[2]
     assert "用法" in text
     assert "/ask" in text
+
+
+def _make_empty_query_message(msg_id=1001):
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = msg_id
+    message.text = "@test_bot"  # 清理 mention 后为空
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+    return message
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
+    """空消息用法说明按群+用户 30s 冷却：冷却期内不再重复发送，且全程不消耗配额"""
+    mock_agent_svc = AsyncMock()
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
+        await handle_agent_chat(
+            message=_make_empty_query_message(1001),
+            session=AsyncMock(),
+            agent_service=mock_agent_svc,
+            memory_service=AsyncMock(),
+            chat_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+        await handle_agent_chat(
+            message=_make_empty_query_message(1002),
+            session=AsyncMock(),
+            agent_service=mock_agent_svc,
+            memory_service=AsyncMock(),
+            chat_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+
+    # 只发送一次用法说明
+    assert mock_send.call_count == 1
+    mock_agent_svc.chat.assert_not_called()
+    # 未消耗任何配额：用户级窗口与 24h 窗口均无计数
+    assert await fake_redis.zcard("tg:ratelimit:-100123456789:101") == 0
+    assert await fake_redis.zcard("tg:ratelimit:daily:-100123456789") == 0
