@@ -12,6 +12,7 @@ from src.bot.handlers.admin.entry import (
     cmd_proxy_chat,
     cmd_user_start,
 )
+from src.bot.handlers.admin.keyboards import _render_chat_menu_text
 from src.bot.handlers.admin.panel import (
     cb_chat_menu,
     cb_panel_groups,
@@ -23,7 +24,6 @@ from src.bot.handlers.admin.panel import (
 from src.bot.handlers.admin.proactive import _parse_config_value, handle_config_value_input
 from src.bot.handlers.admin.prompt import cb_prompt_clear, cb_prompt_input, handle_prompt_input
 from src.bot.handlers.admin.proxy import cb_select_proxy_chat, handle_proxy_chat_message
-from src.bot.handlers.admin.stats import cb_chat_stats
 from src.bot.handlers.admin.timezone import (
     cb_set_timezone,
     cb_timezone_custom,
@@ -58,6 +58,8 @@ def make_chat(
     c.proactive_max_daily_banter = 3
     c.proactive_quiet_hours = "01:00-08:00"
     c.proactive_negative_feedback_count = 0
+    c.agent_max_concurrency = 2
+    c.agent_daily_limit = 60
     return c
 
 
@@ -181,12 +183,21 @@ async def test_cb_panel_groups_empty():
 
 
 @pytest.mark.asyncio
-async def test_cb_chat_menu_renders_summary():
+async def test_cb_chat_menu_renders_summary(monkeypatch):
     chat = make_chat()
     cb = make_callback("adm:menu:-100456")
     mock_state = AsyncMock()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 150, "chunk_count": 6}
+
+    async def fake_flow_stats(redis_client, chat_id):
+        assert chat_id == -100456
+        return {"sem_in_use": 1, "daily_used": 5}
+
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.keyboards.get_flow_control_stats", fake_flow_stats
+    )
 
     await cb_chat_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
 
@@ -194,6 +205,12 @@ async def test_cb_chat_menu_renders_summary():
     assert "群组设置" in text
     assert "测试群" in text
     assert "🟢 已启用" in text
+    # 记忆统计已并入群设置面板
+    assert "记忆消息" in text and "150" in text
+    assert "长期分块" in text and "6" in text
+    # 流控实时统计已并入群设置面板
+    assert "问答流控" in text
+    assert "1/2" in text and "5/60" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "adm:toggle_active:-100456" in callbacks
@@ -203,8 +220,21 @@ async def test_cb_chat_menu_renders_summary():
     assert "adm:pro_toggle:-100456" in callbacks
     assert "adm:pmode:-100456:all" in callbacks
     assert "adm:cfgmenu:-100456" in callbacks
-    assert "adm:stats:-100456" in callbacks
     assert "adm:pstats:-100456" in callbacks
+    assert "adm:stats:-100456" not in callbacks  # 记忆统计按钮已移除，信息并入面板
+
+
+def test_render_chat_menu_text_daily_limit_zero_shows_disabled():
+    """daily_limit=0 时流控行显示"已禁用"而非 0/0"""
+    chat = make_chat()
+    chat.agent_daily_limit = 0
+    text = _render_chat_menu_text(
+        chat,
+        mem_stats={"message_count": 10, "chunk_count": 2},
+        flow_stats={"sem_in_use": 0, "daily_used": 0},
+    )
+    assert "问答流控" in text
+    assert "已禁用" in text
 
 
 @pytest.mark.asyncio
@@ -368,7 +398,7 @@ async def test_cb_timezone_custom_enters_fsm():
 
 
 @pytest.mark.asyncio
-async def test_handle_custom_timezone_input_valid(mock_bot):
+async def test_handle_custom_timezone_input_valid(mock_bot, monkeypatch):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -381,6 +411,10 @@ async def test_handle_custom_timezone_input_valid(mock_bot):
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.keyboards.get_flow_control_stats",
+        AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
+    )
 
     await handle_custom_timezone_input(message, mock_state, mock_session, chat_repo=mock_repo)
 
@@ -429,7 +463,7 @@ async def test_cb_prompt_input_enters_fsm():
 
 
 @pytest.mark.asyncio
-async def test_handle_prompt_input(mock_bot):
+async def test_handle_prompt_input(mock_bot, monkeypatch):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -442,6 +476,10 @@ async def test_handle_prompt_input(mock_bot):
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.keyboards.get_flow_control_stats",
+        AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
+    )
 
     await handle_prompt_input(message, mock_state, mock_session, chat_repo=mock_repo)
 
@@ -538,33 +576,6 @@ async def test_handle_config_value_input_invalid_stays(mock_bot):
     mock_repo.update_proactive_config.assert_not_called()
     mock_state.clear.assert_not_called()
     assert "请输入整数" in mock_bot.send_message.call_args.kwargs["text"]
-
-
-# ---------------------------------------------------------------------------
-# 记忆统计面板
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_cb_chat_stats():
-    cb = make_callback("adm:stats:-100456")
-    mock_session = AsyncMock()
-    chat = make_chat(title="测试群")
-    mock_repo = AsyncMock()
-    mock_repo.get_chat_stats.return_value = {
-        "chat": chat,
-        "message_count": 150,
-        "chunk_count": 6,
-    }
-
-    await cb_chat_stats(cb, mock_session, chat_repo=mock_repo)
-
-    text = cb.message.edit_text.call_args.args[0]
-    assert "群组记忆统计" in text
-    assert "150" in text
-    assert "🟢 已启用" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    assert kb.inline_keyboard[0][0].callback_data == "adm:menu:-100456"
 
 
 # ---------------------------------------------------------------------------

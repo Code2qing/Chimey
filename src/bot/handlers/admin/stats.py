@@ -1,4 +1,4 @@
-"""群组统计查看：记忆统计与主动讨论统计（面板内展示）。"""
+"""群组统计查看：主动讨论统计（面板内展示）。"""
 
 import redis.asyncio as aioredis
 from aiogram import F
@@ -21,40 +21,6 @@ def _back_to_menu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")]
         ]
     )
-
-
-@admin_router.callback_query(F.data.startswith("adm:stats:"), SuperAdminFilter())
-async def cb_chat_stats(
-    callback: CallbackQuery,
-    session: AsyncSession,
-    chat_repo: ChatRepository | None = None,
-) -> None:
-    chat_id = _parse_cb_chat_id(callback.data)
-    if chat_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
-        return
-    repo = chat_repo or default_chat_repo
-    stats = await repo.get_chat_stats(session, chat_id)
-    chat_rec = stats.get("chat")
-    msg_count = stats.get("message_count", 0)
-    chunk_count = stats.get("chunk_count", 0)
-
-    if not chat_rec:
-        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
-        return
-
-    text = (
-        f"📊 **群组记忆统计 (`{chat_id}`)**\n\n"
-        f"- **群组标题**：{chat_rec.title or '未知群组'}\n"
-        f"- **运行状态**：{'🟢 已启用' if chat_rec.is_active else '🔴 未启用'}\n"
-        f"- **当前时区**：`{chat_rec.timezone}`\n"
-        f"- **导入来源**：`{chat_rec.ingestion_source}`\n"
-        f"- **自定义人设**：{'已启用' if chat_rec.system_prompt else '未设置 (使用默认)'}\n"
-        f"- **已记忆消息总数**：`{msg_count}` 条\n"
-        f"- **长期分块记忆数**：`{chunk_count}` 块"
-    )
-    await _edit_panel(callback, text, _back_to_menu_keyboard(chat_id))
-    await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:pstats:"), SuperAdminFilter())

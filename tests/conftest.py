@@ -111,6 +111,28 @@ class FakeRedis:
     async def aclose(self):
         pass
 
+    # ZSET 直调（真实语义）：供 get_flow_control_stats 等面板统计读取
+    async def zadd(self, key: str, mapping: dict):
+        zset = self.sorted_sets.setdefault(key, {})
+        added = 0
+        for member, score in mapping.items():
+            if member not in zset:
+                added += 1
+            zset[member] = float(score)
+        return added
+
+    async def zremrangebyscore(self, key: str, min_score, max_score):
+        zset = self.sorted_sets.get(key, {})
+        removed = 0
+        for member, score in list(zset.items()):
+            if float(min_score) <= score <= float(max_score):
+                del zset[member]
+                removed += 1
+        return removed
+
+    async def zcard(self, key: str):
+        return len(self.sorted_sets.get(key, {}))
+
 
 @pytest.fixture
 def fake_redis():

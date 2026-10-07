@@ -1,5 +1,7 @@
 import asyncio
+import functools
 import re
+from collections.abc import Callable
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -88,6 +90,79 @@ async def check_and_handle_negative_feedback(
     return True
 
 chat_router = Router(name="chat_router")
+
+
+AGENT_USAGE_TEXT = (
+    "👋 请直接告诉我你的问题。\n\n"
+    "用法：\n"
+    "- @我 + 问题\n"
+    "- /ask + 问题\n"
+    "- 直接回复我的消息提问"
+)
+# 空消息用法说明冷却（秒）：按“群+用户”去重，避免空 @ 刷屏
+EMPTY_USAGE_COOLDOWN_SECONDS = 30
+
+
+def empty_query_short_circuit():
+    """空消息短路装饰器（必须位于 @rate_limit_and_lock 外层）。
+
+    @/命令无内容时直接返回用法说明，完全不进入流控守卫：
+    不消耗用户级/群级任何配额、不调 Agent（省 token）。
+    用法说明按“群+用户”做短冷却防刷。
+    """
+
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            message: Message | None = None
+            # 与 throttler 一致的鸭子类型判断：测试中 message 常为 MagicMock
+            def _is_msg(obj: Any) -> bool:
+                return isinstance(obj, Message) or (
+                    hasattr(obj, "chat") and hasattr(obj, "from_user")
+                )
+
+            for arg in args:
+                if _is_msg(arg):
+                    message = arg  # type: ignore
+                    break
+            if message is None:
+                kw_msg = kwargs.get("message")
+                if _is_msg(kw_msg):
+                    message = kw_msg  # type: ignore
+            if message is None:
+                return await func(*args, **kwargs)
+
+            bot: Bot = message.bot  # type: ignore
+            bot_username = (await bot.get_me()).username
+            user_query = clean_query_text(message.text or message.caption or "", bot_username)
+            if user_query or extract_reply_info(message):
+                return await func(*args, **kwargs)
+
+            # 空消息：冷却期内不重复发送用法说明
+            chat_id = message.chat.id
+            user_id = message.from_user.id if message.from_user else 0
+            try:
+                r = kwargs.get("redis_client") or get_redis_client()
+                should_send = await r.set(
+                    f"tg:empty_usage_cd:{chat_id}:{user_id}",
+                    "1",
+                    ex=EMPTY_USAGE_COOLDOWN_SECONDS,
+                    nx=True,
+                )
+            except Exception:
+                should_send = True  # Redis 不可用时降级为直接发送
+            if should_send:
+                await safe_send_message(
+                    bot,
+                    chat_id,
+                    AGENT_USAGE_TEXT,
+                    reply_to_message_id=message.message_id,
+                )
+            return None
+
+        return wrapper
+
+    return decorator
 
 
 async def _keep_typing_alive(bot: Bot, chat_id: int) -> None:
@@ -188,6 +263,7 @@ async def handle_inactive_group_prompt(
 
 
 @chat_router.message(BotInvocationFilter())
+@empty_query_short_circuit()
 @rate_limit_and_lock()
 async def handle_agent_chat(
     message: Message,
@@ -197,7 +273,7 @@ async def handle_agent_chat(
     chat_repo: ChatRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """核心智能体问答处理器（已通过 @rate_limit_and_lock 守卫，进入函数时已获得信号量 permit 且在限流阈值内）
+    """核心智能体问答处理器（空消息已被 @empty_query_short_circuit 拦截；已通过 @rate_limit_and_lock 守卫，进入函数时已获得信号量 permit 且在限流阈值内）
 
     触发条件：群聊中 /ask 命令、@机器人 或 直接回复机器人的发言；且群组 is_active 为 True
     """
@@ -237,7 +313,9 @@ async def handle_agent_chat(
         if target_reply_info:
             user_query = "你怎么看这条消息？请简要评价或解答。"
         else:
-            user_query = "你好！"
+            # 正常流程下空消息已被外层 empty_query_short_circuit 拦截；
+            # 此处仅作兜底，直接返回（不再发用法说明，避免绕过冷却）
+            return
 
     # 查询群组配置（通过仓储层）
     c_repo = chat_repo or default_chat_repo
