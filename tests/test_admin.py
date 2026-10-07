@@ -12,6 +12,7 @@ from src.bot.handlers.admin.entry import (
     cmd_proxy_chat,
     cmd_user_start,
 )
+from src.bot.handlers.admin.keyboards import _render_chat_menu_text
 from src.bot.handlers.admin.panel import (
     cb_chat_menu,
     cb_panel_groups,
@@ -223,6 +224,19 @@ async def test_cb_chat_menu_renders_summary(monkeypatch):
     assert "adm:stats:-100456" not in callbacks  # 记忆统计按钮已移除，信息并入面板
 
 
+def test_render_chat_menu_text_daily_limit_zero_shows_disabled():
+    """daily_limit=0 时流控行显示"已禁用"而非 0/0"""
+    chat = make_chat()
+    chat.agent_daily_limit = 0
+    text = _render_chat_menu_text(
+        chat,
+        mem_stats={"message_count": 10, "chunk_count": 2},
+        flow_stats={"sem_in_use": 0, "daily_used": 0},
+    )
+    assert "问答流控" in text
+    assert "已禁用" in text
+
+
 @pytest.mark.asyncio
 async def test_cb_panel_root_clears_state():
     cb = make_callback("adm:root")
@@ -384,7 +398,7 @@ async def test_cb_timezone_custom_enters_fsm():
 
 
 @pytest.mark.asyncio
-async def test_handle_custom_timezone_input_valid(mock_bot):
+async def test_handle_custom_timezone_input_valid(mock_bot, monkeypatch):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -397,6 +411,10 @@ async def test_handle_custom_timezone_input_valid(mock_bot):
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.keyboards.get_flow_control_stats",
+        AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
+    )
 
     await handle_custom_timezone_input(message, mock_state, mock_session, chat_repo=mock_repo)
 
@@ -445,7 +463,7 @@ async def test_cb_prompt_input_enters_fsm():
 
 
 @pytest.mark.asyncio
-async def test_handle_prompt_input(mock_bot):
+async def test_handle_prompt_input(mock_bot, monkeypatch):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -458,6 +476,10 @@ async def test_handle_prompt_input(mock_bot):
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.keyboards.get_flow_control_stats",
+        AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
+    )
 
     await handle_prompt_input(message, mock_state, mock_session, chat_repo=mock_repo)
 
