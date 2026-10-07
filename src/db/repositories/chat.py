@@ -197,6 +197,20 @@ class ChatRepository(BaseRepository[Chat]):
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
+    async def get_chat_message_counts(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+    ) -> dict[str, int]:
+        """仅查记忆统计（2 个 COUNT），不重复查 chat 记录"""
+        msg_stmt = select(func.count(Message.id)).where(Message.chat_id == chat_id)
+        msg_count = (await session.execute(msg_stmt)).scalar() or 0
+
+        chunk_stmt = select(func.count(DialogueChunk.id)).where(DialogueChunk.chat_id == chat_id)
+        chunk_count = (await session.execute(chunk_stmt)).scalar() or 0
+
+        return {"message_count": msg_count, "chunk_count": chunk_count}
+
     async def get_chat_stats(
         self,
         session: AsyncSession,
@@ -204,15 +218,5 @@ class ChatRepository(BaseRepository[Chat]):
     ) -> dict[str, Any]:
         """获取本群配置与统计数据"""
         chat = await self.get_chat(session, chat_id)
-
-        msg_stmt = select(func.count(Message.id)).where(Message.chat_id == chat_id)
-        msg_count = (await session.execute(msg_stmt)).scalar() or 0
-
-        chunk_stmt = select(func.count(DialogueChunk.id)).where(DialogueChunk.chat_id == chat_id)
-        chunk_count = (await session.execute(chunk_stmt)).scalar() or 0
-
-        return {
-            "chat": chat,
-            "message_count": msg_count,
-            "chunk_count": chunk_count,
-        }
+        counts = await self.get_chat_message_counts(session, chat_id)
+        return {"chat": chat, **counts}

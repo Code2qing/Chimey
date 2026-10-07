@@ -189,7 +189,7 @@ async def test_cb_chat_menu_renders_summary(monkeypatch):
     mock_state = AsyncMock()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
-    mock_repo.get_chat_stats.return_value = {"message_count": 150, "chunk_count": 6}
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 150, "chunk_count": 6}
 
     async def fake_flow_stats(redis_client, chat_id):
         assert chat_id == -100456

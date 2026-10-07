@@ -93,15 +93,17 @@ async def _get_chat_menu_parts(
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None = None,
+    chat=None,
 ) -> tuple:
     """组装群组设置面板所需数据：返回 (chat, 面板文本)。
 
     附带记忆统计与问答流控实时统计；Redis 不可用时流控统计降级为不展示。
+    传入已查好的 chat 可避免重复查询。
     """
-    chat = await repo.get_chat(session, chat_id)
+    chat = chat or await repo.get_chat(session, chat_id)
     if not chat:
         return None, None
-    mem_stats = await repo.get_chat_stats(session, chat_id)
+    mem_stats = await repo.get_chat_message_counts(session, chat_id)
     try:
         r = redis_client or get_redis_client()
         flow_stats = await get_flow_control_stats(r, chat_id)
@@ -219,7 +221,7 @@ async def _refresh_chat_menu(
     chat = await _get_chat_or_alert(callback, session, chat_id, repo)
     if not chat:
         return
-    _, text = await _get_chat_menu_parts(session, chat_id, repo, redis_client)
+    _, text = await _get_chat_menu_parts(session, chat_id, repo, redis_client, chat=chat)
     await _edit_panel(callback, text, _build_chat_menu_keyboard(chat))
 
 
