@@ -318,3 +318,41 @@ async def test_handle_inactive_group_prompt_with_admin_contact(fake_redis):
         await handle_inactive_group_prompt(message=message2, bot=bot, redis_client=fake_redis)
     sent_text = mock_send.await_args.kwargs["text"]
     assert "BOT 管理员 @boss" in sent_text and "@@boss" not in sent_text
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
+    """空 @ / 空命令不再兜底“你好！”调 Agent，直接返回用法说明"""
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 1001
+    message.text = "@test_bot"  # 清理 mention 后为空
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_agent_svc = AsyncMock()
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
+        await handle_agent_chat(
+            message=message,
+            session=AsyncMock(),
+            agent_service=mock_agent_svc,
+            memory_service=AsyncMock(),
+            chat_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+
+    # Agent 未被调用（省 token）
+    mock_agent_svc.chat.assert_not_called()
+    # 返回了用法说明
+    mock_send.assert_called_once()
+    text = mock_send.call_args.args[2]
+    assert "用法" in text
+    assert "/ask" in text

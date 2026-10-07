@@ -237,7 +237,18 @@ async def handle_agent_chat(
         if target_reply_info:
             user_query = "你怎么看这条消息？请简要评价或解答。"
         else:
-            user_query = "你好！"
+            # 空 @ / 空命令不调 Agent，直接返回用法说明（此前兜底“你好！”纯浪费 token）
+            await safe_send_message(
+                bot,
+                chat_id,
+                "👋 请直接告诉我你的问题。\n\n"
+                "用法：\n"
+                "- @我 + 问题\n"
+                "- /ask + 问题\n"
+                "- 直接回复我的消息提问",
+                reply_to_message_id=message.message_id,
+            )
+            return
 
     # 查询群组配置（通过仓储层）
     c_repo = chat_repo or default_chat_repo

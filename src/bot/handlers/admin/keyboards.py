@@ -1,8 +1,15 @@
 """管理员面板键盘与文本渲染。"""
 
+import redis.asyncio as aioredis
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.bot.utils.throttler import (
+    DEFAULT_DAILY_LIMIT,
+    DEFAULT_MAX_CONCURRENCY,
+    get_flow_control_stats,
+)
+from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 
 from .consts import (
@@ -43,7 +50,7 @@ def _build_groups_keyboard(chats: list) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def _render_chat_menu_text(chat) -> str:
+def _render_chat_menu_text(chat, mem_stats: dict | None = None, flow_stats: dict | None = None) -> str:
     active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
     prompt_tag = "已自定义" if chat.system_prompt else "默认"
     proactive_tag = (
@@ -51,15 +58,56 @@ def _render_chat_menu_text(chat) -> str:
         if chat.proactive_enabled
         else "🔴 关闭"
     )
-    return (
-        "⚙️ **群组设置**\n\n"
-        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
-        f"- 运行状态：{active_tag}\n"
-        f"- 时区：`{chat.timezone}`\n"
-        f"- 导入源：`{chat.ingestion_source}`\n"
-        f"- 人设：{prompt_tag}\n"
-        f"- 主动讨论：{proactive_tag}"
-    )
+    lines = [
+        "⚙️ **群组设置**\n",
+        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n",
+        f"- 运行状态：{active_tag}",
+        f"- 时区：`{chat.timezone}`",
+        f"- 导入源：`{chat.ingestion_source}`",
+        f"- 人设：{prompt_tag}",
+        f"- 主动讨论：{proactive_tag}",
+    ]
+    if mem_stats is not None:
+        lines.append(
+            f"- 记忆消息：`{mem_stats.get('message_count', 0)}` 条 / "
+            f"长期分块：`{mem_stats.get('chunk_count', 0)}` 块"
+        )
+    if flow_stats is not None:
+        max_c = chat.agent_max_concurrency or DEFAULT_MAX_CONCURRENCY
+        daily = chat.agent_daily_limit
+        if daily is None:
+            daily = DEFAULT_DAILY_LIMIT
+        if daily == 0:
+            flow_line = f"并发 `{flow_stats['sem_in_use']}/{max_c}` / 24h 问答：已禁用"
+        else:
+            flow_line = (
+                f"并发 `{flow_stats['sem_in_use']}/{max_c}` / "
+                f"24h 已用 `{flow_stats['daily_used']}/{daily}`"
+            )
+        lines.append(f"- 问答流控：{flow_line}")
+    return "\n".join(lines)
+
+
+async def _get_chat_menu_parts(
+    session: AsyncSession,
+    chat_id: int,
+    repo: ChatRepository,
+    redis_client: aioredis.Redis | None = None,
+) -> tuple:
+    """组装群组设置面板所需数据：返回 (chat, 面板文本)。
+
+    附带记忆统计与问答流控实时统计；Redis 不可用时流控统计降级为不展示。
+    """
+    chat = await repo.get_chat(session, chat_id)
+    if not chat:
+        return None, None
+    mem_stats = await repo.get_chat_stats(session, chat_id)
+    try:
+        r = redis_client or get_redis_client()
+        flow_stats = await get_flow_control_stats(r, chat_id)
+    except Exception:
+        flow_stats = None
+    return chat, _render_chat_menu_text(chat, mem_stats=mem_stats, flow_stats=flow_stats)
 
 
 def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
@@ -96,7 +144,6 @@ def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🔧 高级配置", callback_data=f"adm:cfgmenu:{cid}")],
             [InlineKeyboardButton(text="🚦 问答流控", callback_data=f"adm:flowmenu:{cid}")],
             [
-                InlineKeyboardButton(text="📊 记忆统计", callback_data=f"adm:stats:{cid}"),
                 InlineKeyboardButton(text="📈 主动统计", callback_data=f"adm:pstats:{cid}"),
             ],
             [InlineKeyboardButton(text="🔙 返回群组列表", callback_data="adm:groups")],
@@ -166,12 +213,14 @@ async def _refresh_chat_menu(
     session: AsyncSession,
     chat_id: int,
     repo: ChatRepository,
+    redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """操作完成后原地刷新群组设置面板"""
+    """操作完成后原地刷新群组设置面板（含记忆统计与流控实时统计）"""
     chat = await _get_chat_or_alert(callback, session, chat_id, repo)
     if not chat:
         return
-    await _edit_panel(callback, _render_chat_menu_text(chat), _build_chat_menu_keyboard(chat))
+    _, text = await _get_chat_menu_parts(session, chat_id, repo, redis_client)
+    await _edit_panel(callback, text, _build_chat_menu_keyboard(chat))
 
 
 def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:

@@ -1,3 +1,4 @@
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -207,3 +208,24 @@ async def test_rate_limit_and_lock_decorator_rejected(fake_redis):
     # 给用户回复了等待提示
     msg.reply.assert_called_once()
     assert "已达上限" in msg.reply.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_get_flow_control_stats(fake_redis):
+    """流控实时统计：并发占用与 24h 已用计数准确"""
+    from src.bot.utils.throttler import get_flow_control_stats
+
+    chat_id = -100999
+    # 模拟 1 个在用 permit（未过期）+ 1 个已过期 permit
+    now = time.time()
+    await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now + 60}:tok1": now + 60})
+    await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now - 10}:tok0": now - 10})
+    # 模拟 24h 窗口内 2 次 + 窗口外 1 次
+    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 100}:m1": now - 100})
+    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 200}:m2": now - 200})
+    await fake_redis.zadd(
+        f"tg:ratelimit:daily:{chat_id}", {f"{now - 90000}:m0": now - 90000}
+    )
+
+    stats = await get_flow_control_stats(fake_redis, chat_id)
+    assert stats == {"sem_in_use": 1, "daily_used": 2}

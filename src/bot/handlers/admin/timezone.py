@@ -17,8 +17,8 @@ from src.db.repositories import chat_repo as default_chat_repo
 from .keyboards import (
     _build_chat_menu_keyboard,
     _build_tzmenu_keyboard,
+    _get_chat_menu_parts,
     _refresh_chat_menu,
-    _render_chat_menu_text,
 )
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
@@ -133,14 +133,14 @@ async def handle_custom_timezone_input(
     await session.commit()
     await state.clear()
 
-    chat = await repo.get_chat(session, chat_id)
+    chat, menu_text = await _get_chat_menu_parts(session, chat_id, repo)
     await safe_send_message(
         bot, message.chat.id, f"✅ 群组 `{chat_id}` 的时区已更新为 `{tz_str}`。"
     )
     if chat:
         await bot.send_message(
             chat_id=message.chat.id,
-            text=markdown_to_telegram_html(_render_chat_menu_text(chat)),
+            text=markdown_to_telegram_html(menu_text),
             parse_mode="HTML",
             reply_markup=_build_chat_menu_keyboard(chat),
         )

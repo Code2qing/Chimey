@@ -51,6 +51,31 @@ return 0
 """
 
 
+def _sem_key(chat_id: int) -> str:
+    return f"tg:sem:chat:{chat_id}"
+
+
+def _daily_key(chat_id: int) -> str:
+    return f"tg:ratelimit:daily:{chat_id}"
+
+
+async def get_flow_control_stats(
+    redis_client: aioredis.Redis, chat_id: int
+) -> dict[str, int]:
+    """读取群级问答流控实时统计：当前并发占用数、过去 24h 已放行问答次数。
+
+    读取前先清理过期条目，保证计数准确；仅用于管理面板展示。
+    """
+    now = time.time()
+    sem_key = _sem_key(chat_id)
+    daily_key = _daily_key(chat_id)
+    await redis_client.zremrangebyscore(sem_key, 0, now)
+    sem_in_use = await redis_client.zcard(sem_key) or 0
+    await redis_client.zremrangebyscore(daily_key, 0, now - DAILY_LIMIT_WINDOW_SECONDS)
+    daily_used = await redis_client.zcard(daily_key) or 0
+    return {"sem_in_use": int(sem_in_use), "daily_used": int(daily_used)}
+
+
 class AgentExecutionGuard:
     """智能体问答执行守卫（分布式信号量 + 双层滑动窗口限流）
 
@@ -82,10 +107,10 @@ class AgentExecutionGuard:
         self.max_concurrency = max(1, int(max_concurrency or DEFAULT_MAX_CONCURRENCY))
         self.daily_limit = max(0, int(daily_limit if daily_limit is not None else DEFAULT_DAILY_LIMIT))
 
-        self.sem_key = f"tg:sem:chat:{chat_id}"
+        self.sem_key = _sem_key(chat_id)
         self.permit_token = str(uuid.uuid4())
         self.acquired_permit = False
-        self.daily_key = f"tg:ratelimit:daily:{chat_id}"
+        self.daily_key = _daily_key(chat_id)
         self.allowed = False
         self.reject_reason: str | None = None
 
