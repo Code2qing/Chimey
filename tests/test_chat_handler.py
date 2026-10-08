@@ -80,6 +80,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
             current_message_id=1001,
             target_reply_info=None,
             bot_name="Test Bot",
+            image_data_url=None,
         )
 
         # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
@@ -403,3 +404,62 @@ async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
     # 未消耗任何配额：用户级窗口与 24h 窗口均无计数
     assert await fake_redis.zcard("tg:ratelimit:-100123456789:101") == 0
     assert await fake_redis.zcard("tg:ratelimit:daily:-100123456789") == 0
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_with_image(fake_redis):
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 2001
+    message.text = None
+    message.caption = "@test_bot 提取图里的文字"
+    message.photo = [MagicMock(file_id="img_123")]
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Bob", username="bob", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_session = AsyncMock()
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = "识别结果如下"
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])) as mock_send,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch(
+            "src.bot.handlers.chat.extract_and_download_photo",
+            new=AsyncMock(return_value="data:image/jpeg;base64,mockb64"),
+        ),
+    ):
+        await handle_agent_chat(
+            message=message,
+            session=mock_session,
+            agent_service=mock_agent_svc,
+            memory_service=mock_mem_svc,
+            chat_repo=mock_chat_repo,
+            redis_client=fake_redis,
+        )
+
+        mock_send.assert_called_once()
+        mock_agent_svc.chat.assert_called_once_with(
+            session=mock_session,
+            chat_id=-100123456789,
+            chat_title="Test Group",
+            timezone_str="Asia/Shanghai",
+            user_query="提取图里的文字",
+            recent_context=[],
+            custom_system_prompt=None,
+            sender_name="Bob",
+            current_message_id=2001,
+            target_reply_info=None,
+            bot_name="Test Bot",
+            image_data_url="data:image/jpeg;base64,mockb64",
+        )

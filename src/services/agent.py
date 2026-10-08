@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.config import settings
 from src.services.search import HybridSearchService
 from src.services.tools import dispatch_tool_call, get_tools_schema
+from src.services.vision import VisionService, resolve_effective_vision_mode
 from src.services.web_search import WebSearchService
 from src.utils import format_duration
 
@@ -67,6 +68,40 @@ def format_user_query_message(
     return f"{msg_id_prefix}{reply_pointer}{user_query}"
 
 
+async def prepare_agent_user_message(
+    formatted_query: str,
+    image_data_url: str | None,
+    main_model: str,
+    vision_service: VisionService | None = None,
+) -> dict[str, Any]:
+    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)"""
+    if not image_data_url:
+        return {"role": "user", "content": formatted_query}
+
+    mode = resolve_effective_vision_mode(main_model=main_model)
+    if mode == "adapter":
+        svc = vision_service or VisionService()
+        image_content_block = await svc.describe_image(
+            image_data_url, user_query=formatted_query
+        )
+        return {"role": "user", "content": f"{formatted_query}\n\n{image_content_block}"}
+
+    if mode == "direct":
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": formatted_query},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ],
+        }
+
+    unsupported_hint = (
+        "\n\n[系统提示：用户发送了图片，但当前系统配置的主模型为纯文本模型且未配置独立视觉模型，"
+        "无法查看图片内容。请向用户委婉说明无法看图并尝试基于已知文字回答。]"
+    )
+    return {"role": "user", "content": f"{formatted_query}{unsupported_hint}"}
+
+
 class AgentService:
     """Bounded ReAct 智能体核心调度服务
 
@@ -85,6 +120,7 @@ class AgentService:
         search_service: HybridSearchService | None = None,
         enable_web_search: bool = settings.WEB_SEARCH_ENABLED,
         web_search_service: WebSearchService | None = None,
+        vision_service: VisionService | None = None,
     ):
         # LiteLLM Provider 格式防呆：若未带 "/" 且配置了自定义兼容 API Base，自动补全 "openai/"
         if "/" not in model:
@@ -103,6 +139,7 @@ class AgentService:
         self.search_service = search_service
         self.enable_web_search = enable_web_search
         self.web_search_service = web_search_service
+        self.vision_service = vision_service
 
     async def chat(
         self,
@@ -117,6 +154,7 @@ class AgentService:
         current_message_id: int | None = None,
         target_reply_info: dict[str, Any] | None = None,
         bot_name: str = "Memoflow",
+        image_data_url: str | None = None,
     ) -> str:
         try:
             tz = ZoneInfo(timezone_str)
@@ -208,10 +246,17 @@ class AgentService:
             target_reply_info=target_reply_info,
         )
 
+        user_message = await prepare_agent_user_message(
+            formatted_query=formatted_query,
+            image_data_url=image_data_url,
+            main_model=self.model,
+            vision_service=self.vision_service,
+        )
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": base_system_prompt},
             *wrapped_context,
-            {"role": "user", "content": formatted_query},
+            user_message,
         ]
 
         # 跟踪性能与 Token 消耗

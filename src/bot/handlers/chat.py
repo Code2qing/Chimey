@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 from src.bot.utils.chat_status import set_chat_proactive_config
+from src.bot.utils.media import extract_and_download_photo
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
 from src.config import settings
@@ -135,7 +136,9 @@ def empty_query_short_circuit():
             bot: Bot = message.bot  # type: ignore
             bot_username = (await bot.get_me()).username
             user_query = clean_query_text(message.text or message.caption or "", bot_username)
-            if user_query or extract_reply_info(message):
+            photo_list = getattr(message, "photo", None)
+            has_photo = isinstance(photo_list, list) and bool(photo_list)
+            if user_query or extract_reply_info(message) or has_photo:
                 return await func(*args, **kwargs)
 
             # 空消息：冷却期内不重复发送用法说明
@@ -215,6 +218,26 @@ def extract_reply_info(message: Message) -> dict[str, Any] | None:
     }
 
 
+async def resolve_user_query_and_image(
+    bot: Bot,
+    message: Message,
+    bot_username: str | None,
+    target_reply_info: dict[str, Any] | None,
+) -> tuple[str, str | None]:
+    """提取经过清理的用户提问文本，并按需提取图片 Base64 Data URL"""
+    raw_text = message.text or message.caption or ""
+    query = clean_query_text(raw_text, bot_username)
+    image_data_url = await extract_and_download_photo(bot, message)
+    if not query:
+        if image_data_url:
+            query = "请帮我查看并分析这张图片。"
+        elif target_reply_info:
+            query = "你怎么看这条消息？请简要评价或解答。"
+        else:
+            query = "你好！"
+    return query, image_data_url
+
+
 @chat_router.message(BotInvokedInactiveFilter())
 async def handle_inactive_group_prompt(
     message: Message,
@@ -291,8 +314,11 @@ async def handle_agent_chat(
     target_reply_info = extract_reply_info(message)
     target_reply_id = target_reply_info["message_id"] if target_reply_info else None
 
-    user_query = clean_query_text(
-        message.text or message.caption or "", bot_username
+    user_query, image_data_url = await resolve_user_query_and_image(
+        bot=bot,
+        message=message,
+        bot_username=bot_username,
+        target_reply_info=target_reply_info,
     )
 
     # 优先拦截群友针对机器人的明确负反馈（如“闭嘴/别吵/没问你”），触发自适应惩罚静默
@@ -312,11 +338,10 @@ async def handle_agent_chat(
     if not user_query:
         if target_reply_info:
             user_query = "你怎么看这条消息？请简要评价或解答。"
+        elif image_data_url:
+            user_query = "请帮我查看并分析这张图片。"
         else:
-            # 正常流程下空消息已被外层 empty_query_short_circuit 拦截；
-            # 此处仅作兜底，直接返回（不再发用法说明，避免绕过冷却）
             return
-
     # 查询群组配置（通过仓储层）
     c_repo = chat_repo or default_chat_repo
     chat_record = await c_repo.get_chat(session, chat_id)
@@ -357,6 +382,7 @@ async def handle_agent_chat(
             current_message_id=message.message_id,
             target_reply_info=target_reply_info,
             bot_name=bot_name,
+            image_data_url=image_data_url,
         )
 
         # 解析消息占位符 (msg:12345) 为真实的 Telegram 消息跳转链接

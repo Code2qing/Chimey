@@ -508,3 +508,60 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
     assert reply == "你好呀。"
     assert "prompt=1000 (cached=800) completion=50" in caplog.text
     assert "cached=800" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_agent_direct_multimodal_image():
+    mock_session = AsyncMock()
+    resp = _make_text_response("我看到了一只猫。")
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call:
+        agent = AgentService(model="gpt-6-luna")
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="图里有什么？",
+            recent_context=[],
+            image_data_url="data:image/jpeg;base64,cat123",
+        )
+        assert reply == "我看到了一只猫。"
+        sent_messages = mock_call.call_args.kwargs["messages"]
+        user_msg = [m for m in sent_messages if m.get("role") == "user"][0]
+        assert isinstance(user_msg["content"], list)
+        assert user_msg["content"][0]["type"] == "text"
+        assert user_msg["content"][1]["type"] == "image_url"
+        assert user_msg["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,cat123"
+
+
+@pytest.mark.asyncio
+async def test_agent_vision_adapter_image():
+    mock_session = AsyncMock()
+    resp = _make_text_response("根据图片分析，报错原因是端口冲突。")
+
+    mock_vision = AsyncMock()
+    mock_vision.describe_image.return_value = "<image_content>【OCR】：Port 8080 already in use</image_content>"
+
+    with (
+        patch("src.services.agent.resolve_effective_vision_mode", return_value="adapter"),
+        patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call,
+    ):
+        agent = AgentService(model="openai/deepseek-chat", vision_service=mock_vision)
+        reply = await agent.chat(
+            session=mock_session,
+            chat_id=123,
+            chat_title="Test Chat",
+            timezone_str="Asia/Shanghai",
+            user_query="为什么启动失败？",
+            recent_context=[],
+            image_data_url="data:image/jpeg;base64,err456",
+        )
+        assert reply == "根据图片分析，报错原因是端口冲突。"
+        mock_vision.describe_image.assert_called_once()
+        sent_messages = mock_call.call_args.kwargs["messages"]
+        user_msg = [m for m in sent_messages if m.get("role") == "user"][0]
+        assert isinstance(user_msg["content"], str)
+        assert "<image_content>" in user_msg["content"]
+        assert "Port 8080 already in use" in user_msg["content"]
+
