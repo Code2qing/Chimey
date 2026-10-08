@@ -154,12 +154,21 @@ async def handle_proxy_chat_message(
 
     raw_text = (message.text or message.caption or "").strip()
     image_data_url = await extract_and_download_photo(bot, message)
+
+    # 消息附带了图片但下载失败时，直接向管理员回复提示，不调用 LLM 浪费 Token
+    if extract_target_photo(message) is not None and not image_data_url:
+        await safe_send_message(
+            bot=bot,
+            chat_id=message.chat.id,
+            text="⚠️ 图片获取失败，请稍后重新发送图片重试。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
     if raw_text:
         user_query = raw_text
     elif image_data_url:
         user_query = "请帮我查看并分析这张图片。"
-    elif extract_target_photo(message) is not None:
-        user_query = "【提示：用户发送了图片，但图片下载失败。请简要提醒用户稍后重新发图。】"
     else:
         user_query = "你好！"
 

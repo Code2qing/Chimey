@@ -745,6 +745,45 @@ async def test_proxy_chat_with_image(mock_bot):
     assert "500 内部服务器错误" in mock_bot.send_message.call_args.kwargs["text"]
 
 
+@pytest.mark.asyncio
+async def test_proxy_chat_with_image_download_failure(mock_bot):
+    """管理员在私聊代理状态下发图但下载失败，直接返回提示不调 Agent"""
+    mock_session = AsyncMock()
+    mock_state = AsyncMock()
+    mock_state.get_data.return_value = {
+        "target_chat_id": -100111,
+        "target_chat_title": "独立开发者群",
+        "timezone": "Asia/Shanghai",
+        "custom_prompt": None,
+    }
+
+    mock_agent = AsyncMock()
+    query_msg = MagicMock()
+    query_msg.bot = mock_bot
+    query_msg.chat.id = 888
+    query_msg.message_id = 206
+    query_msg.text = None
+    query_msg.caption = None
+    query_msg.photo = [MagicMock(file_id="bad_img")]
+    query_msg.reply_to_message = None
+
+    with patch(
+        "src.bot.handlers.admin.proxy.extract_and_download_photo",
+        new=AsyncMock(return_value=None),
+    ):
+        await handle_proxy_chat_message(
+            message=query_msg,
+            state=mock_state,
+            session=mock_session,
+            agent_service=mock_agent,
+            memory_service=AsyncMock(),
+        )
+
+    mock_agent.chat.assert_not_called()
+    mock_bot.send_message.assert_called_once()
+    assert "图片获取失败" in mock_bot.send_message.call_args.kwargs["text"]
+
+
 # ---------------------------------------------------------------------------
 # /activate 私聊按 ID 激活群组
 # ---------------------------------------------------------------------------

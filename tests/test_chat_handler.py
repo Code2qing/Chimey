@@ -486,7 +486,7 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
     mock_agent_svc.chat.return_value = "图片下载失败提示"
 
     with (
-        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])) as mock_send,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
         patch("src.bot.handlers.chat.extract_and_download_photo", new=AsyncMock(return_value=None)),
     ):
@@ -499,8 +499,7 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
             redis_client=fake_redis,
         )
 
-        mock_agent_svc.chat.assert_called_once()
-        user_query = mock_agent_svc.chat.call_args.kwargs["user_query"]
-        assert "你好！" not in user_query
-        assert "图片下载失败" in user_query
+        mock_agent_svc.chat.assert_not_called()
+        mock_send.assert_called_once()
+        assert "图片获取失败" in mock_send.call_args.kwargs["text"]
 

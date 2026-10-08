@@ -233,10 +233,6 @@ async def resolve_user_query_and_image(
             query = "请帮我查看并分析这张图片。"
         elif target_reply_info:
             query = "你怎么看这条消息？请简要评价或解答。"
-        elif extract_target_photo(message) is not None:
-            query = "【提示：用户发送了图片，但图片下载失败。请简要提醒用户稍后重新发图。】"
-        else:
-            query = ""
     return query, image_data_url
 
 
@@ -323,6 +319,16 @@ async def handle_agent_chat(
         target_reply_info=target_reply_info,
     )
 
+    # 消息附带了图片但下载失败时，直接回复提示，不调用 LLM 浪费 Token
+    if extract_target_photo(message) is not None and not image_data_url:
+        await safe_send_message(
+            bot=bot,
+            chat_id=chat_id,
+            text="⚠️ 图片获取失败，请稍后重新发送图片重试。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
     # 优先拦截群友针对机器人的明确负反馈（如“闭嘴/别吵/没问你”），触发自适应惩罚静默
     r = redis_client or get_redis_client()
     c_repo = chat_repo or default_chat_repo
@@ -338,12 +344,7 @@ async def handle_agent_chat(
         return
 
     if not user_query:
-        if target_reply_info:
-            user_query = "你怎么看这条消息？请简要评价或解答。"
-        elif image_data_url:
-            user_query = "请帮我查看并分析这张图片。"
-        else:
-            return
+        return
     # 查询群组配置（通过仓储层）
     c_repo = chat_repo or default_chat_repo
     chat_record = await c_repo.get_chat(session, chat_id)
