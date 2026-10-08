@@ -49,25 +49,27 @@ def _convert_to_rgb(img: Image.Image) -> Image.Image:
 
 def resize_and_compress_image(
     image_bytes: bytes,
-    max_dimension: int = settings.VISION_MAX_DIMENSION,
-    quality: int = settings.VISION_JPEG_QUALITY,
+    max_dimension: int | None = None,
+    quality: int | None = None,
 ) -> bytes:
     """缩放图片长边至不超过 max_dimension，并压缩为高质量 JPEG 字节流"""
+    max_dim = max_dimension if max_dimension is not None else settings.VISION_MAX_DIMENSION
+    qual = quality if quality is not None else settings.VISION_JPEG_QUALITY
     with Image.open(io.BytesIO(image_bytes)) as img:
-        target_size = calculate_scaled_dimensions(img.width, img.height, max_dimension)
+        target_size = calculate_scaled_dimensions(img.width, img.height, max_dim)
         if target_size != (img.width, img.height):
             img = img.resize(target_size, Image.Resampling.LANCZOS)
         rgb_img = _convert_to_rgb(img)
         output = io.BytesIO()
-        rgb_img.save(output, format="JPEG", quality=quality, optimize=True)
+        rgb_img.save(output, format="JPEG", quality=qual, optimize=True)
         return output.getvalue()
 
 
 async def download_photo_as_base64(
     bot: Bot,
     photo: PhotoSize,
-    max_dimension: int = settings.VISION_MAX_DIMENSION,
-    quality: int = settings.VISION_JPEG_QUALITY,
+    max_dimension: int | None = None,
+    quality: int | None = None,
 ) -> str | None:
     """从 Telegram 下载图片，缩放压缩并转化为标准 Base64 Data URL"""
     try:
@@ -87,8 +89,8 @@ async def download_photo_as_base64(
 async def extract_and_download_photo(
     bot: Bot,
     message: Message,
-    max_dimension: int = settings.VISION_MAX_DIMENSION,
-    quality: int = settings.VISION_JPEG_QUALITY,
+    max_dimension: int | None = None,
+    quality: int | None = None,
 ) -> str | None:
     """便捷提取消息中的图片并直接下载转码为 Base64 Data URL"""
     photo = extract_target_photo(message)

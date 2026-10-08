@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminProxyChatState
-from src.bot.utils.media import extract_and_download_photo
+from src.bot.utils.media import extract_and_download_photo, extract_target_photo
 from src.bot.utils.sender import (
     markdown_to_telegram_html,
     resolve_telegram_message_links,
@@ -154,7 +154,14 @@ async def handle_proxy_chat_message(
 
     raw_text = (message.text or message.caption or "").strip()
     image_data_url = await extract_and_download_photo(bot, message)
-    user_query = raw_text or ("请帮我查看并分析这张图片。" if image_data_url else "你好！")
+    if raw_text:
+        user_query = raw_text
+    elif image_data_url:
+        user_query = "请帮我查看并分析这张图片。"
+    elif extract_target_photo(message) is not None:
+        user_query = "【提示：用户发送了图片，但图片下载失败。请简要提醒用户稍后重新发图。】"
+    else:
+        user_query = "你好！"
 
     mem_svc = memory_service or MemoryService()
     agt_svc = agent_service or AgentService()

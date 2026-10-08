@@ -463,3 +463,44 @@ async def test_handle_agent_chat_with_image(fake_redis):
             bot_name="Test Bot",
             image_data_url="data:image/jpeg;base64,mockb64",
         )
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_image_download_failure(fake_redis):
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 2002
+    message.text = None
+    message.caption = None
+    message.photo = [MagicMock(file_id="bad_img")]
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Bob", username="bob", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = "图片下载失败提示"
+
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat.extract_and_download_photo", new=AsyncMock(return_value=None)),
+    ):
+        await handle_agent_chat(
+            message=message,
+            session=AsyncMock(),
+            agent_service=mock_agent_svc,
+            memory_service=AsyncMock(),
+            chat_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+
+        mock_agent_svc.chat.assert_called_once()
+        user_query = mock_agent_svc.chat.call_args.kwargs["user_query"]
+        assert "你好！" not in user_query
+        assert "图片下载失败" in user_query
+

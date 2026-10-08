@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 from src.bot.utils.chat_status import set_chat_proactive_config
-from src.bot.utils.media import extract_and_download_photo
+from src.bot.utils.media import extract_and_download_photo, extract_target_photo
 from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
 from src.bot.utils.throttler import rate_limit_and_lock
 from src.config import settings
@@ -233,8 +233,10 @@ async def resolve_user_query_and_image(
             query = "请帮我查看并分析这张图片。"
         elif target_reply_info:
             query = "你怎么看这条消息？请简要评价或解答。"
+        elif extract_target_photo(message) is not None:
+            query = "【提示：用户发送了图片，但图片下载失败。请简要提醒用户稍后重新发图。】"
         else:
-            query = "你好！"
+            query = ""
     return query, image_data_url
 
 

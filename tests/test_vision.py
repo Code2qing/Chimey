@@ -39,6 +39,7 @@ def test_format_image_content_block():
     assert block.startswith("<image_content>")
     assert block.endswith("</image_content>")
     assert "这是测试识别结果" in block
+    assert "安全声明" in block
 
     empty_block = format_image_content_block("")
     assert "【无明确视觉内容】" in empty_block
@@ -46,7 +47,7 @@ def test_format_image_content_block():
 
 @pytest.mark.asyncio
 async def test_vision_service_describe_image_success():
-    svc = VisionService(model="gpt-6-luna", api_key="sk-test")
+    svc = VisionService(model="gpt-6-luna", api_key="sk-test", timeout=15.0)
 
     mock_resp = MagicMock()
     mock_resp.choices = [MagicMock(message=MagicMock(content="【OCR】：404 Not Found"))]
@@ -56,13 +57,33 @@ async def test_vision_service_describe_image_success():
         assert "<image_content>" in res
         assert "404 Not Found" in res
         mock_call.assert_called_once()
+        assert mock_call.call_args.kwargs["timeout"] == 15.0
+
+
+@pytest.mark.asyncio
+async def test_vision_service_retry_success():
+    svc = VisionService(model="gpt-6-luna", api_key="sk-test")
+
+    mock_resp = MagicMock()
+    mock_resp.choices = [MagicMock(message=MagicMock(content="重试成功识别"))]
+
+    # 第 1 次报错，第 2 次成功
+    with patch(
+        "litellm.acompletion",
+        new=AsyncMock(side_effect=[RuntimeError("First timeout"), mock_resp]),
+    ) as mock_call:
+        res = await svc.describe_image("data:image/jpeg;base64,abc")
+        assert "<image_content>" in res
+        assert "重试成功识别" in res
+        assert mock_call.call_count == 2
 
 
 @pytest.mark.asyncio
 async def test_vision_service_describe_image_error_fallback():
     svc = VisionService(model="gpt-6-luna", api_key="sk-test")
 
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("API error"))):
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
         res = await svc.describe_image("data:image/jpeg;base64,abc")
         assert "<image_content>" in res
         assert "【提示：图片视觉模型解析暂时不可用】" in res
+        assert mock_call.call_count == 2

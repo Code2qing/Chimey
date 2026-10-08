@@ -24,7 +24,7 @@
    - 支持**群聊场景**（用户发图 @Bot、或回复图片 @Bot）；
    - 支持**超管私聊代理场景**（超管在代理会话模式下直接发送图片、附带 Caption、或在私聊中回复图片追问）。
 2. **双模式自适应架构 (Dual-Mode Architecture)**：
-   - **模式 A：单模型直连 (Direct Multimodal)**：主模型具备原生视觉能力（如 gpt-6-luna、Claude 3.5 Sonnet、Gemini 1.5 Pro、Qwen-VL-Max 等），直接注入多模态格式。
+   - **模式 A：单模型直连 (Direct Multimodal)**：主模型具备原生视觉能力（如 gpt-6-luna、Claude 4.5 Sonnet、Gemini 1.5 Pro、Qwen-VL-Max 等），直接注入多模态格式。
    - **模式 B：双模型适配器 (Vision-to-Text Adapter)**：主模型为顶级纯文本逻辑/思考模型（如 DeepSeek-V3、DeepSeek-R1），前置调用轻量独立视觉模型提取结构化图文描述后喂入主模型。
 3. **统一遵循标准 OpenAI 协议**：独立视觉模型采用标准 OpenAI-compatible 多模态协议接口，开箱兼容 SiliconFlow、OpenAI、vLLM、Ollama 等任意标准服务。
 4. **严格控制 Token 与网络开销**：图片长边等比例缩放限制不超过 **1280 px**，质量 85 JPEG 压缩，单图 Token 稳定在 ~1,000 Tokens。
@@ -124,11 +124,12 @@ VISION_API_BASE: str | None = None       # 如: "https://api.siliconflow.cn/v1"
 VISION_API_KEY: str | None = None
 VISION_MAX_DIMENSION: int = 1280         # 图片长边压缩上限 (px)
 VISION_JPEG_QUALITY: int = 85            # JPEG 压缩质量
+VISION_TIMEOUT: float = 30.0             # 视觉模型单次调用超时上限 (秒)
 ```
 
 **自动侦测规则 (`VISION_MODE == "auto"`)**：
 1. 若显式配置了 `VISION_MODEL`，优先判定为 **`adapter` 模式**；
-2. 若未配置 `VISION_MODEL`，但主模型 `LLM_MODEL` 命中视觉白名单关键字（`gpt-6-luna`, `claude-3`, `gemini`, `-vl-`, `vision`），判定为 **`direct` 模式**；
+2. 若未配置 `VISION_MODEL`，但主模型 `LLM_MODEL` 命中视觉白名单关键字（`gpt-6-luna`, `claude-4`, `gemini`, `-vl-`, `vision`），判定为 **`direct` 模式**；
 3. 其余情况判定为纯文本主模型且无视觉后端，执行友好降级。
 
 ### 5.2 媒体处理工具库 (`src/bot/utils/media.py`)

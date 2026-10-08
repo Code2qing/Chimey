@@ -113,6 +113,7 @@ class Settings(BaseSettings):
     VISION_API_KEY: str | None = None
     VISION_MAX_DIMENSION: int = 1280  # 图片长边缩放上限 (px)
     VISION_JPEG_QUALITY: int = 85  # JPEG 压缩质量
+    VISION_TIMEOUT: float = 30.0  # 视觉模型单次调用超时上限 (秒)
 
     # 会话切片分块配置 (Chunker Worker)
     # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
