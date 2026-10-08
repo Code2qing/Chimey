@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminProxyChatState
+from src.bot.utils.media import extract_and_download_photo, extract_target_photo
 from src.bot.utils.sender import (
     markdown_to_telegram_html,
     resolve_telegram_message_links,
@@ -123,8 +124,8 @@ async def cb_cancel_proxy_chat(callback: CallbackQuery) -> None:
     AdminProxyChatState.chatting,
     SuperAdminFilter(),
     F.chat.type == "private",
-    F.text,
-    ~F.text.startswith("/"),
+    (F.text | F.photo),
+    ~(F.text.startswith("/") | F.caption.startswith("/")),
 )
 async def handle_proxy_chat_message(
     message: Message,
@@ -151,6 +152,26 @@ async def handle_proxy_chat_message(
         )
         return
 
+    raw_text = (message.text or message.caption or "").strip()
+    image_data_url = await extract_and_download_photo(bot, message)
+
+    # 消息附带了图片但下载失败时，直接向管理员回复提示，不调用 LLM 浪费 Token
+    if extract_target_photo(message) is not None and not image_data_url:
+        await safe_send_message(
+            bot=bot,
+            chat_id=message.chat.id,
+            text="⚠️ 图片获取失败，请稍后重新发送图片重试。",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
+    if raw_text:
+        user_query = raw_text
+    elif image_data_url:
+        user_query = "请帮我查看并分析这张图片。"
+    else:
+        user_query = "你好！"
+
     mem_svc = memory_service or MemoryService()
     agt_svc = agent_service or AgentService()
 
@@ -176,11 +197,12 @@ async def handle_proxy_chat_message(
             chat_id=target_chat_id,
             chat_title=target_chat_title,
             timezone_str=timezone_str,
-            user_query=message.text,
+            user_query=user_query,
             recent_context=recent_context,
             custom_system_prompt=custom_system_prompt,
             sender_name=sender_name,
             bot_name=bot_name,
+            image_data_url=image_data_url,
         )
 
         reply_content = resolve_telegram_message_links(

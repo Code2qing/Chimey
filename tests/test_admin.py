@@ -1,6 +1,6 @@
 """管理员内联面板重构后的测试：控制台面板 / 群组设置 / 文本输入 FSM / 代理会话。"""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -669,6 +669,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
         custom_system_prompt="极简技术导师",
         sender_name="管理员大佬",
         bot_name="测试Bot",
+        image_data_url=None,
     )
     mock_bot.send_message.assert_called_once()
     assert mock_bot.send_message.call_args.kwargs["chat_id"] == 888
@@ -685,6 +686,102 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     await cmd_exit_proxy(exit_msg, mock_state)
     assert mock_state.clear.call_count == 3
     assert "已退出" in mock_bot.send_message.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_proxy_chat_with_image(mock_bot):
+    """管理员在私聊代理状态下发送图片"""
+    mock_session = AsyncMock()
+    mock_state = AsyncMock()
+    mock_state.get_data.return_value = {
+        "target_chat_id": -100111,
+        "target_chat_title": "独立开发者群",
+        "timezone": "Asia/Shanghai",
+        "custom_prompt": None,
+    }
+
+    mock_agent = AsyncMock()
+    mock_agent.chat.return_value = "图里显示的是 500 内部服务器错误。"
+    mock_memory = AsyncMock()
+    mock_memory.build_working_memory.return_value = []
+
+    mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
+
+    query_msg = MagicMock()
+    query_msg.bot = mock_bot
+    query_msg.chat.id = 888
+    query_msg.message_id = 205
+    query_msg.text = None
+    query_msg.caption = "看下这个报错"
+    query_msg.photo = [MagicMock(file_id="p123")]
+    query_msg.reply_to_message = None
+    query_msg.from_user = MagicMock(full_name="管理员", username="admin")
+
+    with patch(
+        "src.bot.handlers.admin.proxy.extract_and_download_photo",
+        new=AsyncMock(return_value="data:image/jpeg;base64,proxyimg"),
+    ):
+        await handle_proxy_chat_message(
+            message=query_msg,
+            state=mock_state,
+            session=mock_session,
+            agent_service=mock_agent,
+            memory_service=mock_memory,
+        )
+
+    mock_agent.chat.assert_called_once_with(
+        session=mock_session,
+        chat_id=-100111,
+        chat_title="独立开发者群",
+        timezone_str="Asia/Shanghai",
+        user_query="看下这个报错",
+        recent_context=[],
+        custom_system_prompt=None,
+        sender_name="管理员",
+        bot_name="测试Bot",
+        image_data_url="data:image/jpeg;base64,proxyimg",
+    )
+    mock_bot.send_message.assert_called_once()
+    assert "500 内部服务器错误" in mock_bot.send_message.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_proxy_chat_with_image_download_failure(mock_bot):
+    """管理员在私聊代理状态下发图但下载失败，直接返回提示不调 Agent"""
+    mock_session = AsyncMock()
+    mock_state = AsyncMock()
+    mock_state.get_data.return_value = {
+        "target_chat_id": -100111,
+        "target_chat_title": "独立开发者群",
+        "timezone": "Asia/Shanghai",
+        "custom_prompt": None,
+    }
+
+    mock_agent = AsyncMock()
+    query_msg = MagicMock()
+    query_msg.bot = mock_bot
+    query_msg.chat.id = 888
+    query_msg.message_id = 206
+    query_msg.text = None
+    query_msg.caption = None
+    query_msg.photo = [MagicMock(file_id="bad_img")]
+    query_msg.reply_to_message = None
+
+    with patch(
+        "src.bot.handlers.admin.proxy.extract_and_download_photo",
+        new=AsyncMock(return_value=None),
+    ):
+        await handle_proxy_chat_message(
+            message=query_msg,
+            state=mock_state,
+            session=mock_session,
+            agent_service=mock_agent,
+            memory_service=AsyncMock(),
+        )
+
+    mock_agent.chat.assert_not_called()
+    mock_bot.send_message.assert_called_once()
+    assert "图片获取失败" in mock_bot.send_message.call_args.kwargs["text"]
 
 
 # ---------------------------------------------------------------------------

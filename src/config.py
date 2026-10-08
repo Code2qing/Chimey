@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     WEB_SEARCH_TIMEOUT: float = 8.0
     WEB_SEARCH_CONTENT_MAX_LENGTH: int = 500
 
+    # 视觉多模态配置 (Vision Multimodal)
+    VISION_MODE: str = "auto"  # 支持 "auto" (自动探测), "direct" (直连主模型), "adapter" (双模型适配转写)
+    VISION_MODEL: str | None = None  # 独立视觉模型，如 "openai/Qwen/Qwen2.5-VL-7B-Instruct", "gpt-6-luna"
+    VISION_API_BASE: str | None = None  # 视觉模型 API 地址，如 "https://api.siliconflow.cn/v1"
+    VISION_API_KEY: str | None = None
+    VISION_MAX_DIMENSION: int = 1280  # 图片长边缩放上限 (px)
+    VISION_JPEG_QUALITY: int = 85  # JPEG 压缩质量
+    VISION_TIMEOUT: float = 30.0  # 视觉模型单次调用超时上限 (秒)
+
     # 会话切片分块配置 (Chunker Worker)
     # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
     CHUNKER_RECENT_DAYS: int | None = None
