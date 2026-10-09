@@ -25,7 +25,11 @@ from src.db.repositories import (
 )
 from src.services.agent import AgentService
 from src.services.ingestion import push_message_to_stream
-from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
+from src.services.llm_config import (
+    LLMConfigError,
+    ResolvedLLMConfig,
+    resolve_chat_llm_config,
+)
 from src.services.memory import MemoryService
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.scorer import ProactiveScorer
@@ -66,15 +70,11 @@ class ProactiveWorker:
         self.poll_interval = poll_interval
         self.running = True
 
-    async def _agent_service_for_chat(
-        self, session: AsyncSession, chat_id: int
-    ) -> AgentService:
-        """按群解析 LLM 配置并返回对应的 AgentService。
+    def _agent_service_for_cfg(self, cfg: ResolvedLLMConfig) -> AgentService:
+        """按已解析的群 LLM 配置返回 AgentService。
 
         无按群配置时复用共享实例；有则构造携带相同检索/视觉依赖的按群实例。
-        配置损坏时抛 LLMConfigError，调用方应跳过本轮任务（不打扰群聊）。
         """
-        cfg = await resolve_chat_llm_config(session, chat_id, self.chat_repo)
         base = self.agent_service
         if not cfg.is_custom:
             return base
@@ -89,6 +89,18 @@ class ProactiveWorker:
             web_search_service=base.web_search_service,
             vision_service=cfg.vision.service if cfg.vision else base.vision_service,
             vision_mode=cfg.vision.mode if cfg.vision else None,
+        )
+
+    def _scorer_for_cfg(self, cfg: ResolvedLLMConfig) -> ProactiveScorer:
+        """按已解析的群 LLM 配置返回打分器；无按群打分配置时复用共享实例"""
+        if not cfg.scorer.is_custom:
+            return self.scorer
+        s = cfg.scorer
+        return ProactiveScorer(
+            model=s.model,
+            api_base=s.api_base,
+            api_key=s.api_key,
+            reasoning_effort=s.reasoning_effort,
         )
 
     async def _check_if_already_answered(
@@ -251,7 +263,13 @@ class ProactiveWorker:
 
         is_hot_velocity = track == "banter" and sub_type == "hot_velocity"
         now_local = format_datetime_for_chat(datetime.now(UTC), chat.timezone)
-        decision = await self.scorer.evaluate(
+        # 按群解析 LLM 配置（含打分模型）；配置损坏则跳过本轮任务（不打扰群聊）
+        try:
+            llm_cfg = await resolve_chat_llm_config(session, chat_id, self.chat_repo)
+        except LLMConfigError as exc:
+            logger.warning("群组 %s 主动交互跳过（LLM 配置损坏）：%s", chat_id, exc)
+            return False
+        decision = await self._scorer_for_cfg(llm_cfg).evaluate(
             chat_title=chat.title,
             timezone_str=chat.timezone,
             current_time_str=now_local,
@@ -306,7 +324,7 @@ class ProactiveWorker:
             user_prompt = f"请针对群友【{speaker}】的提问或讨论简明扼要地解答：{text}"
             start_t = time.perf_counter()
             try:
-                agent_svc = await self._agent_service_for_chat(session, chat_id)
+                agent_svc = self._agent_service_for_cfg(llm_cfg)
                 reply_content = await agent_svc.chat(
                     session=session,
                     chat_id=chat_id,
@@ -318,7 +336,7 @@ class ProactiveWorker:
                     target_reply_info=None,
                     bot_name=bot_info.full_name or "Memoflow",
                 )
-            except (LLMConfigError, litellm.AuthenticationError) as exc:
+            except litellm.AuthenticationError as exc:
                 # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务
                 logger.warning("群组 %s 实用模式主动交互跳过（LLM 配置异常）：%s", chat_id, exc)
                 return False
@@ -374,7 +392,7 @@ class ProactiveWorker:
 
             start_t = time.perf_counter()
             try:
-                agent_svc = await self._agent_service_for_chat(session, chat_id)
+                agent_svc = self._agent_service_for_cfg(llm_cfg)
                 reply_content = await agent_svc.chat(
                     session=session,
                     chat_id=chat_id,
@@ -386,7 +404,7 @@ class ProactiveWorker:
                     target_reply_info=None,
                     bot_name=bot_info.full_name or "Memoflow",
                 )
-            except (LLMConfigError, litellm.AuthenticationError) as exc:
+            except litellm.AuthenticationError as exc:
                 # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务
                 logger.warning("群组 %s 幽默模式主动交互跳过（LLM 配置异常）：%s", chat_id, exc)
                 return False

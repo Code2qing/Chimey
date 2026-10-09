@@ -42,6 +42,10 @@ def _make_row(**overrides):
         "vision_api_key_enc": None,
         "vision_api_base": None,
         "vision_timeout": None,
+        "scorer_model": None,
+        "scorer_api_key_enc": None,
+        "scorer_api_base": None,
+        "scorer_reasoning_effort": None,
     }
     params.update(overrides)
     return ChatLLMConfig(**params)
@@ -281,6 +285,99 @@ def test_merge_config_prefers_draft(enc_key):
     assert merged["reasoning_effort"] is None
     assert merged["api_key"] == "（已保存）"  # 哨兵占位
     assert merged["api_base"] == "https://api.deepseek.com/v1"
+
+
+# ---------- 打分模型按群可配 ----------
+
+
+def test_validate_scorer_all_or_nothing():
+    cfg = _valid_cfg()
+    cfg["scorer_model"] = "openai/gpt-4o-mini"
+    with pytest.raises(LLMConfigValidationError):
+        validate_llm_config_fields(cfg)
+    cfg = _valid_cfg()
+    cfg["scorer_api_key"] = "sk-s"
+    with pytest.raises(LLMConfigValidationError):
+        validate_llm_config_fields(cfg)
+    cfg = _valid_cfg()
+    cfg["scorer_model"] = "openai/gpt-4o-mini"
+    cfg["scorer_api_key"] = "sk-s"
+    with pytest.raises(LLMConfigValidationError):  # 缺 base
+        validate_llm_config_fields(cfg)
+    cfg["scorer_api_base"] = "https://api.openai.com/v1"
+    validate_llm_config_fields(cfg)
+    cfg["scorer_reasoning_effort"] = "ultra"
+    with pytest.raises(LLMConfigValidationError):
+        validate_llm_config_fields(cfg)
+
+
+@pytest.mark.asyncio
+async def test_resolve_scorer_custom(enc_key):
+    row = _make_row(
+        scorer_model="gpt-4o-mini",
+        scorer_api_key_enc=encrypt_api_key("sk-scorer-key"),
+        scorer_api_base="https://api.openai.com/v1",
+        scorer_reasoning_effort="low",
+    )
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.scorer.is_custom is True
+    assert cfg.scorer.model == "openai/gpt-4o-mini"
+    assert cfg.scorer.api_key == "sk-scorer-key"
+    assert cfg.scorer.api_base == "https://api.openai.com/v1"
+    assert cfg.scorer.reasoning_effort == "low"
+
+
+@pytest.mark.asyncio
+async def test_resolve_scorer_fallback_to_proactive_global(enc_key, monkeypatch):
+    # 无按群打分配置 + 全局 PROACTIVE_LLM_* 有值 → 走全局（今日行为不变）
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_MODEL", "openai/small-model")
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_KEY", "sk-proactive")
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_BASE", "https://proactive.example/v1")
+    row = _make_row()
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.scorer.is_custom is False
+    assert cfg.scorer.model == "openai/small-model"
+    assert cfg.scorer.api_key == "sk-proactive"
+
+
+@pytest.mark.asyncio
+async def test_resolve_scorer_fallback_to_chat_main(enc_key, monkeypatch):
+    # 无按群打分配置 + 全局 PROACTIVE_LLM_* 为空 → 退到本群主配置
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_MODEL", None)
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_KEY", None)
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_BASE", None)
+    monkeypatch.setattr(settings, "PROACTIVE_LLM_REASONING_EFFORT", None)
+    row = _make_row()
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.scorer.is_custom is False
+    assert cfg.scorer.model == "openai/deepseek-chat"
+    assert cfg.scorer.api_key == "sk-test-main-key"
+
+
+@pytest.mark.asyncio
+async def test_resolve_scorer_incomplete_raises(enc_key):
+    row = _make_row(scorer_model="openai/gpt-4o-mini")  # 缺 key/base
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    with pytest.raises(LLMConfigError):
+        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+
+
+def test_parse_scorer_fields():
+    ok, v = _parse_llm_field_value("scorer_model", "openai/gpt-4o-mini")
+    assert (ok, v) == (True, "openai/gpt-4o-mini")
+    ok, v = _parse_llm_field_value("scorer_api_key", "-")
+    assert (ok, v) == (True, None)
+    ok, _ = _parse_llm_field_value("scorer_api_base", "example.com")
+    assert ok is False
+    ok, v = _parse_llm_field_value("scorer_reasoning_effort", "low")
+    assert (ok, v) == (True, "low")
 
 
 # ---------- key 失效直接报错（2B，不回退全局） ----------

@@ -6,6 +6,8 @@
     一旦填写 vision_model / vision_api_key 任一则两者必填。
 2B. 群 key 失效时直接报错，不回退全局 key。
 3. 视觉纳入按群可配。
+4. 打分模型（proactive scorer）按群可配：scorer_model 为空 = 继承
+    全局 PROACTIVE_LLM_* → 本群主配置；一旦填写则 model/key/base 三件套必填。
 """
 
 import logging
@@ -92,6 +94,17 @@ class ResolvedVisionConfig:
 
 
 @dataclass
+class ResolvedScorerConfig:
+    """解析后的打分模型配置（主动交互决策轻量模型）"""
+
+    model: str
+    api_key: str
+    api_base: str
+    reasoning_effort: str | None
+    is_custom: bool  # 是否走了按群打分配置
+
+
+@dataclass
 class ResolvedLLMConfig:
     model: str
     api_key: str
@@ -99,6 +112,7 @@ class ResolvedLLMConfig:
     reasoning_effort: str | None
     is_custom: bool  # 是否走了按群配置（决定 key 失效时直接报错还是走原有逻辑）
     vision: ResolvedVisionConfig | None = None
+    scorer: ResolvedScorerConfig | None = None
 
 
 def _resolve_vision(row: ChatLLMConfig, main_model: str) -> ResolvedVisionConfig | None:
@@ -138,7 +152,7 @@ async def resolve_chat_llm_config(
         logger.warning("按群 LLM 配置返回了非预期类型 %s，已忽略", type(row).__name__)
         row = None
     if row is None:
-        return ResolvedLLMConfig(
+        main = ResolvedLLMConfig(
             model=settings.LLM_MODEL,
             api_key=settings.LLM_API_KEY,
             api_base=settings.LLM_API_BASE,
@@ -146,18 +160,59 @@ async def resolve_chat_llm_config(
             is_custom=False,
             vision=None,
         )
-    # 1B 整套必填的防御性校验：历史脏数据缺件时视为配置损坏
-    if not row.model or not row.api_key_enc or not row.api_base:
-        raise LLMConfigError("按群 LLM 配置不完整（缺 model/key/base），请联系超管重新配置。")
-    model = normalize_model_name(row.model, row.api_base)
-    vision = _resolve_vision(row, main_model=model)
-    return ResolvedLLMConfig(
-        model=model,
-        api_key=decrypt_api_key(row.api_key_enc),
-        api_base=row.api_base,
-        reasoning_effort=row.reasoning_effort,
-        is_custom=True,
-        vision=vision,
+    else:
+        # 1B 整套必填的防御性校验：历史脏数据缺件时视为配置损坏
+        if not row.model or not row.api_key_enc or not row.api_base:
+            raise LLMConfigError("按群 LLM 配置不完整（缺 model/key/base），请联系超管重新配置。")
+        model = normalize_model_name(row.model, row.api_base)
+        main = ResolvedLLMConfig(
+            model=model,
+            api_key=decrypt_api_key(row.api_key_enc),
+            api_base=row.api_base,
+            reasoning_effort=row.reasoning_effort,
+            is_custom=True,
+            vision=_resolve_vision(row, main_model=model),
+        )
+    main.scorer = _resolve_scorer(row, main)
+    return main
+
+
+def _resolve_scorer(
+    row: ChatLLMConfig | None, main: ResolvedLLMConfig
+) -> ResolvedScorerConfig:
+    """解析打分模型配置。回退链：按群打分配置 → 全局 PROACTIVE_LLM_* → 本群主配置。
+
+    无按群行且全局 PROACTIVE_LLM_* 为空时，退化为今日行为（PROACTIVE_* 或 LLM_*）。
+    """
+    if row is not None and (row.scorer_model or "").strip():
+        if not row.scorer_api_key_enc or not (row.scorer_api_base or "").strip():
+            raise LLMConfigError(
+                "按群打分模型配置不完整（缺 key/base），请联系超管重新配置。"
+            )
+        return ResolvedScorerConfig(
+            model=normalize_model_name(row.scorer_model, row.scorer_api_base),
+            api_key=decrypt_api_key(row.scorer_api_key_enc),
+            api_base=row.scorer_api_base,
+            reasoning_effort=row.scorer_reasoning_effort
+            or settings.PROACTIVE_LLM_REASONING_EFFORT
+            or main.reasoning_effort,
+            is_custom=True,
+        )
+    return ResolvedScorerConfig(
+        model=settings.PROACTIVE_LLM_MODEL or main.model,
+        api_key=settings.PROACTIVE_LLM_API_KEY or main.api_key,
+        api_base=settings.PROACTIVE_LLM_API_BASE or main.api_base,
+        reasoning_effort=settings.PROACTIVE_LLM_REASONING_EFFORT
+        or main.reasoning_effort,
+        is_custom=False,
+    )
+
+
+def is_scorer_customized(cfg: dict) -> bool:
+    """打分模型是否走了按群配置（scorer_model / scorer_api_key 任一填写即视为定制）"""
+    return bool(
+        (cfg.get("scorer_model") or "").strip()
+        or (cfg.get("scorer_api_key") or "").strip()
     )
 
 
@@ -195,6 +250,21 @@ def validate_llm_config_fields(cfg: dict) -> None:
                 raise LLMConfigValidationError("视觉超时必须是正数")
         except (TypeError, ValueError):
             raise LLMConfigValidationError("视觉超时必须是数字")
+
+    # 打分模型：可选子集，scorer_model 为空 = 继承全局 PROACTIVE_LLM_* → 本群主配置
+    if is_scorer_customized(cfg):
+        if not (cfg.get("scorer_model") or "").strip():
+            raise LLMConfigValidationError("填写了打分 Key 则打分模型必填")
+        if not (cfg.get("scorer_api_key") or "").strip():
+            raise LLMConfigValidationError("填写了打分模型则打分 Key 必填")
+        sbase = (cfg.get("scorer_api_base") or "").strip()
+        if not sbase:
+            raise LLMConfigValidationError("打分 Base 未填写")
+        if not sbase.startswith(("http://", "https://")):
+            raise LLMConfigValidationError("打分 Base 必须以 http:// 或 https:// 开头")
+    seffort = (cfg.get("scorer_reasoning_effort") or "").strip().lower()
+    if seffort and seffort not in REASONING_EFFORT_CHOICES:
+        raise LLMConfigValidationError("打分思考等级只能是 low / medium / high 或留空")
 
 
 async def test_llm_triple(model: str, api_key: str, api_base: str, label: str = "主模型") -> None:

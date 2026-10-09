@@ -27,6 +27,7 @@ from src.services.llm_config import (
     LLMConfigValidationError,
     decrypt_api_key,
     encrypt_api_key,
+    is_scorer_customized,
     mask_api_key,
     test_llm_triple,
     validate_llm_config_fields,
@@ -38,7 +39,7 @@ from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
 logger = logging.getLogger("memoflow.admin.llmconfig")
 
-_KEY_FIELDS = ("api_key", "vision_api_key")
+_KEY_FIELDS = ("api_key", "vision_api_key", "scorer_api_key")
 # _KEPT 哨兵：合并时表示沿用已保存的 key（明文不可见，仅做非空占位）
 _KEPT = "（已保存）"
 
@@ -50,15 +51,15 @@ def _parse_llm_field_value(key: str, text: str) -> tuple[bool, str | None]:
         if key in ("model", "api_key", "api_base"):
             return False, "该字段必填，不能清除"
         return True, None
-    if key in ("api_base", "vision_api_base"):
+    if key in ("api_base", "vision_api_base", "scorer_api_base"):
         if not t:
-            if key == "vision_api_base":
+            if key in ("vision_api_base", "scorer_api_base"):
                 return True, None
             return False, "不能为空"
         if not t.startswith(("http://", "https://")):
             return False, "必须以 http:// 或 https:// 开头"
         return True, t
-    if key == "reasoning_effort":
+    if key in ("reasoning_effort", "scorer_reasoning_effort"):
         low = t.lower()
         if low not in ("low", "medium", "high"):
             return False, "只能是 low / medium / high，发送 - 则关闭"
@@ -106,6 +107,16 @@ def _merge_config(row, draft: dict) -> dict:
             "vision_timeout",
             str(row.vision_timeout) if row and row.vision_timeout else None,
         ),
+        "scorer_model": pick("scorer_model", row.scorer_model if row else None),
+        "scorer_api_key": pick(
+            "scorer_api_key", _KEPT if row and row.scorer_api_key_enc else None
+        ),
+        "scorer_api_base": pick(
+            "scorer_api_base", row.scorer_api_base if row else None
+        ),
+        "scorer_reasoning_effort": pick(
+            "scorer_reasoning_effort", row.scorer_reasoning_effort if row else None
+        ),
     }
 
 
@@ -134,6 +145,11 @@ async def _render_llm_menu(
                 if row.vision_api_key_enc
                 else None
             )
+            s_key_mask = (
+                mask_api_key(decrypt_api_key(row.scorer_api_key_enc))
+                if row.scorer_api_key_enc
+                else None
+            )
         except LLMConfigError as exc:
             back = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -152,12 +168,18 @@ async def _render_llm_menu(
                 f"`{row.vision_mode or 'auto'}` · `{row.vision_model}`"
                 + (f" · key `{v_key_mask}`" if v_key_mask else "")
             )
+        scorer_summary = None
+        if row.scorer_model:
+            scorer_summary = f"`{row.scorer_model}`" + (
+                f" · key `{s_key_mask}`" if s_key_mask else ""
+            )
         saved = {
             "model": row.model,
             "api_key_mask": key_mask,
             "api_base": row.api_base,
             "reasoning_effort": row.reasoning_effort,
             "vision_summary": vision_summary,
+            "scorer_summary": scorer_summary,
         }
     return _render_llm_text(saved, draft), _build_llmmenu_keyboard(chat_id, draft)
 
@@ -310,6 +332,16 @@ async def cb_llm_save(
                 vision_key_plain = None
         else:
             vision_key_plain = None
+        scorer_custom = is_scorer_customized(merged)
+        if scorer_custom:
+            if draft.get("scorer_api_key") is not None:
+                scorer_key_plain = draft["scorer_api_key"]
+            elif row and row.scorer_api_key_enc:
+                scorer_key_plain = decrypt_api_key(row.scorer_api_key_enc)
+            else:
+                scorer_key_plain = None
+        else:
+            scorer_key_plain = None
     except LLMConfigError as exc:
         await callback.answer(str(exc), show_alert=True)
         return
@@ -326,6 +358,13 @@ async def cb_llm_save(
                 vision_key_plain,
                 (merged.get("vision_api_base") or "").strip() or None,
                 "视觉模型",
+            )
+        if scorer_custom:
+            await test_llm_triple(
+                merged["scorer_model"].strip(),
+                scorer_key_plain,
+                merged["scorer_api_base"].strip(),
+                "打分模型",
             )
     except LLMConfigValidationError as exc:
         await callback.answer(f"测试失败：{exc}", show_alert=True)
@@ -344,6 +383,13 @@ async def cb_llm_save(
                 vision_key_enc = row.vision_api_key_enc
         else:
             vision_key_enc = None
+        if scorer_custom:
+            if draft.get("scorer_api_key") is not None:
+                scorer_key_enc = encrypt_api_key(draft["scorer_api_key"])
+            else:
+                scorer_key_enc = row.scorer_api_key_enc
+        else:
+            scorer_key_enc = None
     except LLMConfigValidationError as exc:
         await callback.answer(str(exc), show_alert=True)
         return
@@ -377,6 +423,27 @@ async def cb_llm_save(
                 "vision_api_key_enc": None,
                 "vision_api_base": None,
                 "vision_timeout": None,
+            }
+        )
+    if scorer_custom:
+        kwargs.update(
+            {
+                "scorer_model": merged["scorer_model"].strip(),
+                "scorer_api_key_enc": scorer_key_enc,
+                "scorer_api_base": merged["scorer_api_base"].strip(),
+                "scorer_reasoning_effort": (
+                    (merged.get("scorer_reasoning_effort") or "").strip().lower()
+                    or None
+                ),
+            }
+        )
+    else:
+        kwargs.update(
+            {
+                "scorer_model": None,
+                "scorer_api_key_enc": None,
+                "scorer_api_base": None,
+                "scorer_reasoning_effort": None,
             }
         )
     await repo.upsert_llm_config(session, chat_id, **kwargs)

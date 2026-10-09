@@ -111,6 +111,11 @@ class ChatLLMConfig(Base):
     vision_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     vision_api_base: Mapped[str | None] = mapped_column(String(256), nullable=True)
     vision_timeout: Mapped[float | None] = mapped_column(nullable=True)
+    # 打分模型（主动交互决策轻量模型，可选子集；scorer_model 为空 = 继承全局 PROACTIVE_LLM_* → 本群主配置）
+    scorer_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    scorer_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scorer_api_base: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    scorer_reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

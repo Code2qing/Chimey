@@ -86,6 +86,22 @@ LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
         "视觉超时(秒)",
         "请输入正数，留空=30（选填，发送 `-` 恢复默认）",
     ),
+    "scorer_model": (
+        "打分模型",
+        "留空=继承（全局 PROACTIVE_LLM_MODEL → 本群主模型）；一旦填写则打分 Key/Base 必填（选填，发送 `-` 清除）",
+    ),
+    "scorer_api_key": (
+        "打分 Key",
+        "留空=继承（选填，发送 `-` 清除；私聊发送后自动删除该消息）",
+    ),
+    "scorer_api_base": (
+        "打分 Base",
+        "留空=继承（选填，发送 `-` 清除）",
+    ),
+    "scorer_reasoning_effort": (
+        "打分思考等级",
+        "请输入 `low` / `medium` / `high`，发送 `-` 则关闭（选填）",
+    ),
 }
 
 # Agent 问答流控配置项：面板键名 -> (数据库字段名, 显示名, 输入提示)

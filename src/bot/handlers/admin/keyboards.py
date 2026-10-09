@@ -272,6 +272,7 @@ def _render_llm_text(saved: dict | None, draft: dict) -> str:
         lines.append(f"- API Base：`{saved['api_base']}`")
         lines.append(f"- 思考等级：`{saved.get('reasoning_effort') or '关闭'}`")
         lines.append(f"- 视觉：{saved.get('vision_summary') or '继承全局'}")
+        lines.append(f"- 打分：{saved.get('scorer_summary') or '继承全局'}")
     else:
         lines.append("已保存：无（当前使用全局默认配置）")
     if draft:
