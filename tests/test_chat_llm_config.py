@@ -404,6 +404,62 @@ def test_parse_scorer_fields():
     assert (ok, v) == (True, "low")
 
 
+# ---------- 面板草稿在字段切换时不丢失 ----------
+
+
+def _make_llm_callback(data):
+    cb = MagicMock()
+    cb.data = data
+    cb.message = MagicMock()
+    cb.message.edit_text = AsyncMock()
+    cb.answer = AsyncMock()
+    cb.from_user = MagicMock(id=12345)
+    cb.bot = AsyncMock()
+    return cb
+
+
+@pytest.mark.asyncio
+async def test_cb_llm_input_preserves_draft():
+    """回归：点另一个字段按钮时，已填的草稿不能被 state.clear() 清掉"""
+    from src.bot.handlers.admin.llmconfig import cb_llm_input
+
+    chat = MagicMock(chat_id=-1001234567890, title="T")
+    cb = _make_llm_callback("adm:llm:-1001234567890:api_key")
+    state = AsyncMock()
+    state.get_data = AsyncMock(return_value={"llm_draft": {"model": "openai/x"}})
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = chat
+
+    await cb_llm_input(cb, state, AsyncMock(), chat_repo=mock_repo)
+
+    state.update_data.assert_called_once_with(
+        panel_chat_id=-1001234567890,
+        config_key="api_key",
+        config_scope="llm_config",
+        llm_draft={"model": "openai/x"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_cb_llm_menu_preserves_draft():
+    """回归：从字段输入点"返回"回菜单时，草稿保留"""
+    from src.bot.handlers.admin.llmconfig import cb_llm_menu
+
+    chat = MagicMock(chat_id=-1001234567890, title="T")
+    cb = _make_llm_callback("adm:llmmenu:-1001234567890")
+    state = AsyncMock()
+    state.get_data = AsyncMock(return_value={"llm_draft": {"model": "openai/x"}})
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = chat
+    mock_repo.get_llm_config.return_value = None
+
+    await cb_llm_menu(cb, state, AsyncMock(), chat_repo=mock_repo)
+
+    state.update_data.assert_called_once_with(llm_draft={"model": "openai/x"})
+    text = cb.message.edit_text.call_args.args[0]
+    assert "openai/x" in text  # 草稿仍展示在菜单里
+
+
 # ---------- key 失效直接报错（2B，不回退全局） ----------
 
 
