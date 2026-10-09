@@ -48,12 +48,15 @@ def extract_update_info(update: Update) -> str:
             user_desc += f"({user.full_name})"
         parts.append(user_desc)
 
-    # 如果是文本类消息，追加简短预览（截取前 20 字符），方便实时排查
-    text = getattr(event, "text", None) or getattr(event, "caption", None)
-    if text:
-        clean_text = text.replace("\n", " ").strip()
-        preview = clean_text[:20] + "..." if len(clean_text) > 20 else clean_text
-        parts.append(f'text="{preview}"')
+    # 如果是文本类消息，追加简短预览（截取前 20 字符），方便实时排查；
+    # 私聊跳过预览：超管可能在私聊发送 API Key 等敏感内容，预览会落进持久化日志
+    chat_type = getattr(chat, "type", None) if chat else None
+    if chat_type != "private":
+        text = getattr(event, "text", None) or getattr(event, "caption", None)
+        if text:
+            clean_text = text.replace("\n", " ").strip()
+            preview = clean_text[:20] + "..." if len(clean_text) > 20 else clean_text
+            parts.append(f'text="{preview}"')
 
     return ", ".join(parts)
 

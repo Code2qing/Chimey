@@ -105,3 +105,22 @@ async def test_feed_update_full_lifecycle_logging(caplog):
     assert "user=777666(@lisi_test)" in log_msg
     assert 'text="端到端测试消息"' in log_msg
     assert "is not handled" in log_msg
+
+
+def test_extract_update_info_private_chat_skips_text_preview():
+    """私聊不记录 text 预览：超管可能在私聊发送 API Key，预览会落进持久化日志"""
+    chat = Chat(id=123456, type="private", first_name="Mike")
+    user = User(id=123456, is_bot=False, first_name="Mike")
+    msg = Message(
+        message_id=1,
+        date=123456,
+        chat=chat,
+        from_user=user,
+        text="sk-super-secret-api-key-12345",
+    )
+    update = Update(update_id=7777, message=msg)
+
+    info = extract_update_info(update)
+    assert "sk-super-secret-api-key-12345" not in info
+    assert "text=" not in info
+    assert "chat=123456" in info

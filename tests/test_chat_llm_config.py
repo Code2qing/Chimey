@@ -60,6 +60,30 @@ def test_encrypt_decrypt_roundtrip(enc_key):
     assert decrypt_api_key(enc) == "sk-plain-key-123"
 
 
+def test_decrypt_missing_key_raises_llm_config_error(monkeypatch):
+    """S1-1 回归：加密密钥缺失时解密抛 LLMConfigError（调用方只捕获它），不裸奔上浮"""
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
+    with pytest.raises(LLMConfigError):
+        decrypt_api_key("whatever")
+
+
+def test_llm_menu_masks_scorer_key_in_draft():
+    """C1 回归：草稿区的打分 Key 必须掩码，不能明文出现在按钮/正文"""
+    from src.bot.handlers.admin.keyboards import (
+        _build_llmmenu_keyboard,
+        _render_llm_text,
+    )
+
+    secret = "sk-scorer-secret-key-12345"
+    draft = {"scorer_api_key": secret, "model": "openai/x"}
+    kb = _build_llmmenu_keyboard(-100123, draft)
+    btn_texts = [btn.text for row in kb.inline_keyboard for btn in row]
+    assert not any(secret in t for t in btn_texts)
+    assert any("打分 Key" in t and "…" in t for t in btn_texts)
+    text = _render_llm_text(None, draft)
+    assert secret not in text
+
+
 def test_decrypt_wrong_key_raises(enc_key, monkeypatch):
     enc = encrypt_api_key("sk-plain-key-123")
     monkeypatch.setattr(

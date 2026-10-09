@@ -2,6 +2,7 @@
 
 import asyncio
 
+import litellm
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -209,18 +210,30 @@ async def handle_proxy_chat_message(
     bot_name = bot_info.full_name or bot_info.username or "Memoflow"
 
     try:
-        reply_content = await agt_svc.chat(
-            session=session,
-            chat_id=target_chat_id,
-            chat_title=target_chat_title,
-            timezone_str=timezone_str,
-            user_query=user_query,
-            recent_context=recent_context,
-            custom_system_prompt=custom_system_prompt,
-            sender_name=sender_name,
-            bot_name=bot_name,
-            image_data_url=image_data_url,
-        )
+        try:
+            reply_content = await agt_svc.chat(
+                session=session,
+                chat_id=target_chat_id,
+                chat_title=target_chat_title,
+                timezone_str=timezone_str,
+                user_query=user_query,
+                recent_context=recent_context,
+                custom_system_prompt=custom_system_prompt,
+                sender_name=sender_name,
+                bot_name=bot_name,
+                image_data_url=image_data_url,
+            )
+        except litellm.AuthenticationError:
+            # 按群 key 失效时直接报错，不回退全局 key（2B）；代理场景面向超管提示
+            if llm_cfg.is_custom:
+                await safe_send_message(
+                    bot,
+                    message.chat.id,
+                    "⚠️ 目标群 LLM 配置的 API Key 已失效（无效或欠费），请检查该群的 LLM 配置。",
+                    reply_to_message_id=message.message_id,
+                )
+                return
+            raise
 
         reply_content = resolve_telegram_message_links(
             text=reply_content,

@@ -223,7 +223,7 @@ def _render_flowctl_text(chat) -> str:
     )
 
 
-_LLM_KEY_FIELDS = ("api_key", "vision_api_key")
+_LLM_KEY_FIELDS = ("api_key", "vision_api_key", "scorer_api_key")
 
 
 def _build_llmmenu_keyboard(chat_id: int, draft: dict) -> InlineKeyboardMarkup:

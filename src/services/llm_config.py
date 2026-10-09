@@ -57,7 +57,12 @@ def encrypt_api_key(plain: str) -> str:
 
 def decrypt_api_key(enc: str) -> str:
     try:
-        return _get_fernet().decrypt(enc.encode()).decode()
+        fernet = _get_fernet()
+    except LLMConfigValidationError as exc:
+        # 加密密钥缺失/非法：调用方只捕获 LLMConfigError，统一包装
+        raise LLMConfigError(f"按群 API Key 无法解密：{exc}") from exc
+    try:
+        return fernet.decrypt(enc.encode()).decode()
     except InvalidToken as exc:
         raise LLMConfigError(
             "按群 API Key 解密失败（加密密钥可能已更换），请联系超管重新配置。"
