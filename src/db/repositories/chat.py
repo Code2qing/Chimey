@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.models import Chat, DialogueChunk, Message
+from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message
 from src.db.repositories.base import BaseRepository
 
 
@@ -220,3 +220,35 @@ class ChatRepository(BaseRepository[Chat]):
         chat = await self.get_chat(session, chat_id)
         counts = await self.get_chat_message_counts(session, chat_id)
         return {"chat": chat, **counts}
+
+    async def get_llm_config(
+        self, session: AsyncSession, chat_id: int
+    ) -> ChatLLMConfig | None:
+        """获取按群 LLM 配置；无记录 = 全部继承全局配置"""
+        stmt = select(ChatLLMConfig).where(ChatLLMConfig.chat_id == chat_id)
+        res = await session.execute(stmt)
+        return res.scalar_one_or_none()
+
+    async def upsert_llm_config(
+        self, session: AsyncSession, chat_id: int, **kwargs: Any
+    ) -> ChatLLMConfig:
+        """新增或全量更新按群 LLM 配置（调用方保证字段完整性）"""
+        stmt = (
+            insert(ChatLLMConfig)
+            .values(chat_id=chat_id, **kwargs)
+            .on_conflict_do_update(
+                index_elements=["chat_id"],
+                set_={k: v for k, v in kwargs.items()},
+            )
+            .returning(ChatLLMConfig)
+        )
+        res = await session.execute(stmt)
+        return res.scalar_one()
+
+    async def delete_llm_config(self, session: AsyncSession, chat_id: int) -> bool:
+        """删除按群 LLM 配置，恢复全局默认；返回是否确实删掉了一行"""
+        cfg = await self.get_llm_config(session, chat_id)
+        if cfg is None:
+            return False
+        await session.delete(cfg)
+        return True

@@ -19,10 +19,12 @@ from src.services.proactive.state import ProactiveStateManager
 from .consts import (
     ADVANCED_CONFIG_ITEMS,
     AGENT_FLOW_CONTROL_ITEMS,
+    LLM_CONFIG_FIELDS,
     PROACTIVE_MODES,
     QUIET_HOURS_RE,
 )
 from .keyboards import _build_cfgmenu_keyboard, _build_flowctl_keyboard, _refresh_chat_menu
+from .llmconfig import handle_llm_field_input
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
 
@@ -191,6 +193,14 @@ async def handle_config_value_input(
     chat_id = data.get("panel_chat_id")
     key = data.get("config_key")
     scope = data.get("config_scope", "proactive")
+    if scope == "llm_config":
+        # 按群 LLM 配置走草稿模式，由 llmconfig 模块处理
+        if not chat_id or key not in LLM_CONFIG_FIELDS:
+            await state.clear()
+            await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+            return
+        await handle_llm_field_input(message, state, session, chat_id, key, chat_repo)
+        return
     items = AGENT_FLOW_CONTROL_ITEMS if scope == "agent_flow" else ADVANCED_CONFIG_ITEMS
 
     if not chat_id or key not in items:

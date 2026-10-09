@@ -82,6 +82,43 @@ class Chat(Base):
     chunks: Mapped[list["DialogueChunk"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"
     )
+    llm_config: Mapped["ChatLLMConfig | None"] = relationship(
+        back_populates="chat", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class ChatLLMConfig(Base):
+    """按群独立 LLM 配置（超管专属）。整行不存在 = 全部继承全局配置。
+
+    主配置三件套 (model / api_key_enc / api_base) 整套必填；
+    视觉配置为可选子集：vision_model 为空 = 视觉全部继承全局，
+    一旦填写 vision_model / vision_api_key_enc 任一，则两者必填。
+    """
+
+    __tablename__ = "chat_llm_configs"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chats.chat_id", ondelete="CASCADE"), primary_key=True
+    )
+    # 主问答 LLM
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 加密后的 API Key
+    api_base: Mapped[str] = mapped_column(String(256), nullable=False)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 视觉多模态（可选；vision_model 为空表示继承全局视觉配置）
+    vision_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    vision_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    vision_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    vision_api_base: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    vision_timeout: Mapped[float | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    chat: Mapped["Chat"] = relationship(back_populates="llm_config")
 
 
 class Message(Base):

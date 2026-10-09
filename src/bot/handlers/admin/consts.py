@@ -47,6 +47,47 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
 
 QUIET_HOURS_RE = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
 
+# 按群 LLM 配置项：面板键名 -> (显示名, 输入提示)
+# 主配置 model/api_key/api_base 整套必填；视觉为可选子集（vision_model 为空 = 继承全局）
+LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
+    "model": (
+        "主模型",
+        "请输入模型名，如 `openai/deepseek-chat`（必填）",
+    ),
+    "api_key": (
+        "API Key",
+        "请输入该群专用的 API Key（必填；私聊发送，发送后自动删除该消息，面板仅显示掩码）",
+    ),
+    "api_base": (
+        "API Base",
+        "请输入兼容 OpenAI 协议的地址，如 `https://api.deepseek.com/v1`（必填）",
+    ),
+    "reasoning_effort": (
+        "思考等级",
+        "请输入 `low` / `medium` / `high`，发送 `-` 则关闭（选填）",
+    ),
+    "vision_mode": (
+        "视觉模式",
+        "请输入 `auto` / `direct` / `adapter`，发送 `-` 则恢复 auto（选填）",
+    ),
+    "vision_model": (
+        "视觉模型",
+        "留空=视觉继承全局；一旦填写则视觉 Key 必填（选填，发送 `-` 清除）",
+    ),
+    "vision_api_key": (
+        "视觉 Key",
+        "留空=视觉继承全局（选填，发送 `-` 清除；私聊发送后自动删除该消息）",
+    ),
+    "vision_api_base": (
+        "视觉 Base",
+        "留空=视觉继承全局（选填，发送 `-` 清除）",
+    ),
+    "vision_timeout": (
+        "视觉超时(秒)",
+        "请输入正数，留空=30（选填，发送 `-` 恢复默认）",
+    ),
+}
+
 # Agent 问答流控配置项：面板键名 -> (数据库字段名, 显示名, 输入提示)
 AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     "max_concurrency": (

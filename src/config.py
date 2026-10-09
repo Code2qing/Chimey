@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
     CHUNKER_RECENT_DAYS: int | None = None
 
+    # 按群 LLM 配置中 API Key 的 Fernet 对称加密密钥 (urlsafe base64 32 字节)
+    # 留空则无法保存按群 API Key；生成方式：
+    # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    LLM_CONFIG_ENCRYPTION_KEY: str | None = None
+
     @field_validator(
         "SUPER_ADMIN_IDS",
         mode="before",
@@ -174,6 +179,7 @@ class Settings(BaseSettings):
         "PROACTIVE_HELP_QUESTION_REGEX",
         "PROACTIVE_FLAG_REGEX",
         "PROACTIVE_EXTREME_ASSERTION_REGEX",
+        "LLM_CONFIG_ENCRYPTION_KEY",
         mode="before",
     )
     @classmethod

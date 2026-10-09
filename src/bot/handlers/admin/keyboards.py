@@ -15,6 +15,7 @@ from src.db.repositories import ChatRepository
 from .consts import (
     ADVANCED_CONFIG_ITEMS,
     AGENT_FLOW_CONTROL_ITEMS,
+    LLM_CONFIG_FIELDS,
     PROACTIVE_MODES,
     TZ_PRESETS,
 )
@@ -50,7 +51,12 @@ def _build_groups_keyboard(chats: list) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def _render_chat_menu_text(chat, mem_stats: dict | None = None, flow_stats: dict | None = None) -> str:
+def _render_chat_menu_text(
+    chat,
+    mem_stats: dict | None = None,
+    flow_stats: dict | None = None,
+    llm_model: str | None = None,
+) -> str:
     active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
     prompt_tag = "已自定义" if chat.system_prompt else "默认"
     proactive_tag = (
@@ -58,6 +64,7 @@ def _render_chat_menu_text(chat, mem_stats: dict | None = None, flow_stats: dict
         if chat.proactive_enabled
         else "🔴 关闭"
     )
+    llm_tag = f"按群 `{llm_model}`" if llm_model else "全局默认"
     lines = [
         "⚙️ **群组设置**\n",
         f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n",
@@ -85,6 +92,7 @@ def _render_chat_menu_text(chat, mem_stats: dict | None = None, flow_stats: dict
                 f"24h 已用 `{flow_stats['daily_used']}/{daily}`"
             )
         lines.append(f"- 问答流控：{flow_line}")
+    lines.append(f"- LLM：{llm_tag}")
     return "\n".join(lines)
 
 
@@ -109,7 +117,11 @@ async def _get_chat_menu_parts(
         flow_stats = await get_flow_control_stats(r, chat_id)
     except Exception:
         flow_stats = None
-    return chat, _render_chat_menu_text(chat, mem_stats=mem_stats, flow_stats=flow_stats)
+    llm_cfg = await repo.get_llm_config(session, chat_id)
+    llm_model = llm_cfg.model if llm_cfg else None
+    return chat, _render_chat_menu_text(
+        chat, mem_stats=mem_stats, flow_stats=flow_stats, llm_model=llm_model
+    )
 
 
 def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
@@ -145,6 +157,7 @@ def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
             mode_row,
             [InlineKeyboardButton(text="🔧 高级配置", callback_data=f"adm:cfgmenu:{cid}")],
             [InlineKeyboardButton(text="🚦 问答流控", callback_data=f"adm:flowmenu:{cid}")],
+            [InlineKeyboardButton(text="🤖 LLM 配置", callback_data=f"adm:llmmenu:{cid}")],
             [
                 InlineKeyboardButton(text="📈 主动统计", callback_data=f"adm:pstats:{cid}"),
             ],
@@ -208,6 +221,73 @@ def _render_flowctl_text(chat) -> str:
         f"24h 问答上限：`{chat.agent_daily_limit}`（滚动 24 小时内问答次数上限）\n\n"
         "点击下方按钮修改，并发数至少为 1。"
     )
+
+
+_LLM_KEY_FIELDS = ("api_key", "vision_api_key")
+
+
+def _build_llmmenu_keyboard(chat_id: int, draft: dict) -> InlineKeyboardMarkup:
+    """构建按群 LLM 配置菜单：逐项填写草稿 + 统一保存"""
+    from src.services.llm_config import mask_api_key
+
+    buttons = []
+    for key, (label, _hint) in LLM_CONFIG_FIELDS.items():
+        if key not in draft:
+            tag = "未填"
+        elif draft[key] is None:
+            tag = "清除"
+        elif key in _LLM_KEY_FIELDS:
+            tag = mask_api_key(draft[key])
+        else:
+            tag = draft[key]
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{label}：{tag}",
+                    callback_data=f"adm:llm:{chat_id}:{key}",
+                )
+            ]
+        )
+    buttons.append(
+        [InlineKeyboardButton(text="💾 保存配置", callback_data=f"adm:llmsave:{chat_id}")]
+    )
+    buttons.append(
+        [InlineKeyboardButton(text="🧹 恢复默认", callback_data=f"adm:llmreset:{chat_id}")]
+    )
+    buttons.append(
+        [InlineKeyboardButton(text="🔙 返回设置", callback_data=f"adm:menu:{chat_id}")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _render_llm_text(saved: dict | None, draft: dict) -> str:
+    """渲染按群 LLM 配置菜单文本。saved 为已保存配置的展示 dict（key 已掩码），None=无配置。"""
+    from src.services.llm_config import mask_api_key
+
+    lines = ["🤖 **按群 LLM 配置**\n"]
+    if saved:
+        lines.append("已保存：")
+        lines.append(f"- 主模型：`{saved['model']}`")
+        lines.append(f"- API Key：`{saved['api_key_mask']}`")
+        lines.append(f"- API Base：`{saved['api_base']}`")
+        lines.append(f"- 思考等级：`{saved.get('reasoning_effort') or '关闭'}`")
+        lines.append(f"- 视觉：{saved.get('vision_summary') or '继承全局'}")
+    else:
+        lines.append("已保存：无（当前使用全局默认配置）")
+    if draft:
+        lines.append("\n草稿（未保存）：")
+        for key, val in draft.items():
+            label = LLM_CONFIG_FIELDS[key][0]
+            if val is None:
+                disp = "清除"
+            elif key in _LLM_KEY_FIELDS:
+                disp = mask_api_key(val)
+            else:
+                disp = val
+            lines.append(f"- {label}：`{disp}`")
+    lines.append("\n点击下方按钮逐项填写，填完点「💾 保存配置」做完整性校验与连通性测试。")
+    lines.append("Key 类字段请在私聊发送，发送后机器人会自动删除该消息。")
+    return "\n".join(lines)
 
 
 async def _refresh_chat_menu(
