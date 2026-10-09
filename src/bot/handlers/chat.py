@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import litellm
 import redis.asyncio as aioredis
 from aiogram import Bot, Router
 from aiogram.types import Message, MessageReactionUpdated
@@ -28,6 +29,7 @@ from src.db.repositories import (
 )
 from src.services.agent import AgentService
 from src.services.ingestion import push_message_to_stream
+from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.memory import MemoryService
 from src.services.proactive.state import ProactiveStateManager
 
@@ -353,9 +355,28 @@ async def handle_agent_chat(
     timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
     custom_system_prompt = chat_record.system_prompt if chat_record else None
 
+    # 按群解析 LLM 配置：无配置行则继承全局；配置损坏/解密失败直接报错，不回退
+    try:
+        llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
+    except LLMConfigError as exc:
+        await safe_send_message(
+            bot=bot,
+            chat_id=chat_id,
+            text=f"⚠️ {exc}",
+            reply_to_message_id=message.message_id,
+        )
+        return
+
     # 初始化领域服务
     mem_svc = memory_service or MemoryService()
-    agt_svc = agent_service or AgentService()
+    agt_svc = agent_service or AgentService(
+        model=llm_cfg.model,
+        api_key=llm_cfg.api_key,
+        api_base=llm_cfg.api_base,
+        reasoning_effort=llm_cfg.reasoning_effort,
+        vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
+        vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
+    )
 
     # 递归装配工作记忆（最近流水 + 回复溯源树，剔除当前提问并透传 bot_id 精准区分角色）
     recent_context = await mem_svc.build_working_memory(
@@ -374,20 +395,32 @@ async def handle_agent_chat(
     typing_task = asyncio.create_task(_keep_typing_alive(bot, chat_id))
 
     try:
-        reply_content = await agt_svc.chat(
-            session=session,
-            chat_id=chat_id,
-            chat_title=chat_title,
-            timezone_str=timezone_str,
-            user_query=user_query,
-            recent_context=recent_context,
-            custom_system_prompt=custom_system_prompt,
-            sender_name=sender_name,
-            current_message_id=message.message_id,
-            target_reply_info=target_reply_info,
-            bot_name=bot_name,
-            image_data_url=image_data_url,
-        )
+        try:
+            reply_content = await agt_svc.chat(
+                session=session,
+                chat_id=chat_id,
+                chat_title=chat_title,
+                timezone_str=timezone_str,
+                user_query=user_query,
+                recent_context=recent_context,
+                custom_system_prompt=custom_system_prompt,
+                sender_name=sender_name,
+                current_message_id=message.message_id,
+                target_reply_info=target_reply_info,
+                bot_name=bot_name,
+                image_data_url=image_data_url,
+            )
+        except litellm.AuthenticationError:
+            # 按群 key 失效时直接报错，不回退全局 key（2026-10-10 决策 2B）
+            if llm_cfg.is_custom:
+                await safe_send_message(
+                    bot=bot,
+                    chat_id=chat_id,
+                    text="⚠️ 本群 LLM 配置的 API Key 已失效（无效或欠费），问答已暂停，请联系超管检查配置。",
+                    reply_to_message_id=message.message_id,
+                )
+                return
+            raise
 
         # 解析消息占位符 (msg:12345) 为真实的 Telegram 消息跳转链接
         reply_content = resolve_telegram_message_links(

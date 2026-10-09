@@ -73,12 +73,16 @@ async def prepare_agent_user_message(
     image_data_url: str | None,
     main_model: str,
     vision_service: VisionService | None = None,
+    vision_mode: str | None = None,
 ) -> dict[str, Any]:
-    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)"""
+    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)
+
+    vision_mode 为按群解析后的最终生效模式；为 None 时沿用全局配置自动探测。
+    """
     if not image_data_url:
         return {"role": "user", "content": formatted_query}
 
-    mode = resolve_effective_vision_mode(main_model=main_model)
+    mode = vision_mode or resolve_effective_vision_mode(main_model=main_model)
     if mode == "adapter":
         svc = vision_service or VisionService()
         image_content_block = await svc.describe_image(
@@ -121,6 +125,7 @@ class AgentService:
         enable_web_search: bool = settings.WEB_SEARCH_ENABLED,
         web_search_service: WebSearchService | None = None,
         vision_service: VisionService | None = None,
+        vision_mode: str | None = None,
     ):
         # LiteLLM Provider 格式防呆：若未带 "/" 且配置了自定义兼容 API Base，自动补全 "openai/"
         if "/" not in model:
@@ -140,6 +145,7 @@ class AgentService:
         self.enable_web_search = enable_web_search
         self.web_search_service = web_search_service
         self.vision_service = vision_service
+        self.vision_mode = vision_mode
 
     async def chat(
         self,
@@ -251,6 +257,7 @@ class AgentService:
             image_data_url=image_data_url,
             main_model=self.model,
             vision_service=self.vision_service,
+            vision_mode=self.vision_mode,
         )
 
         messages: list[dict[str, Any]] = [

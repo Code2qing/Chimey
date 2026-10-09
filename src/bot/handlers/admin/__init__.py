@@ -22,6 +22,7 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     panel,
     proactive,
     flowctl,
+    llmconfig,
     prompt,
     stats,
     timezone,

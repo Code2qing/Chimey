@@ -2,6 +2,7 @@
 
 import asyncio
 
+import litellm
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -19,6 +20,7 @@ from src.bot.utils.sender import (
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.services.agent import AgentService
+from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.memory import MemoryService
 
 from .keyboards import _build_proxy_chat_keyboard
@@ -172,8 +174,24 @@ async def handle_proxy_chat_message(
     else:
         user_query = "你好！"
 
+    # 代理目标群问答沿用目标群的按群 LLM 配置；配置损坏直接报错
+    try:
+        llm_cfg = await resolve_chat_llm_config(session, target_chat_id, default_chat_repo)
+    except LLMConfigError as exc:
+        await safe_send_message(
+            bot, message.chat.id, f"⚠️ {exc}", reply_to_message_id=message.message_id
+        )
+        return
+
     mem_svc = memory_service or MemoryService()
-    agt_svc = agent_service or AgentService()
+    agt_svc = agent_service or AgentService(
+        model=llm_cfg.model,
+        api_key=llm_cfg.api_key,
+        api_base=llm_cfg.api_base,
+        reasoning_effort=llm_cfg.reasoning_effort,
+        vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
+        vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
+    )
 
     # 1. 获取目标群的记忆流水
     recent_context = await mem_svc.build_working_memory(
@@ -192,18 +210,30 @@ async def handle_proxy_chat_message(
     bot_name = bot_info.full_name or bot_info.username or "Memoflow"
 
     try:
-        reply_content = await agt_svc.chat(
-            session=session,
-            chat_id=target_chat_id,
-            chat_title=target_chat_title,
-            timezone_str=timezone_str,
-            user_query=user_query,
-            recent_context=recent_context,
-            custom_system_prompt=custom_system_prompt,
-            sender_name=sender_name,
-            bot_name=bot_name,
-            image_data_url=image_data_url,
-        )
+        try:
+            reply_content = await agt_svc.chat(
+                session=session,
+                chat_id=target_chat_id,
+                chat_title=target_chat_title,
+                timezone_str=timezone_str,
+                user_query=user_query,
+                recent_context=recent_context,
+                custom_system_prompt=custom_system_prompt,
+                sender_name=sender_name,
+                bot_name=bot_name,
+                image_data_url=image_data_url,
+            )
+        except litellm.AuthenticationError:
+            # 按群 key 失效时直接报错，不回退全局 key（2B）；代理场景面向超管提示
+            if llm_cfg.is_custom:
+                await safe_send_message(
+                    bot,
+                    message.chat.id,
+                    "⚠️ 目标群 LLM 配置的 API Key 已失效（无效或欠费），请检查该群的 LLM 配置。",
+                    reply_to_message_id=message.message_id,
+                )
+                return
+            raise
 
         reply_content = resolve_telegram_message_links(
             text=reply_content,
