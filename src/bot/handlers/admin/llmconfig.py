@@ -191,8 +191,12 @@ async def cb_llm_menu(
     session: AsyncSession,
     chat_repo: ChatRepository | None = None,
 ) -> None:
-    """进入按群 LLM 配置菜单；清理残留状态（含旧草稿）"""
+    """进入按群 LLM 配置菜单；清理残留输入状态，但保留未保存的草稿"""
+    data = await state.get_data()
+    draft = data.get("llm_draft")
     await state.clear()
+    if draft:
+        await state.update_data(llm_draft=draft)
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
@@ -226,10 +230,16 @@ async def cb_llm_input(
         return
 
     label, hint = LLM_CONFIG_FIELDS[key]
+    # 切换字段时保留草稿：state.clear() 会清空 llm_draft，先取出来再写回去
+    data = await state.get_data()
+    draft = data.get("llm_draft")
     await state.clear()
     await state.set_state(AdminPanelInputState.waiting_config_value)
     await state.update_data(
-        panel_chat_id=chat_id, config_key=key, config_scope="llm_config"
+        panel_chat_id=chat_id,
+        config_key=key,
+        config_scope="llm_config",
+        llm_draft=draft or {},
     )
     await _edit_panel(
         callback,
