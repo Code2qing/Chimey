@@ -3,7 +3,7 @@
 决策口径（2026-10-10 Mike 拍板）：
 1B. 整套必填：主配置 model / api_key / api_base 三件套必须齐全；
     视觉为可选子集，vision_model 为空 = 视觉全部继承全局，
-    一旦填写 vision_model / vision_api_key 任一则两者必填。
+    一旦填写 vision_model / vision_api_key 任一则 model/key/base 三件套必填。
 2B. 群 key 失效时直接报错，不回退全局 key。
 3. 视觉纳入按群可配。
 4. 打分模型（proactive scorer）按群可配：scorer_model 为空 = 继承
@@ -242,6 +242,9 @@ def validate_llm_config_fields(cfg: dict) -> None:
             raise LLMConfigValidationError("填写了视觉 Key 则视觉模型必填")
         if not (cfg.get("vision_api_key") or "").strip():
             raise LLMConfigValidationError("填写了视觉模型则视觉 Key 必填")
+        vbase_req = (cfg.get("vision_api_base") or "").strip()
+        if not vbase_req:
+            raise LLMConfigValidationError("填写了视觉模型则视觉 Base 必填")
     vmode = (cfg.get("vision_mode") or "").strip().lower()
     if vmode and vmode not in VISION_MODE_CHOICES:
         raise LLMConfigValidationError("视觉模式只能是 auto / direct / adapter 或留空")

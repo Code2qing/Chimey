@@ -72,7 +72,7 @@ LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "vision_model": (
         "视觉模型",
-        "留空=视觉继承全局；一旦填写则视觉 Key 必填（选填，发送 `-` 清除）",
+        "留空=视觉继承全局；一旦填写则视觉 Key/Base 必填（选填，发送 `-` 清除）",
     ),
     "vision_api_key": (
         "视觉 Key",
@@ -80,7 +80,7 @@ LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "vision_api_base": (
         "视觉 Base",
-        "留空=视觉继承全局（选填，发送 `-` 清除）",
+        "视觉已配置时必填；留空=视觉继承全局（选填，发送 `-` 清除）",
     ),
     "vision_timeout": (
         "视觉超时(秒)",
