@@ -105,7 +105,7 @@ class ChatLLMConfig(Base):
     api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 加密后的 API Key
     api_base: Mapped[str] = mapped_column(String(256), nullable=False)
     reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # 视觉多模态（可选；vision_model 为空表示继承全局视觉配置）
+    # 视觉多模态（可选子集；vision_model 为空 = 继承全局，填了则 model/key/base 三件套必填）
     vision_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     vision_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     vision_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)

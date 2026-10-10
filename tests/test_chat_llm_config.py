@@ -170,6 +170,9 @@ def test_validate_vision_all_or_nothing():
     cfg = _valid_cfg()
     cfg["vision_model"] = "openai/Qwen/Qwen2.5-VL-7B-Instruct"
     cfg["vision_api_key"] = "sk-v"
+    with pytest.raises(LLMConfigValidationError):  # 缺 base
+        validate_llm_config_fields(cfg)
+    cfg["vision_api_base"] = "https://api.siliconflow.cn/v1"
     cfg["vision_mode"] = "adapter"
     validate_llm_config_fields(cfg)
     cfg["vision_mode"] = "bogus"
