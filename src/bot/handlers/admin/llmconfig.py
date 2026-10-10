@@ -356,8 +356,15 @@ async def cb_llm_save(
         await callback.answer(str(exc), show_alert=True)
         return
 
-    # 真实连通性测试
-    await callback.answer("正在做连通性测试…")
+    # 慢操作前只 answer 一次（立刻消除 loading）；之后所有状态走面板文本，
+    # 避免连通性测试耗时过长导致 query 过期、answer 抛 "query is too old"
+    await callback.answer()
+    menu_text, menu_kb = await _render_llm_menu(state, session, chat_id, repo)
+    await _edit_panel(
+        callback,
+        "⏳ 正在做连通性测试（最多约 45 秒）…\n\n" + menu_text,
+        menu_kb,
+    )
     try:
         await test_llm_triple(
             merged["model"].strip(), api_key_plain, merged["api_base"].strip(), "主模型"
@@ -377,7 +384,8 @@ async def cb_llm_save(
                 "打分模型",
             )
     except LLMConfigValidationError as exc:
-        await callback.answer(f"测试失败：{exc}", show_alert=True)
+        menu_text, menu_kb = await _render_llm_menu(state, session, chat_id, repo)
+        await _edit_panel(callback, f"❌ 测试失败：{exc}\n\n{menu_text}", menu_kb)
         return
 
     # 组装入库（key 加密）
@@ -401,7 +409,8 @@ async def cb_llm_save(
         else:
             scorer_key_enc = None
     except LLMConfigValidationError as exc:
-        await callback.answer(str(exc), show_alert=True)
+        menu_text, menu_kb = await _render_llm_menu(state, session, chat_id, repo)
+        await _edit_panel(callback, f"❌ 保存失败：{exc}\n\n{menu_text}", menu_kb)
         return
 
     kwargs = {
@@ -462,7 +471,6 @@ async def cb_llm_save(
 
     text, kb = await _render_llm_menu(state, session, chat_id, repo)
     await _edit_panel(callback, "✅ 已保存并通过连通性测试。\n\n" + text, kb)
-    await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:llmreset:"), SuperAdminFilter())
