@@ -13,6 +13,7 @@ from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
 from src.db.redis import close_redis_client, get_redis_client
 from src.db.session import async_session_factory, close_db_engine, init_db
+from src.services.llm_config import check_encryption_key
 from src.userbot.listener import TelethonUserbotListener
 from src.workers.chunker_worker import ChunkerWorker
 from src.workers.ingestion_worker import StreamIngestionWorker
@@ -32,6 +33,11 @@ async def main() -> None:
         sys.exit(1)
 
     logger.info("Starting Memoflow system...")
+
+    # 按群 LLM 的 API Key 加密密钥预检：缺失/非法只告警，不影响正常问答
+    enc_key_issue = check_encryption_key()
+    if enc_key_issue:
+        logger.warning("按群 LLM Key 加密未就绪：%s", enc_key_issue)
 
     # 1. 确保持久层扩展与表结构就绪
     try:

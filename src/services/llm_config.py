@@ -38,7 +38,7 @@ class LLMConfigValidationError(Exception):
 
 
 def _get_fernet() -> Fernet:
-    key = settings.LLM_CONFIG_ENCRYPTION_KEY
+    key = (settings.LLM_CONFIG_ENCRYPTION_KEY or "").strip()
     if not key:
         raise LLMConfigValidationError(
             "未配置 LLM_CONFIG_ENCRYPTION_KEY，无法保存按群 API Key。"
@@ -49,6 +49,15 @@ def _get_fernet() -> Fernet:
         return Fernet(key.encode())
     except Exception as exc:
         raise LLMConfigValidationError(f"LLM_CONFIG_ENCRYPTION_KEY 非法：{exc}")
+
+
+def check_encryption_key() -> str | None:
+    """启动时检查按群 Key 加密密钥；返回问题描述，无问题返回 None"""
+    try:
+        _get_fernet()
+        return None
+    except LLMConfigValidationError as exc:
+        return str(exc)
 
 
 def encrypt_api_key(plain: str) -> str:

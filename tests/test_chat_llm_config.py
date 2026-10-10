@@ -60,6 +60,24 @@ def test_encrypt_decrypt_roundtrip(enc_key):
     assert decrypt_api_key(enc) == "sk-plain-key-123"
 
 
+def test_encryption_key_whitespace_tolerated(monkeypatch):
+    """key 首尾空白（复制粘贴常带换行）不应导致 Fernet 报错"""
+    from src.services.llm_config import check_encryption_key
+
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", f"  {TEST_KEY} \n")
+    assert check_encryption_key() is None
+    assert decrypt_api_key(encrypt_api_key("sk-x")) == "sk-x"
+
+
+def test_check_encryption_key_reports_problem(monkeypatch):
+    from src.services.llm_config import check_encryption_key
+
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", "not-a-valid-key")
+    assert "非法" in (check_encryption_key() or "")
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
+    assert "未配置" in (check_encryption_key() or "")
+
+
 def test_decrypt_missing_key_raises_llm_config_error(monkeypatch):
     """S1-1 回归：加密密钥缺失时解密抛 LLMConfigError（调用方只捕获它），不裸奔上浮"""
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
