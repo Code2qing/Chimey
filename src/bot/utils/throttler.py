@@ -17,10 +17,9 @@ DEFAULT_USER_RATE_LIMIT_COUNT = 5
 DEFAULT_USER_RATE_LIMIT_WINDOW = 600
 # 群级 24h 滑动窗口长度（秒）
 DAILY_LIMIT_WINDOW_SECONDS = 24 * 3600
-# 信号量 permit TTL（秒）：worker 崩溃未释放时自动回收
+# 信号量 permit TTL（秒）：worker 崩溃未释放时自动回收；
+# 同用户 In-flight 互斥锁复用同一 TTL（lock_ttl 参数）
 SEMAPHORE_TTL_SECONDS = 60
-# 同用户 In-flight 互斥锁 TTL（秒）：worker 崩溃未释放时自动回收
-INFLIGHT_TTL_SECONDS = 60
 
 # Lua: 信号量占用（原子：清过期 permit → 计数 → 未满则占用）
 _SEM_ACQUIRE_SCRIPT = """
