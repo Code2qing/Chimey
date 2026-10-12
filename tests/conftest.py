@@ -90,7 +90,7 @@ class FakeRedis:
             key, token = args[0], args[1]
             zset = self.sorted_sets.get(key, {})
             return 1 if zset.pop(token, None) is not None else 0
-        if "tg-daily-allow" in script:
+        if "tg-daily-allow" in script or "tg-user-rate-allow" in script:
             key, now, window, limit, member = args[0], float(args[1]), float(args[2]), int(args[3]), args[4]
             zset = self.sorted_sets.setdefault(key, {})
             for m, s in list(zset.items()):
@@ -98,6 +98,12 @@ class FakeRedis:
                     del zset[m]
             if len(zset) < limit:
                 zset[member] = now
+                return 1
+            return 0
+        if "tg-inflight-release" in script:
+            key, token = args[0], args[1]
+            if self.data.get(key) == token:
+                del self.data[key]
                 return 1
             return 0
         # 旧二元锁释放脚本（兼容）
@@ -127,6 +133,15 @@ class FakeRedis:
         for member, score in list(zset.items()):
             if float(min_score) <= score <= float(max_score):
                 del zset[member]
+                removed += 1
+        return removed
+
+    async def zrem(self, key: str, *members):
+        zset = self.sorted_sets.get(key, {})
+        removed = 0
+        for m in members:
+            if m in zset:
+                del zset[m]
                 removed += 1
         return removed
 

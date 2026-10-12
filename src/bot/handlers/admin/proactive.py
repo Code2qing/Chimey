@@ -225,6 +225,15 @@ async def handle_config_value_input(
             reply_to_message_id=message.message_id,
         )
         return  # 保持在输入状态，允许重试
+    if scope == "agent_flow" and key in ("user_rate_limit_count", "user_rate_limit_window") and parsed < 1:
+        _db_f, _label, _ = items[key]
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"❌ {_label}至少为 1\n请重新发送，或发送 /cancel 取消。",
+            reply_to_message_id=message.message_id,
+        )
+        return  # 保持在输入状态，允许重试
 
     db_field, label, _hint = items[key]
     repo = chat_repo or default_chat_repo

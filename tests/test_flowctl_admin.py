@@ -16,6 +16,8 @@ def make_flow_chat(**overrides):
     chat.title = "Test Group"
     chat.agent_max_concurrency = 2
     chat.agent_daily_limit = 60
+    chat.agent_user_rate_limit_count = 5
+    chat.agent_user_rate_limit_window = 600
     for k, v in overrides.items():
         setattr(chat, k, v)
     return chat
@@ -66,10 +68,14 @@ async def test_cb_flowctl_menu():
     mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
     assert "问答流控" in text
+    assert "个人频次上限" in text
+    assert "个人时间窗口" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "adm:flow:-1001234567890:max_concurrency" in callbacks
     assert "adm:flow:-1001234567890:daily_limit" in callbacks
+    assert "adm:flow:-1001234567890:user_rate_limit_count" in callbacks
+    assert "adm:flow:-1001234567890:user_rate_limit_window" in callbacks
 
 
 @pytest.mark.asyncio
@@ -113,6 +119,33 @@ async def test_handle_config_value_input_agent_flow_saves(fake_redis):
 
 
 @pytest.mark.asyncio
+async def test_handle_config_value_input_user_rate_saves(fake_redis):
+    """个人频次与窗口更新保存"""
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = make_flow_chat()
+    mock_session = AsyncMock()
+    mock_session.commit = AsyncMock()
+
+    # 1. 保存频次
+    state1 = make_state(scope="agent_flow", key="user_rate_limit_count")
+    await handle_config_value_input(
+        make_message("10"), state1, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+    )
+    mock_repo.update_agent_flow_control.assert_called_with(
+        mock_session, chat_id=-1001234567890, agent_user_rate_limit_count=10
+    )
+
+    # 2. 保存时间窗口
+    state2 = make_state(scope="agent_flow", key="user_rate_limit_window")
+    await handle_config_value_input(
+        make_message("120"), state2, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+    )
+    mock_repo.update_agent_flow_control.assert_called_with(
+        mock_session, chat_id=-1001234567890, agent_user_rate_limit_window=120
+    )
+
+
+@pytest.mark.asyncio
 async def test_handle_config_value_input_concurrency_min_one(fake_redis):
     """并发数至少为 1：输入 0 被拒绝且不保存"""
     mock_repo = AsyncMock()
@@ -125,14 +158,43 @@ async def test_handle_config_value_input_concurrency_min_one(fake_redis):
     )
 
     mock_repo.update_agent_flow_control.assert_not_called()
-    # 保持在输入状态（未 clear），允许重试
     state.clear.assert_not_called()
 
 
 @pytest.mark.asyncio
+async def test_handle_config_value_input_user_rate_min_one(fake_redis):
+    """个人频次和时间窗口至少为 1：输入 0 被拒绝且不保存"""
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = make_flow_chat()
+
+    # 频次测试
+    state1 = make_state(scope="agent_flow", key="user_rate_limit_count")
+    await handle_config_value_input(
+        make_message("0"), state1, AsyncMock(), chat_repo=mock_repo, redis_client=fake_redis
+    )
+    mock_repo.update_agent_flow_control.assert_not_called()
+    state1.clear.assert_not_called()
+
+    # 时间窗口测试
+    state2 = make_state(scope="agent_flow", key="user_rate_limit_window")
+    await handle_config_value_input(
+        make_message("0"), state2, AsyncMock(), chat_repo=mock_repo, redis_client=fake_redis
+    )
+    mock_repo.update_agent_flow_control.assert_not_called()
+    state2.clear.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_build_flowctl_keyboard_shows_current_values():
-    chat = make_flow_chat(agent_max_concurrency=3, agent_daily_limit=120)
+    chat = make_flow_chat(
+        agent_max_concurrency=3,
+        agent_daily_limit=120,
+        agent_user_rate_limit_count=8,
+        agent_user_rate_limit_window=300,
+    )
     kb = _build_flowctl_keyboard(chat, -1001234567890)
     texts = [b.text for row in kb.inline_keyboard for b in row]
     assert any("并发问答数：3" in t for t in texts)
     assert any("24h 问答上限：120" in t for t in texts)
+    assert any("个人频次上限：8" in t for t in texts)
+    assert any("个人时间窗口(秒)：300" in t for t in texts)

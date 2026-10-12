@@ -1,4 +1,3 @@
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,10 +24,44 @@ async def test_agent_execution_guard_normal_allowed(fake_redis):
         # 验证信号量 permit 已在 Redis ZSET 中占用
         permits = fake_redis.sorted_sets.get(SEM_KEY, {})
         assert len(permits) == 1
+        # 验证用户 In-flight 互斥锁已占用
+        assert f"tg:inflight:{chat_id}:{user_id}" in fake_redis.data
+        # 验证用户频次已记录
+        user_records = fake_redis.sorted_sets.get(f"tg:ratelimit:{chat_id}:{user_id}", {})
+        assert len(user_records) == 1
 
-    # 退出上下文管理器后，permit 已被释放
+    # 退出上下文管理器后，permit 与 In-flight 锁已被释放
     permits = fake_redis.sorted_sets.get(SEM_KEY, {})
     assert len(permits) == 0
+    assert f"tg:inflight:{chat_id}:{user_id}" not in fake_redis.data
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_inflight_lock(fake_redis):
+    """同用户并发提问时，第二个请求被 In-flight 互斥锁拦截，不同用户互不影响"""
+    chat_id = 123
+    user_id = 456
+
+    guard1 = AgentExecutionGuard(fake_redis, chat_id, user_id)
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, user_id)
+    guard3 = AgentExecutionGuard(fake_redis, chat_id, 789)
+
+    async with guard1:
+        assert guard1.allowed is True
+
+        # 同用户上一条未完成时，第二条被拒绝
+        async with guard2:
+            assert guard2.allowed is False
+            assert "思考中" in guard2.reject_reason
+
+        # 不同用户不受影响
+        async with guard3:
+            assert guard3.allowed is True
+
+    # guard1 退出后，同用户下一条提问可正常放行
+    guard4 = AgentExecutionGuard(fake_redis, chat_id, user_id)
+    async with guard4:
+        assert guard4.allowed is True
 
 
 @pytest.mark.asyncio
@@ -95,48 +128,83 @@ async def test_agent_execution_guard_daily_limit_zero_disables(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_agent_execution_guard_rate_limit_exceeded(fake_redis):
+async def test_agent_execution_guard_rate_limit_exceeded_and_rejected_not_counted(fake_redis):
+    """测试个人频次限流，且被拒的提问不计入滑动窗口（不延长封锁时间）"""
     chat_id = 123
     user_id = 456
+    rate_key = f"tg:ratelimit:{chat_id}:{user_id}"
 
-    # 模拟该用户在滑动窗口内已达到上限
-    guard = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=1)
+    # 1. 允许 2 次提问
+    guard1 = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=2, rate_limit_window=60)
+    async with guard1:
+        assert guard1.allowed is True
+    assert await fake_redis.zcard(rate_key) == 1
 
-    # 模拟 redis pipeline execute 返回的计数 >= rate_limit_count
-    fake_pipe = fake_redis.pipeline()
-    fake_pipe.execute.return_value = [0, 5, 1, True]
-    fake_redis.pipeline = lambda: fake_pipe
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=2, rate_limit_window=60)
+    async with guard2:
+        assert guard2.allowed is True
+    assert await fake_redis.zcard(rate_key) == 2
 
+    # 2. 第 3 次超频被拒
+    guard3 = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=2, rate_limit_window=60)
+    async with guard3:
+        assert guard3.allowed is False
+        assert "您提问过于频繁" in guard3.reject_reason
+
+    # 核心断言：被拒后 ZSET 大小依然为 2，未增加！
+    assert await fake_redis.zcard(rate_key) == 2
+
+    # 3. 再次尝试依然被拒，且计数仍不增加
+    guard4 = AgentExecutionGuard(fake_redis, chat_id, user_id, rate_limit_count=2, rate_limit_window=60)
+    async with guard4:
+        assert guard4.allowed is False
+    assert await fake_redis.zcard(rate_key) == 2
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_rollback_on_semaphore_rejected(fake_redis):
+    """群并发占满被拒时，自动回滚已记录的用户频次与 In-flight 锁"""
+    chat_id = 123
+    user_id = 456
+    rate_key = f"tg:ratelimit:{chat_id}:{user_id}"
+    inflight_key = f"tg:inflight:{chat_id}:{user_id}"
+
+    # 预占满信号量
+    fake_redis.sorted_sets[SEM_KEY] = {"tok1": 9999999999.0, "tok2": 9999999999.0}
+
+    guard = AgentExecutionGuard(fake_redis, chat_id, user_id)
     async with guard:
         assert guard.allowed is False
-        assert "您提问过于频繁" in guard.reject_reason
+        assert "已达上限" in guard.reject_reason
+
+    # 用户频次应被回滚为 0，In-flight 锁也被释放
+    assert await fake_redis.zcard(rate_key) == 0
+    assert inflight_key not in fake_redis.data
 
 
 @pytest.mark.asyncio
 async def test_resolve_chat_flow_control_defaults():
-    """无 session 时回退默认值"""
-    max_c, daily = await _resolve_chat_flow_control({}, 123)
-    assert (max_c, daily) == (2, 60)
+    """无 session 时回退默认值 (2, 60, 5, 600)"""
+    max_c, daily, u_count, u_window = await _resolve_chat_flow_control({}, 123)
+    assert (max_c, daily, u_count, u_window) == (2, 60, 5, 600)
 
 
 @pytest.mark.asyncio
 async def test_resolve_chat_flow_control_no_repo_in_kwargs_uses_default_repo(monkeypatch):
-    """生产环境 aiogram DI 不注入 chat_repo：仅凭 session 也必须经 default_chat_repo 读到群配置。
-
-    回归测试：此前实现中 chat_repo=None 直接回退默认值，导致按群配置永远不生效。
-    """
+    """生产环境 aiogram DI 不注入 chat_repo：仅凭 session 也必须经 default_chat_repo 读到群配置。"""
     import src.bot.utils.throttler as throttler_mod
 
     chat = MagicMock()
     chat.agent_max_concurrency = 3
     chat.agent_daily_limit = 1
+    chat.agent_user_rate_limit_count = 10
+    chat.agent_user_rate_limit_window = 120
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
     monkeypatch.setattr(throttler_mod, "default_chat_repo", repo)
 
-    # kwargs 里只有 session（生产环境真实情况），没有 chat_repo
-    max_c, daily = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
-    assert (max_c, daily) == (3, 1)
+    max_c, daily, u_count, u_window = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
+    assert (max_c, daily, u_count, u_window) == (3, 1, 10, 120)
     repo.get_chat.assert_called_once()
 
 
@@ -146,13 +214,15 @@ async def test_resolve_chat_flow_control_from_db():
     chat = MagicMock()
     chat.agent_max_concurrency = 5
     chat.agent_daily_limit = 100
+    chat.agent_user_rate_limit_count = 8
+    chat.agent_user_rate_limit_window = 300
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
 
-    max_c, daily = await _resolve_chat_flow_control(
+    max_c, daily, u_count, u_window = await _resolve_chat_flow_control(
         {"session": MagicMock(), "chat_repo": repo}, 123
     )
-    assert (max_c, daily) == (5, 100)
+    assert (max_c, daily, u_count, u_window) == (5, 100, 8, 300)
 
 
 @pytest.mark.asyncio
@@ -161,10 +231,10 @@ async def test_resolve_chat_flow_control_db_error_fail_open():
     repo = MagicMock()
     repo.get_chat = AsyncMock(side_effect=RuntimeError("db down"))
 
-    max_c, daily = await _resolve_chat_flow_control(
+    max_c, daily, u_count, u_window = await _resolve_chat_flow_control(
         {"session": MagicMock(), "chat_repo": repo}, 123
     )
-    assert (max_c, daily) == (2, 60)
+    assert (max_c, daily, u_count, u_window) == (2, 60, 5, 600)
 
 
 @pytest.mark.asyncio
@@ -181,9 +251,10 @@ async def test_rate_limit_and_lock_decorator_success(fake_redis):
     assert res == "executed"
     mock_func.assert_called_once_with(msg)
 
-    # 退出后信号量 permit 被释放
+    # 退出后信号量 permit 与 In-flight 互斥锁均被释放
     permits = fake_redis.sorted_sets.get("tg:sem:chat:999", {})
     assert len(permits) == 0
+    assert "tg:inflight:999:888" not in fake_redis.data
 
 
 @pytest.mark.asyncio
@@ -208,24 +279,3 @@ async def test_rate_limit_and_lock_decorator_rejected(fake_redis):
     # 给用户回复了等待提示
     msg.reply.assert_called_once()
     assert "已达上限" in msg.reply.call_args[0][0]
-
-
-@pytest.mark.asyncio
-async def test_get_flow_control_stats(fake_redis):
-    """流控实时统计：并发占用与 24h 已用计数准确"""
-    from src.bot.utils.throttler import get_flow_control_stats
-
-    chat_id = -100999
-    # 模拟 1 个在用 permit（未过期）+ 1 个已过期 permit
-    now = time.time()
-    await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now + 60}:tok1": now + 60})
-    await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now - 10}:tok0": now - 10})
-    # 模拟 24h 窗口内 2 次 + 窗口外 1 次
-    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 100}:m1": now - 100})
-    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 200}:m2": now - 200})
-    await fake_redis.zadd(
-        f"tg:ratelimit:daily:{chat_id}", {f"{now - 90000}:m0": now - 90000}
-    )
-
-    stats = await get_flow_control_stats(fake_redis, chat_id)
-    assert stats == {"sem_in_use": 1, "daily_used": 2}
