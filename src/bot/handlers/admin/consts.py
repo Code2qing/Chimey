@@ -116,4 +116,14 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
         "24h 问答上限",
         "请输入该群 24 小时内问答上限次数（整数，默认 60；填 0 则禁用本群问答）",
     ),
+    "user_rate_limit_count": (
+        "agent_user_rate_limit_count",
+        "个人频次上限",
+        "请输入单人时间窗口内最多提问次数（整数，至少为 1，默认 5）",
+    ),
+    "user_rate_limit_window": (
+        "agent_user_rate_limit_window",
+        "个人时间窗口(秒)",
+        "请输入单人流控滑动时间窗口秒数（整数，至少为 1，默认 600）",
+    ),
 }

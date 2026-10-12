@@ -46,6 +46,7 @@ sessions/
 # IDE & OS
 .vscode/
 .idea/
+.zcode/
 .DS_Store
 *.swp
 *~

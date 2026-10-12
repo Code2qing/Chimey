@@ -215,11 +215,15 @@ def _build_flowctl_keyboard(chat, chat_id: int) -> InlineKeyboardMarkup:
 
 
 def _render_flowctl_text(chat) -> str:
+    count = getattr(chat, "agent_user_rate_limit_count", 5)
+    window = getattr(chat, "agent_user_rate_limit_window", 600)
     return (
         "🚦 **问答流控配置**\n\n"
         f"并发问答数：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
-        f"24h 问答上限：`{chat.agent_daily_limit}`（滚动 24 小时内问答次数上限）\n\n"
-        "点击下方按钮修改，并发数至少为 1。"
+        f"24h 问答上限：`{chat.agent_daily_limit}`（滚动 24 小时内问答次数上限）\n"
+        f"个人频次上限：`{count}`（单人时间窗口内最多提问次数）\n"
+        f"个人时间窗口：`{window}` 秒（单人流控滑动时间窗口）\n\n"
+        "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
     )
 
 

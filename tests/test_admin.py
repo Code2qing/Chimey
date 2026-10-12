@@ -60,6 +60,8 @@ def make_chat(
     c.proactive_negative_feedback_count = 0
     c.agent_max_concurrency = 2
     c.agent_daily_limit = 60
+    c.agent_user_rate_limit_count = 5
+    c.agent_user_rate_limit_window = 600
     return c
 
 
