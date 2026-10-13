@@ -583,3 +583,44 @@ async def test_cb_llm_save_keeps_vision_mode_alone(enc_key, monkeypatch):
     assert kwargs["vision_model"] is None
     assert kwargs["vision_api_key_enc"] is None
     assert kwargs["vision_api_base"] is None
+
+
+# ---------- 解析：vision_mode 独立生效 ----------
+
+
+@pytest.mark.asyncio
+async def test_resolve_vision_mode_direct_without_model(enc_key):
+    """只设 vision_mode=direct（无视觉三件套）：强制主模型直接收图，不需要独立视觉服务"""
+    row = _make_row(model="gpt-4o", vision_mode="direct")  # gpt-4o 不在自动探测名单内
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.vision is not None
+    assert cfg.vision.mode == "direct"
+    assert cfg.vision.service is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_vision_mode_adapter_without_model_is_none(enc_key):
+    """只设 vision_mode=adapter（无视觉三件套）：adapter 必须有独立视觉模型，视觉不生效"""
+    row = _make_row(vision_mode="adapter")
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.vision is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_vision_mode_auto_without_model_follows_detect(enc_key):
+    """只设 vision_mode=auto：沿用自动探测（主模型命中名单→direct，否则 none→不生效）"""
+    row = _make_row(model="gemini-2.5-flash", vision_mode="auto")
+    repo = AsyncMock()
+    repo.get_llm_config.return_value = row
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg.vision is not None
+    assert cfg.vision.mode == "direct"
+
+    row2 = _make_row(model="deepseek-chat", vision_mode="auto")
+    repo.get_llm_config.return_value = row2
+    cfg2 = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    assert cfg2.vision is None

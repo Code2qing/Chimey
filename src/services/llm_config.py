@@ -2,8 +2,9 @@
 
 决策口径（2026-10-10 Mike 拍板）：
 1B. 整套必填：主配置 model / api_key / api_base 三件套必须齐全；
-    视觉为可选子集，vision_model 为空 = 视觉全部继承全局，
-    一旦填写 vision_model / vision_api_key 任一则 model/key/base 三件套必填。
+    视觉为可选子集：一旦填写 vision_model / vision_api_key 任一则 model/key/base 三件套必填；
+    vision_mode 可独立设置（无需三件套）：direct = 强制主模型直接收图（须确认主模型支持多模态），
+    adapter 无独立视觉模型时不生效，vision_mode 留空 = 视觉全部继承全局。
 2B. 群 key 失效时直接报错，不回退全局 key。
 3. 视觉纳入按群可配。
 4. 打分模型（proactive scorer）按群可配：scorer_model 为空 = 继承
@@ -103,8 +104,8 @@ def normalize_model_name(model: str, api_base: str | None) -> str:
 class ResolvedVisionConfig:
     """解析后的按群视觉配置；为 None 表示视觉全部继承全局"""
 
-    mode: str  # 'direct' | 'adapter' | 'none'（已解析的最终生效模式）
-    service: VisionService
+    mode: str  # 'direct' | 'adapter'（已解析的最终生效模式；'none' 时直接返回 None）
+    service: VisionService | None  # 仅 adapter 需要独立视觉服务；direct 复用主模型时为 None
 
 
 @dataclass
@@ -130,23 +131,30 @@ class ResolvedLLMConfig:
 
 
 def _resolve_vision(row: ChatLLMConfig, main_model: str) -> ResolvedVisionConfig | None:
-    if not row.vision_model:
+    vmode_raw = (row.vision_mode or "").strip().lower()
+    if not row.vision_model and not vmode_raw:
         return None
-    try:
-        api_key = decrypt_api_key(row.vision_api_key_enc or "")
-    except LLMConfigError:
-        raise
     mode = resolve_effective_vision_mode(
         vision_mode=(row.vision_mode or "auto"),
         vision_model=row.vision_model,
         main_model=main_model,
     )
-    service = VisionService(
-        model=row.vision_model,
-        api_base=row.vision_api_base,
-        api_key=api_key,
-        timeout=row.vision_timeout or settings.VISION_TIMEOUT,
-    )
+    if mode == "none":
+        # 如 adapter 无独立视觉模型：视觉不生效，完全继承全局
+        return None
+    service: VisionService | None = None
+    if row.vision_model:
+        try:
+            api_key = decrypt_api_key(row.vision_api_key_enc or "")
+        except LLMConfigError:
+            raise
+        service = VisionService(
+            model=row.vision_model,
+            api_base=row.vision_api_base,
+            api_key=api_key,
+            timeout=row.vision_timeout or settings.VISION_TIMEOUT,
+        )
+    # vision_model 为空但 vision_mode=direct：强制主模型直接收图，不需要独立视觉服务
     return ResolvedVisionConfig(mode=mode, service=service)
 
 
