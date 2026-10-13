@@ -435,13 +435,18 @@ async def cb_llm_save(
             }
         )
     else:
+        # 修饰字段独立保留：只填 vision_mode/timeout 时也不应静默丢失；
+        # 运行时无 vision_model 则整个视觉子集不生效
         kwargs.update(
             {
-                "vision_mode": None,
+                "vision_mode": (merged.get("vision_mode") or "").strip().lower()
+                or None,
                 "vision_model": None,
                 "vision_api_key_enc": None,
                 "vision_api_base": None,
-                "vision_timeout": None,
+                "vision_timeout": float(merged["vision_timeout"])
+                if merged.get("vision_timeout")
+                else None,
             }
         )
     if scorer_custom:
@@ -457,12 +462,16 @@ async def cb_llm_save(
             }
         )
     else:
+        # scorer_reasoning_effort 独立保留：只填思考等级时不静默丢失
         kwargs.update(
             {
                 "scorer_model": None,
                 "scorer_api_key_enc": None,
                 "scorer_api_base": None,
-                "scorer_reasoning_effort": None,
+                "scorer_reasoning_effort": (
+                    (merged.get("scorer_reasoning_effort") or "").strip().lower()
+                    or None
+                ),
             }
         )
     await repo.upsert_llm_config(session, chat_id, **kwargs)

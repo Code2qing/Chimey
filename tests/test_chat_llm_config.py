@@ -544,3 +544,42 @@ async def test_handle_agent_chat_auth_error_no_fallback(enc_key, fake_redis):
     assert mock_send.call_count == 1
     text = mock_send.call_args.kwargs["text"]
     assert "API Key 已失效" in text
+
+
+# ---------- 保存：修饰字段独立保留 ----------
+
+
+@pytest.mark.asyncio
+async def test_cb_llm_save_keeps_vision_mode_alone(enc_key, monkeypatch):
+    """只填 vision_mode 也能保存：视觉三件套为空时不静默丢弃"""
+    import src.bot.handlers.admin.llmconfig as llmconfig_mod
+    from src.bot.handlers.admin.llmconfig import cb_llm_save
+
+    monkeypatch.setattr(llmconfig_mod, "test_llm_triple", AsyncMock())
+
+    chat_id = -100123
+    row = _make_row()  # 主三件套已保存，视觉全空
+
+    state = AsyncMock()
+    state.get_data = AsyncMock(return_value={"llm_draft": {"vision_mode": "adapter"}})
+    repo = AsyncMock()
+    repo.get_llm_config = AsyncMock(return_value=row)
+    repo.upsert_llm_config = AsyncMock()
+    session = AsyncMock()
+
+    cb = MagicMock()
+    cb.data = f"adm:llmsave:{chat_id}"
+    cb.message = MagicMock()
+    cb.message.edit_text = AsyncMock()
+    cb.answer = AsyncMock()
+
+    await cb_llm_save(cb, state, session, chat_repo=repo)
+
+    repo.upsert_llm_config.assert_awaited_once()
+    call = repo.upsert_llm_config.await_args
+    assert call.args[1] == chat_id  # upsert_llm_config(session, chat_id, **kwargs)
+    kwargs = call.kwargs
+    assert kwargs["vision_mode"] == "adapter"
+    assert kwargs["vision_model"] is None
+    assert kwargs["vision_api_key_enc"] is None
+    assert kwargs["vision_api_base"] is None
