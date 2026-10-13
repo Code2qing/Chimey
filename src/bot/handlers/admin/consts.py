@@ -68,7 +68,9 @@ LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "vision_mode": (
         "视觉模式",
-        "请输入 `auto` / `direct` / `adapter`，发送 `-` 则恢复 auto（选填）",
+        "请输入 `auto` / `direct` / `adapter`，发送 `-` 则恢复 auto（选填）。\n"
+        "`direct` 可单独设置：强制主模型直接看图（请确认主模型支持多模态）；\n"
+        "`adapter` 需要配合视觉三件套使用",
     ),
     "vision_model": (
         "视觉模型",
