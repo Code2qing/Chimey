@@ -1,9 +1,9 @@
-# Memoflow (忆流) - Telegram AI 群聊记忆智能体系统
+# Memoflow (忆流) - Telegram AI 群聊记忆与主动协同智能体系统
 
 > **中文代号**：忆流  
 > **目标平台**：Telegram Group / Supergroup
 
-Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统计**、**分级长程记忆**与**多模态元数据留存**的 Telegram 群聊智能体系统。群成员可通过 `@机器人` 或 **直接回复机器人的消息** 进行深度自然对话与群聊历史事实检索。
+Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统计**、**分级长程记忆**、**全模态视觉理解**与**双轨主动协同**的 Telegram 群聊智能体系统。群成员可通过 `@机器人`、`/ask`、**直接回复机器人的消息**或**发送/引用图片**进行深度自然对话与群聊历史事实检索；超级管理员可通过全图形化的 Telegram 内联面板完成群组授权、细粒度流控、主动讨论参数与群级专属 LLM 模型的全流程配置。
 
 ---
 
@@ -13,50 +13,61 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 | :--- | :--- | :--- |
 | **时间范围模糊** | 问“昨天张三说了什么”，纯向量检索无法按自然日精准截断 | **Agent Tool Calling + 绝对时空注入**：系统动态注入当前基准时间与时区，LLM 自动换算 ISO-8601 绝对时间戳并调用 `search_chat_history` 工具。 |
 | **动作统计频次失真** | 问“今天大家吃了几次饭”，向量检索因语义碎片产生严重幻觉 | **SQL 聚合过滤 + 样本上下文 LLM 二次校验**：SQL 先行聚合频次与抽样，LLM 结合常识辨析“口头提及（好饿想吃饭）”与“实际动作（正在吃拉面）”。 |
-| **碎片化与高 Token 浪费** | 群聊“哈哈”、“+1”交错，单条逐个 Embedding 极度浪费且后台 LLM 摘要开销巨大 | **纯规则分块 + 单次整块 Embedding**：后台 `ChunkerWorker` 双触发（静默 5 分钟且 $\ge 8$ 条，或满 25 条）规则打包，**彻底移除后台 LLM 摘要接口，零闲置 Token 浪费**。 |
+| **碎片化与高 Token 浪费** | 群聊“哈哈”、“+1”交错，单条逐个 Embedding 极度浪费且后台 LLM 摘要开销巨大 | **纯规则分块 + 单次整块 Embedding**：后台 `ChunkerWorker` 双触发（静默 5 分钟且 $\ge 8$ 条，或满 25 条）规则打包，**彻底移除后台 LLM 摘要接口，零后台闲置 Token 浪费**。 |
 | **远期回复盖楼断层** | 回复数天前的消息时，普通截取最近消息会丢失上下文 | **递归 Reply 树（PostgreSQL CTE）**：利用递归公用表表达式单次 SQL 向上回溯最多 5 层引用树，完整还原讨论因果。 |
-| **多模态富媒体断层** | 图片、文档、语音、贴纸与转发内容在历史检索中丢失 | **全模态元数据归一化**：提取 `file_id`、文件名、语音时长、贴纸表情与转发源写入 JSONB 元数据与占位符。 |
-| **其他 Bot 消息盲区** | 官方 Bot API 底层禁止机器人接收其他机器人的发言 | **可选 Telethon Userbot 旁路监听**：支持 MTProto 用户账号旁路监听，群管理员可通过 `/set_source userbot` 实时无缝切换消息抓取来源。 |
+| **多模态富媒体断层** | 图片、文档、语音在历史检索中丢失；发图提问无法识别 | **全模态元数据归一化 + 多模态看图理解**：富媒体信息归一化记录；支持 **Direct 直连**（原生多模态模型）与 **Adapter 双模型转写**两类视觉模式，图片长边智能缩放与超时熔断防爆。 |
+| **群聊冷场与生硬插话** | 机器人要么完全被动等待呼叫，要么频繁无意义刷屏引起反感 | **双轨 AI 主动搭话系统 (Proactive Engagement)**：内置**热度雷达与意图正则**快速初筛，结合**轻量打分模型**实现实用求助与趣味接梗双轨过滤，配合**免打扰时段**与**负反馈自适应静默惩罚**（群友喊“闭嘴”即自动冷静）。 |
+| **外部时效知识盲区** | 历史记录未涵盖的新闻时事、技术文档与外部事实无法回答 | **网络搜索工具集成 (Web Search)**：Agent 内置 `web_search` 工具能力，支持 **Tavily** 高质量搜索与 **DuckDuckGo** 免费搜索自适应降级，并在 Prompt 沙箱内安全整合外部检索结果。 |
+| **历史记忆无法直达定位** | 检索回答了历史事实，但群员无法快速定位到原始消息现场 | **Telegram 原生消息深链 (Deep Link)**：全程保留并追踪不可变 `message_id`，回答中生成的 `(msg:ID)` 占位符自动解析为 Telegram 原生可点击的公有/私有超级群跳转链接。 |
 | **群员频繁更改昵称/账号** | 改名或更换 @handle 后历史发言全断，搜索不到且统计被割裂 | **不可变 `user_id` 实体消歧 + 历史别名池**：自动追踪维护 `users` 历史别名库；`dialogue_chunks` 固化不可变 `participant_user_ids` 配合 GIN 索引硬过滤，Prompt 注入实体映射，100% 穿透改名并消灭归因混淆。 |
 | **多时区时间不对齐** | LLM 漏传时区偏移导致 SQL 偏移 8 小时，或把 UTC 时间当本地时间导致作息颠倒 | **强制时区防呆守护 (Timezone Guard)**：解析参数时强制绑定群时区并转 UTC 检索；所有向 LLM 吐出和写入分块的时间戳均转为群本地时区（如 `Asia/Shanghai`），100% 对齐群员现实体验。 |
+| **并发拥堵与刷屏滥用** | 多个群员并发提问或刷屏导致 API 配额迅速耗尽与服务崩溃 | **多级流控守卫与互斥锁 (Flow Control)**：群级并发信号量 + 24h 额度限制（填 0 禁用群问答）；单用户滑动窗口频控 + In-flight 互斥锁防御连击；空提问短路机制 0 消耗直接返回用法指引。 |
+| **多群异构需求与密钥安全** | 不同群需要不同人设、专属模型甚至不同供应商的 API Key | **按群独立 LLM 配置与对称强加密**：超级管理员可在私聊面板为每个群单独定制主模型、视觉模型与打分模型；API Key 采用 **Fernet (AES-128-CBC + HMAC)** 强加密落库，私聊发送后自动焚毁。 |
+| **其他 Bot 消息盲区** | 官方 Bot API 底层禁止机器人接收其他机器人的发言 | **可选 Telethon Userbot 旁路监听**：支持 MTProto 用户账号旁路监听，群管理员可通过管理面板实时无缝切换消息抓取来源。 |
 
 ---
 
-## 🏗 双轨执行架构
+## 🏗 系统架构设计
 
-```
-                          ┌────────────────────────┐
-                          │   Telegram 群聊消息    │
-                          └───────────┬────────────┘
-                                      │
-              ┌───────────────────────┴───────────────────────┐
-              ▼ (默认 Bot API)                                ▼ (可选 MTProto 用户号)
-   [ aiogram 3.x 接入层 ]                            [ Telethon Userbot 监听器 ]
-              │                                               │ (可捕获其他 Bot 消息)
-              │                                               │
-   [ IngestionMiddleware (来源=bot时采纳) ]          [ UserbotListener (来源=userbot时采纳) ]
-              │                                               │
-              └───────────────────────┬───────────────────────┘
-                                      │ (按群路由防重：每群二选一)
-                                      ▼ (xadd: 纯追加写入 <1ms)
-                     [ Redis Stream: tg:stream:messages ]
-                                      │
-                                      ▼ (XREADGROUP 批量拉取 50~100条)
-                     [ IngestionWorker (独立常驻进程) ]
-                                      │
-                                      ▼ (批量 INSERT ON CONFLICT)
-                     [ PostgreSQL 16+ (messages 表) ]
-                                      │
-         ┌────────────────────────────┴────────────────────────────┐
-         ▼ (数据查询支撑)                                          ▲ (定时扫描未切片消息 chunked=False)
-[ ReAct Agent 调度核心 ] ◄─── (艾特/回复触发问答)           [ ChunkerWorker (独立常驻进程) ]
-         │                                                         │ (纯规则格式化 raw_content + 单次 Embedding)
-         ├─ 1. 时空注入 (系统时间/时区/群信息)                      │ (无 LLM 摘要调用，零后台闲置 Token 浪费！)
-         ├─ 2. 工作记忆 (最近15条 + Reply链回溯)                    ▼
-         ├─ 3. Bounded ReAct 循环 (多跳工具调用)          [ PostgreSQL (dialogue_chunks 表) ]
-         │     ├── 结构化时空/发言人/统计 SQL 查询                 ▲ (无 summary 字段，纯分块文本 + 向量)
-         │     └── 长程分块两阶段检索 + Rerank ────────────────────┘
-         └─ 4. aiogram 回复 Markdown 文本到群聊
+```text
+                           ┌────────────────────────┐
+                           │   Telegram 群聊消息    │
+                           └───────────┬────────────┘
+                                       │
+               ┌───────────────────────┴───────────────────────┐
+               ▼ (默认 Bot API)                                ▼ (可选 MTProto 用户号)
+    [ aiogram 3.x 接入层 ]                            [ Telethon Userbot 监听器 ]
+               │                                               │ (可捕获其他 Bot 消息)
+    [ IngestionMiddleware (来源=bot时采纳) ]          [ UserbotListener (来源=userbot时采纳) ]
+               │                                               │
+               └───────────────────────┬───────────────────────┘
+                                       │ (按群路由防重：每群二选一)
+                                       ▼ (xadd: 纯追加写入 <1ms，保留最近3天)
+                      [ Redis Stream: tg:stream:messages ]
+                                       │
+                                       ▼ (XREADGROUP 批量拉取 + 启动/定时 Pending 自动补偿)
+                      [ IngestionWorker (独立常驻进程) ]
+                                       │
+                                       ▼ (批量 INSERT ON CONFLICT)
+                      [ PostgreSQL 16+ (messages 表) ]
+                                       │
+        ┌──────────────────────────────┼──────────────────────────────┐
+        ▼                              ▼                              ▼
+ [ ReAct 问答调度核心 ]       [ ProactiveWorker 进程 ]     [ ChunkerWorker 进程 ]
+ (艾特/指令/回复触发问答)      (热度雷达+双轨轻量打分)      (纯规则切片 + 单次 Embedding)
+        │                              │                              │
+        ├─ 1. 空消息短路 (0 Token)     ├─ 1. 热度雷达/特征扫描        ▼
+        ├─ 2. 流控守卫 & 互斥锁        ├─ 2. 冷却/免打扰/负反馈门禁   [ dialogue_chunks 表 ]
+        ├─ 3. 时空/群配置/人设注入     ├─ 3. 轻量模型意图打分         (无摘要，纯文本分块+向量)
+        ├─ 4. 多模态视觉适配 (Direct/  ├─ 4. 触发幽默接梗或实用解答          ▲
+        │     Adapter 模式)            │                                     │
+        ├─ 5. 工作记忆 + Reply 树回溯  └──────────────┬──────────────────────┘
+        ├─ 6. Bounded ReAct 循环                      │
+        │     ├── 结构化时空 SQL 检索                 ▼
+        │     ├── 两阶段混合检索 + Rerank ────────────┘
+        │     └── Web Search 外部联网检索
+        ├─ 7. 消息深链解析 (msg:ID -> t.me/...)
+        └─ 8. markdown-it-py 转 Telegram HTML 排版发送
 ```
 
 ---
@@ -66,10 +77,14 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 - **语言与包管理器**：Python 3.12+、`uv`
 - **Telegram Bot 框架**：`aiogram 3.17+`
 - **数据库与向量存储**：PostgreSQL 16+（安装 `pgvector` 与 `pg_trgm` 扩展）
-- **高速持久化缓冲**：Redis 7.2+（推荐开启 AOF 持久化）
-- **ORM 与迁移**：SQLAlchemy 2.0 (AsyncIO) + `asyncpg` + Alembic
-- **模型推理与编排**：`LiteLLM`（全面遵循标准 OpenAI 兼容协议，支持切换 DeepSeek / Qwen / GPT / SiliconFlow 等）
-- **旁路监听（可选）**：`Telethon 1.38+`
+- **高速持久化缓冲与流控**：Redis 7.2+（启用 AOF 持久化与 Stream）
+- **ORM 与数据库迁移**：SQLAlchemy 2.0 (AsyncIO) + `asyncpg` + Alembic
+- **模型推理与编排**：`LiteLLM`（兼容 OpenAI 规范，支持 DeepSeek、Qwen、OpenAI、SiliconFlow 等）
+- **安全与加密**：`cryptography`（基于 Fernet/AES 对称强加密保护群专属 API Key）
+- **富文本渲染引擎**：`markdown-it-py`（Telegram 规范 HTML 转换与长消息自适应切分）
+- **图像处理**：`Pillow`（自动尺寸自适应缩放与 JPEG 质量压缩）
+- **外部联网搜索**：`tavily-python`（高准确率专业搜索）与 `ddgs`（轻量免 Key 兜底搜索）
+- **旁路全量监听（可选）**：`Telethon 1.38+` (MTProto)
 
 ---
 
@@ -77,64 +92,134 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 
 ```text
 memoflow/
-├── pyproject.toml                 # uv 项目元数据与依赖锁定清单
-├── README.md                      # 部署说明、环境配置与启动指南
-├── docs/
-│   └── specs/
-│       └── system-spec-zh.md      # 系统详细设计规范 (锁定版)
-├── alembic/                       # Alembic 数据库迁移
-│   ├── env.py                     # 异步 SQLAlchemy 迁移配置
-│   ├── script.py.mako             # 迁移脚本模板
+├── pyproject.toml                 # uv 项目依赖与配置清单
+├── README.md                      # 项目综合指南与部署说明
+├── Dockerfile                     # 生产容器镜像构建文件
+├── docker-compose.example.yml     # Docker Compose 快速编排模板
+├── .env.example                   # 环境变量模板与配置说明
+├── alembic.ini                    # Alembic 迁移配置文件
+├── alembic/                       # 数据库异步迁移脚本
+│   ├── env.py                     # 异步 SQLAlchemy 迁移入口
 │   └── versions/                  # 版本变更脚本
+├── docker/
+│   └── entrypoint.sh              # 容器入口脚本 (自动迁移、控制台日志分流与优雅退出)
+├── docs/
+│   └── specs/                     # 系统核心技术规格与演进规范
+│       ├── 2026-09-19-initial-system-design-spec.md
+│       ├── 2026-09-23-message-id-anchor-spec.md
+│       ├── 2026-09-23-proactive-chat-engagement-spec.md
+│       └── 2026-10-08-multimodal-vision-phase-1-spec.md
+├── scripts/                       # 运维与数据维护工具
+│   ├── import_history_json.py     # Telegram 导出的 JSON 聊天记录全量落库/切片工具 (支持断点续传)
+│   └── refresh_chunks_raw_content.py # 存量会话分块格式轻量就地刷新脚本 (免重跑 Embedding)
 ├── src/
 │   ├── __init__.py
-│   ├── config.py                  # pydantic-settings 强类型环境配置
-│   ├── main.py                    # 主程序入口 (初始化持久层、Workers、Dispatcher)
+│   ├── config.py                  # pydantic-settings 强类型环境配置与校验
+│   ├── main.py                    # 主程序入口 (Worker 常驻守护、信号处理与 Dispatcher 启动)
 │   │
-│   ├── bot/                       # Telegram 接入层
-│   │   ├── dispatcher.py          # aiogram Dispatcher 构建、路由与中间件装配
-│   │   ├── filters/               # 触发过滤器 (@机器人 / 回复机器人 / 私聊)
-│   │   ├── handlers/              # 业务路由 (chat.py, admin.py)
-│   │   ├── middlewares/           # 中间件 (db.py, ingestion.py)
-│   │   └── utils/                 # 工具库 (normalizer.py, sender.py, throttler.py)
+│   ├── bot/                       # Telegram 交互接入层
+│   │   ├── commands.py            # Telegram 快捷命令菜单动态注册 (/ask, /start 等)
+│   │   ├── dispatcher.py          # aiogram Dispatcher 构建与路由装配
+│   │   ├── states.py              # FSM 状态机 (代理对话、参数输入)
+│   │   ├── filters/               # 消息过滤器
+│   │   │   ├── admin.py           # 超管权限过滤 (SuperAdminFilter)
+│   │   │   └── invocation.py      # 唤醒过滤 (@机器人 / 回复 / /ask / 未激活提示)
+│   │   ├── handlers/              # 业务路由
+│   │   │   ├── chat.py            # 核心问答处理、空消息短路、负反馈检测与视觉派发
+│   │   │   └── admin/             # 超级管理员内联控制台模块
+│   │   │       ├── entry.py       # 命令入口 (/start, /activate, /chat, /cancel, /exit)
+│   │   │       ├── panel.py       # 面板导航与页面路由
+│   │   │       ├── keyboards.py   # 内联键盘构建与视图渲染
+│   │   │       ├── flowctl.py     # 问答流控配置回调处理
+│   │   │       ├── llmconfig.py   # 按群专属 LLM/视觉/打分模型配置与验证
+│   │   │       ├── proactive.py   # 主动搭话参数配置与负反馈重置
+│   │   │       ├── prompt.py      # 群专属人设配置
+│   │   │       ├── proxy.py       # 私聊代理群组问答对话
+│   │   │       ├── stats.py       # 记忆与主动讨论统计面板
+│   │   │       ├── timezone.py    # 群时区设置
+│   │   │       └── consts.py      # 面板常量与字段定义
+│   │   ├── middlewares/           # 中间件
+│   │   │   ├── db.py              # 异步数据库 Session 注入中间件
+│   │   │   ├── ingestion.py       # 消息快轨追加中间件 (写入 Redis Stream)
+│   │   │   └── logging.py         # Update 上下文追踪日志中间件
+│   │   └── utils/                 # Bot 业务辅助工具
+│   │       ├── chat_status.py     # 群激活状态与主动搭话配置快速变更
+│   │       ├── media.py           # 图片提取、下载与长边缩放
+│   │       ├── normalizer.py      # Telegram Update 归一化提取
+│   │       ├── sender.py          # 消息链接解析、Markdown/HTML 安全渲染与长文本切分
+│   │       └── throttler.py       # 群级并发/日额度、个人频控与 In-flight 互斥锁
 │   │
 │   ├── db/                        # 数据持久层
-│   │   ├── models.py              # SQLAlchemy 2.0 声明式 ORM (User, Chat, Message, DialogueChunk)
-│   │   ├── session.py             # async_engine 与 sessionmaker
-│   │   ├── redis.py               # Redis 异步连接池 (aioredis)
-│   │   └── repositories/          # 数据访问仓储层 (CRUD / DAL)
-│   │       ├── base.py            # 通用泛型 BaseRepository
-│   │       ├── user.py            # UserRepository (全局用户档案与历史别名池，实体消歧)
-│   │       ├── chat.py            # ChatRepository (群组配置、时区/人设/源切换、群统计)
-│   │       ├── message.py         # MessageRepository (批量落库、Reply 链 CTE 回溯、时间检索、频次统计)
-│   │       └── chunk.py           # DialogueChunkRepository (分块持久化、向量+全文两阶段召回)
+│   │   ├── models.py              # SQLAlchemy 声明式模型 (User, Chat, ChatLLMConfig, Message, DialogueChunk)
+│   │   ├── session.py             # 异步数据库引擎、会话工厂与连接池释放
+│   │   ├── redis.py               # Redis 连接池管理
+│   │   └── repositories/          # 数据访问仓储层 (DAL)
+│   │       ├── base.py            # 泛型基础仓储
+│   │       ├── user.py            # UserRepository (实体消歧与历史别名池)
+│   │       ├── chat.py            # ChatRepository (群组配置、LLM 配置与统计)
+│   │       ├── message.py         # MessageRepository (批量落库、Reply 树 CTE 回溯、游标分页)
+│   │       └── chunk.py           # DialogueChunkRepository (分块持久化与向量/全文检索)
 │   │
-│   ├── services/                  # 核心业务领域服务
-│   │   ├── agent.py               # Bounded ReAct 智能体调度核心 (LiteLLM 多轮受控循环)
-│   │   ├── tools.py               # LiteLLM 工具 Schema 声明与安全沙箱执行函数
-│   │   ├── memory.py              # 实时工作记忆装配 (短期流水 + 递归回溯 Reply 树)
-│   │   ├── embedding.py           # 标准 OpenAI 兼容 Embedding 服务 (自动分批与退避重试)
-│   │   └── search.py              # 两阶段混合检索与 Rerank 熔断降级服务
+│   ├── services/                  # 核心领域服务
+│   │   ├── agent.py               # Bounded ReAct 智能体调度核心
+│   │   ├── tools.py               # Tool Schema 声明与安全执行派发
+│   │   ├── memory.py              # 工作记忆装配 (短期流水 + 递归回溯 Reply 树)
+│   │   ├── embedding.py           # 向量化服务 (自动分批、退避重试与 Instruct 前缀)
+│   │   ├── search.py              # 向量 + 全文两阶段检索与 Rerank 精排
+│   │   ├── vision.py              # 多模态视觉适配服务 (Direct / Adapter 模式)
+│   │   ├── llm_config.py          # 群专属 LLM 配置解析与 Fernet 加解密
+│   │   ├── proactive/             # 主动搭话子系统
+│   │   │   ├── radar.py           # 热度雷达与特征扫描 (疑问词/记忆词/极值主张)
+│   │   │   ├── scorer.py          # 轻量模型决策打分器 (实用/幽默意图判定)
+│   │   │   └── state.py           # 状态、冷却与负反馈滑动窗口管理
+│   │   └── web_search/            # 外部联网搜索子系统
+│   │       ├── base.py            # 抽象搜索引擎基类
+│   │       ├── factory.py         # 搜索引擎工厂与自动降级
+│   │       └── providers/         # Tavily 与 DuckDuckGo 提供者实现
 │   │
-│   ├── userbot/                   # 可选 Telethon 旁路监听层 (MTProto)
-│   │   └── listener.py            # Telethon 全量监听与按群排他路由推送
+│   ├── userbot/                   # 可选 Telethon 旁路监听层
+│   │   └── listener.py            # MTProto 消息监听与按群路由推送
 │   │
 │   ├── utils/                     # 共享通用工具
-│   │   └── timezone.py            # 时区安全解析 (Timezone Guard) 与本地化格式化
+│   │   ├── timezone.py            # 时区安全解析 (Timezone Guard) 与本地化格式化
+│   │   ├── timing.py              # 精确耗时格式化
+│   │   └── stream.py              # Redis Stream 消息消费辅助
 │   │
-│   └── workers/                   # 独立后台守护进程
-│       ├── ingestion_worker.py    # Redis Stream 批量落库 Worker (XREADGROUP -> PostgreSQL)
-│       └── chunker_worker.py      # 纯规则会话分块与整块单次向量化 Worker
-└── tests/                         # 自动化测试套件
+│   └── workers/                   # 独立后台常驻 Worker
+│       ├── ingestion_worker.py    # Redis Stream 批量落库 Worker (带 Pending 补偿机制)
+│       ├── chunker_worker.py      # 纯规则会话分块与整块单次向量化 Worker
+│       └── proactive_worker.py    # AI 自助加入群聊讨论常驻守护 Worker
+└── tests/                         # 自动化单元与集成测试套件 (260+ 测试用例)
 ```
 
 ---
 
 ## 🚀 快速开始与部署
 
-### 1. 环境准备
+### 选项 A：使用 Docker Compose 一键部署（推荐）
 
-确保已安装 `uv` 与 Python 3.12+：
+1. **准备配置文件**：
+   ```bash
+   cp .env.example .env
+   # 参考下节环境变量说明，填入 TELEGRAM_BOT_TOKEN、SUPER_ADMIN_IDS、API Key 及加密密钥
+   ```
+
+2. **启动所有服务**：
+   ```bash
+   docker compose -f docker-compose.example.yml up -d
+   ```
+   该模板已配置：
+   - PostgreSQL 16（预装 pgvector、pg_trgm 扩展，健康检查）；
+   - Redis 7.2（启用 AOF 持久化）；
+   - Memoflow 核心容器（内置 `tini` 优雅处理停止信号，并在 `docker/entrypoint.sh` 中自动执行数据库迁移，分流保存控制台日志至 `./logs` 目录）。
+
+---
+
+### 选项 B：本地 / 源码直接运行
+
+#### 1. 环境准备
+
+确保已安装 `uv` 与 Python 3.12+，并已安装好 PostgreSQL 16+（安装 `vector` 与 `pg_trgm` 扩展）和 Redis 7.2+：
 ```bash
 # 克隆仓库
 git clone https://github.com/your-org/MemoFlow.git
@@ -144,17 +229,22 @@ cd MemoFlow
 uv sync
 ```
 
-### 2. 配置环境变量
+#### 2. 配置环境变量
 
 复制配置文件并按需修改：
 ```bash
 cp .env.example .env
 ```
 
-主要参数说明：
+主要环境变量说明：
 ```dotenv
 # Telegram Bot Token (向 @BotFather 申请)
 TELEGRAM_BOT_TOKEN=1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ
+
+# 超级管理员 Telegram User ID (必填，多个以逗号分隔；用于访问控制台与激活群组)
+SUPER_ADMIN_IDS=12345678,87654321
+# 非激活群组被呼叫时提示中展示的管理员联系方式 (可选，如 @admin_username)
+INACTIVE_PROMPT_ADMIN_USERNAME=
 
 # PostgreSQL 连接 (确保已安装 pgvector 和 pg_trgm 扩展)
 POSTGRES_USER=postgres
@@ -163,85 +253,189 @@ POSTGRES_HOST=localhost
 POSTGRES_PORT=5432
 POSTGRES_DB=memoflow
 
-# Redis 连接
+# Redis 连接 (建议开启 AOF 持久化)
 REDIS_HOST=localhost
 REDIS_PORT=6379
+REDIS_PASSWORD=
+REDIS_STREAM_RETENTION_DAYS=3 # Redis Stream 消息保留天数 (XADD MINID 自动清理)
 
-# LLM 推理模型 (标准 OpenAI 协议，如 DeepSeek)
+# 全局默认主 LLM 模型 (兼容 OpenAI 规范，如 DeepSeek)
 LLM_MODEL=openai/deepseek-chat
 LLM_API_BASE=https://api.deepseek.com/v1
 LLM_API_KEY=sk-your-deepseek-api-key
+LLM_MAX_ITERATIONS=3
+LLM_REASONING_EFFORT= # 思考等级，可选 low / medium / high，留空为默认
+
+# 按群独立 LLM 配置中敏感 API Key 的 Fernet 对称加密密钥 (必填，用于保存按群 Key)
+# 生成方式：python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
 
 # Embedding 向量模型 (默认 Qwen3-Embedding 1024 维)
 EMBEDDING_MODEL=openai/Qwen/Qwen3-Embedding-0.6B
 EMBEDDING_API_BASE=https://api.siliconflow.cn/v1
 EMBEDDING_API_KEY=sk-your-siliconflow-api-key
 EMBEDDING_DIMENSIONS=1024
-# 检索端 Query 指令 (Qwen3-Embedding 推荐添加以避免 1%~5% 召回损失；换用无 Instruct 模型如 text-embedding-3-small 可留空)
+# 检索端 Query 指令前缀 (Qwen3-Embedding 推荐添加；无 Instruct 模型如 text-embedding-3-small 可置空)
 EMBEDDING_QUERY_INSTRUCTION="Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
 
-# Rerank 精排模型 (支持标准 Cohere/硅基流动 协议与 Cloudflare Workers AI 协议)
-# 选项 A: 硅基流动 / 本地 TEI / Cohere
+# Rerank 精排模型 (可选，默认按需开启；支持 SiliconFlow / Cohere 及 Cloudflare Workers AI 协议)
+RERANK_ENABLED=true
 RERANK_MODEL=siliconflow/BAAI/bge-reranker-v2-m3
 RERANK_API_BASE=https://api.siliconflow.cn/v1
 RERANK_API_KEY=sk-your-siliconflow-api-key
-# 选项 B: Cloudflare Workers AI (系统自动识别适配)
-# RERANK_MODEL=@cf/baai/bge-reranker-base
-# RERANK_API_BASE=https://api.cloudflare.com/client/v4/accounts/<YOUR_ACCOUNT_ID>/ai/run
-# RERANK_API_KEY=your-cloudflare-auth-token
+
+# 多模态视觉配置 (Vision Multimodal，默认 auto 自动探测)
+# 模式可选: auto (自动探测) / direct (直连多模态主模型) / adapter (独立视觉模型转写)
+VISION_MODE=auto
+# 独立视觉模型 (若使用 adapter 模式或独立视觉接口时填写，如 Qwen2.5-VL)
+VISION_MODEL=
+VISION_API_BASE=
+VISION_API_KEY=
+
+# 外部网络搜索配置 (Web Search，默认关闭)
+WEB_SEARCH_ENABLED=false
+WEB_SEARCH_PROVIDER=auto # 可选 auto / tavily / duckduckgo
+TAVILY_API_KEY=          # 若使用 Tavily 请配置 API Key
+
+# AI 自助加入群聊讨论配置 (Proactive Engagement，默认关闭，可在群面板按群开启)
+PROACTIVE_LLM_MODEL=     # 决策打分轻量小模型 (留空则复用 LLM_MODEL)
+PROACTIVE_LLM_API_BASE=
+PROACTIVE_LLM_API_KEY=
 ```
 
-### 3. Telegram 机器人前置设置 (非常重要)
+#### 3. Telegram 机器人前置设置 (非常重要)
 
 1. **关闭 Telegram Privacy Mode (必须)**：
-   - 打开 Telegram 找到 `@BotFather`；
+   - 打开 Telegram 搜索并进入 `@BotFather`；
    - 发送 `/setprivacy` ➔ 选择你的 Bot ➔ 点击 **`Disable`**；
-   - **原因**：若开启隐私模式，机器人将无法接收群内普通群员的日常闲聊，导致历史事实无法入库。
-2. **群组管理员权限**：
-   - 将 Bot 加入群组，并赋予管理员身份（或确保拥有读取所有消息的权限）。
+   - **原因**：Telegram 官方默认开启隐私模式，机器人将无法接收群内没有 `@机器人` 的普通闲聊，导致群聊事实无法正常被消息流归一化入库。
+2. **群管理员权限**：
+   - 将机器人拉入群组，并赋予读取所有消息的权限（推荐设置为管理员）。
+3. **群组白名单激活机制**：
+   - 为防止机器人在未经授权的群组中被滥用产生高昂 Token 消耗，Memoflow 默认对所有新加入的群组**保持未激活状态**。
+   - 超级管理员在私聊中向机器人发送 `/activate <群组ID>`（群组 ID 可在机器人收到初次未激活呼叫时的提示中直接复制），即可一键激活入库与问答。
 
-### 4. 数据库迁移
+#### 4. 数据库迁移
 
-运行 Alembic 初始化表结构与索引（包含 HNSW 向量索引与 GIN trgm 文本索引）：
+运行 Alembic 初始化表结构、HNSW 向量索引与 GIN trgm 文本索引：
 ```bash
 uv run alembic upgrade head
 ```
 
-### 5. 启动系统
+#### 5. 启动系统
 
-启动 Memoflow 主进程（自动管理 Bot Polling、IngestionWorker 与 ChunkerWorker）：
+启动 Memoflow 主进程（自动管理 Bot Polling、IngestionWorker、ChunkerWorker 与 ProactiveWorker）：
 ```bash
 uv run python -m src.main
 ```
 
 ---
 
-## 💬 群聊交互与管理指令
+## 💬 群聊交互与控制台操作
 
-### 交互触发
-- **群聊提问**：
-  - `@机器人 昨天张三讨论了什么技术方案？`
-  - 直接回复机器人的历史消息进行连续追问。
-- **私聊提问**：
-  - 发送任意消息即可开始多轮问答。
+### 1. 群聊日常提问与交互
 
-### 管理指令
-- `/start` - 查看机器人欢迎介绍与快速指南；
-- `/stats` - 查看本群记忆统计（记录消息数、长期分块数、导入来源与时区）；
-- `/timezone <时区名称>` - 修改本群现实时区（如 `/timezone Asia/Shanghai`、`/timezone America/New_York`）；
-- `/set_prompt <人设提示词>` - 为当前群组配置专属智能体人设（留空则恢复默认）；
-- `/set_source <bot|userbot>` - 切换群消息导入通道（`bot` 为默认通道，`userbot` 启用 Telethon 旁路捕获其他 Bot 消息）。
+- **直接提问**：
+  - `@机器人 昨天大家讨论了什么技术方案？`
+  - `/ask 上周张三提到吃了几次面？`
+- **连续追问**：
+  - 直接回复机器人的历史回答消息，自动继承该话题的上下文流水与引用因果树。
+- **看图问答 (Vision)**：
+  - 发送图片并在配文中 `@机器人 帮我看看这张图讲了什么`；
+  - 直接回复群内已有的某张图片并 `@机器人 这个报错怎么解决？`。
+- **空消息防误触**：
+  - 群员仅 `@机器人` 或发送空 `/ask` 时，触发短路机制直接返回用法指引，**不消耗任何 LLM Token 与群问答配额**（并按用户设置 30 秒冷却防刷屏）。
+- **负反馈自适应静默**：
+  - 群员对机器人的发言回复“闭嘴”、“别吵”、“别插嘴”等明确负反馈时，系统自动识别并实施 4 小时冷却静默；
+  - 若 7 天内累计收到 3 次负反馈，将自动关闭本群的主动搭话功能，彻底尊重群聊氛围。
+
+---
+
+### 2. 超级管理员私聊控制台
+
+超级管理员（`SUPER_ADMIN_IDS`）在与机器人的**私聊**中可使用专属指令与全图形化内联键盘：
+
+| 命令 | 适用场景 | 功能描述 |
+| :--- | :--- | :--- |
+| `/start` | 私聊（超管） | **打开超级管理员控制台**，所有群组配置均通过直观的内联键盘完成。 |
+| `/activate <chat_id>` | 私聊（超管） | **白名单激活群组**：通过群 ID 快速录入并激活目标群组，解决冷启动死循环。 |
+| `/chat` | 私聊（超管） | **进入群组代理问答模式**：选择特定群组后，私聊提问直接代入该群的记忆与上下文进行测试调试。 |
+| `/exit` | 私聊（超管） | 退出当前群组代理问答模式，回到普通私聊。 |
+| `/cancel` | 私聊（超管） | 随时取消正在进行的文本/参数输入状态，重置 FSM。 |
+| `/start` | 私聊（普通群员） | 查看机器人的系统介绍、功能特性与使用指南。 |
+
+---
+
+### 3. 图形化管理面板功能一览
+
+在超管私聊中发送 `/start` ➔ 点击 **📋 群组管理** ➔ 选择目标群组，即可进入针对该群组的完整配置面板：
+
+- 🟢 / 🔴 **运行状态开关**：一键切换群组启用/停用状态。
+- 🌍 **现实时区配置**：提供 `Asia/Shanghai`、`UTC`、`America/New_York` 等快捷预设，并支持手动输入任意 IANA 标准时区。
+- 🤖 **导入源切换**：在官方 `bot` API 与 Telethon `userbot` 旁路监听之间实时无缝切换。
+- ✏️ **群专属人设 Prompt**：为本群定制独有人设提示词（支持一键清空恢复默认）。
+- 💬 **主动讨论与搭话配置**：
+  - 一键开启/关闭主动讨论；
+  - 模式切换：`全部介入` / `仅实用求助` / `仅趣味接梗`；
+  - 高级参数调节：实用冷却时间、幽默冷却时间、真人发言间隔阈值、每日幽默插话上限、免打扰时段（如 `01:00-08:00`）；
+  - 负反馈计数一键重置。
+- 🚦 **问答流控守卫 (Flow Control)**：
+  - **群级并发问答数**：限制该群同时执行的 LLM 问答数（默认 2）；
+  - **24h 问答上限**：滑动 24 小时内全群问答总次数上限（**设为 0 可彻底禁用本群问答**，仅保留消息入库与记忆沉淀）；
+  - **个人频次上限与时间窗口**：限制单个群员在指定秒数内的提问频次，结合 In-flight 互斥锁彻底避免连击刷屏。
+- 🤖 **按群专属 LLM 配置**：
+  - 可为该群单独配置专属的**主模型**（Model、API Key、API Base、思考等级）；
+  - 可配置专属**视觉模型**与视觉工作模式（`auto` / `direct` / `adapter`）；
+  - 可配置专属**打分模型**（Proactive Scorer）；
+  - **安全性保证**：在私聊中输入 API Key 后，机器人会自动立即删除包含密钥的原消息，并使用 Fernet 强加密持久化入库，面板仅显示安全掩码。
+- 📈 **实时数据与记忆统计**：直观展示已记录消息条数、长期分块数、流控实时并发/日已用额度及主动讨论统计。
+
+---
+
+## 📦 实用工具与历史数据管理 (Scripts)
+
+Memoflow 在 `scripts/` 目录下提供了生产级的运维与数据迁移脚本：
+
+### 1. Telegram Desktop 历史记录批量导入与切片 (`import_history_json.py`)
+
+支持直接读取由 Telegram Desktop 导出的 `result.json` 聊天记录文件，快速将存量群聊历史注入 Memoflow 知识库：
+
+```bash
+# 全量导入（原始消息落库 + 规则切片 + 单次整块向量化）
+uv run python scripts/import_history_json.py data/result.json
+
+# 仅入库不切片（先快速导入消息，后续由后台 ChunkerWorker 异步处理）
+uv run python scripts/import_history_json.py data/result.json --no-chunk
+
+# 仅切片不入库（对数据库中已有未切片的消息生成分块）
+uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
+```
+
+> 💡 **断点续传与安全优雅暂停**：  
+> 导入脚本内置 Checkpoint 断点管理。在处理巨量历史记录时，随时按下 `Ctrl + C` 或停止容器，脚本均会优雅保存当前批次并安全退出。下次执行同一命令时将**自动秒级从断点续跑**，绝不重复插入已有数据。如需从头开始，附加 `--fresh` 即可。
+
+### 2. 存量分块规范轻量就地刷新 (`refresh_chunks_raw_content.py`)
+
+当系统分块规范升级（如引入 `[message_id: ID]` 锚点用于消息跳转深链）时，用于将 `dialogue_chunks` 中的存量文本进行就地刷新：
+
+```bash
+# 预演演练（查看刷新效果，不实际写入数据库）
+uv run python scripts/refresh_chunks_raw_content.py --dry-run
+
+# 正式刷新存量分块（秒级完成，无需重新调用 Embedding API，零额外成本）
+uv run python scripts/refresh_chunks_raw_content.py
+```
 
 ---
 
 ## 🧪 自动化测试与代码质量
 
-运行全量测试套件：
+运行全量自动化测试套件（覆盖流控、视觉适配、时区守卫、ReAct 调度、主动搭话雷达等 260+ 测试用例）：
 ```bash
 uv run pytest
 ```
 
-运行代码风格与规范检查：
+运行代码风格规范与静态类型检查：
 ```bash
 uv run ruff check .
 ```
@@ -250,4 +444,6 @@ uv run ruff check .
 
 ## 📄 License
 
-GNU Affero General Public License v3.0 (AGPL-3.0)
+本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源协议。
+
+Copyright (C) 2024-2026 Code2qing. All rights reserved.
