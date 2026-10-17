@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import redis.asyncio as aioredis
-from aiogram import BaseMiddleware
+from aiogram import BaseMiddleware, Bot
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,7 @@ from src.bot.utils.chat_status import (
     is_chat_active,
     is_chat_proactive_enabled,
 )
+from src.bot.utils.invocation import is_bot_invoked_by_identity
 from src.services.ingestion import push_message_to_stream
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.state import ProactiveStateManager
@@ -33,12 +34,23 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         self.stream_key = stream_key
         self.state_manager = state_manager or ProactiveStateManager(redis_client)
         self.radar = radar or ProactiveRadar(self.state_manager)
+        # bot 身份缓存：避免每条消息多一次 get_me() HTTPS 调用
+        self._bot_id: int | None = None
+        self._bot_username: str = ""
+
+    async def _bot_identity(self, bot: Bot) -> tuple[int, str]:
+        if self._bot_id is None:
+            me = await bot.get_me()
+            self._bot_id = me.id
+            self._bot_username = (me.username or "").lower()
+        return self._bot_id, self._bot_username
 
     async def _handle_proactive_evaluation(
         self,
         event: Message,
         chat_id: int,
         session: AsyncSession | None,
+        bot: Bot | None,
     ) -> None:
         """评估消息是否触发 AI 自助讨论，并完成延迟任务调度"""
         if not await is_chat_proactive_enabled(self.redis, chat_id, session=session):
@@ -46,7 +58,14 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
 
         raw_text = event.text or ""
         is_bot = bool(event.from_user and event.from_user.is_bot)
-        if not self.radar.is_eligible_message(raw_text, is_bot=is_bot):
+        # 已呼叫机器人的消息会走正常问答流程，排除在主动雷达之外，避免双重触发
+        is_invocation = False
+        if bot is not None:
+            bot_id, bot_username = await self._bot_identity(bot)
+            is_invocation = is_bot_invoked_by_identity(event, bot_id, bot_username)
+        if not self.radar.is_eligible_message(
+            raw_text, is_bot=is_bot, is_invocation=is_invocation
+        ):
             return
 
         user_id = event.from_user.id if event.from_user else 0
@@ -127,7 +146,9 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
                         user_id=user_id,
                         is_bot=False,
                     )
-                    await self._handle_proactive_evaluation(event, chat_id, session)
+                    await self._handle_proactive_evaluation(
+                        event, chat_id, session, data.get("bot")
+                    )
             except Exception as e:
                 logger.warning("主动交互旁路雷达处理异常 (chat_id: %s): %s", chat_id, e)
 

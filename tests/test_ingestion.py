@@ -218,3 +218,87 @@ async def test_ingestion_worker_drain_pending_on_startup(fake_redis):
     )
     assert not pending_read or not pending_read[0][1]
     assert await worker.drain_pending(count=10) == 0
+
+
+# ---------- is_bot_invoked 搬迁等价性 ----------
+
+
+def _invocation_msg(text, message_id=701, reply_to_bot=False):
+    from aiogram.types import MessageEntity
+
+    reply = None
+    if reply_to_bot:
+        reply = Message.model_construct(
+            message_id=message_id - 1,
+            from_user=TgUser(id=999, is_bot=True, first_name="TestBot", username="testbot"),
+        )
+    return Message.model_construct(
+        message_id=message_id,
+        date=datetime(2026, 9, 18, 10, 0, 0),
+        chat=TgChat(id=-100987654321, type="supergroup", title="Tech Group"),
+        from_user=TgUser(id=111, is_bot=False, first_name="User", username="user1"),
+        text=text,
+        entities=[MessageEntity(type="mention", offset=0, length=8)] if text.startswith("@testbot") else None,
+        reply_to_message=reply,
+    )
+
+
+@pytest.mark.asyncio
+async def test_is_bot_invoked_moved_to_utils_equivalent():
+    """is_bot_invoked 已搬迁至 utils；re-export 为同一对象；纯函数版本行为一致"""
+    from src.bot.filters.invocation import is_bot_invoked as reexported
+    from src.bot.utils.invocation import is_bot_invoked, is_bot_invoked_by_identity
+
+    assert reexported is is_bot_invoked
+
+    bot = MagicMock()
+    bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
+
+    cases = [
+        ("@testbot 请问这个怎么解决", True),
+        ("/ask 今天天气怎么样", True),
+        ("请问这个怎么解决", False),
+        ("今天天气不错", False),
+    ]
+    for text, expected in cases:
+        msg = _invocation_msg(text)
+        assert await is_bot_invoked(msg, bot) is expected, text
+        assert is_bot_invoked_by_identity(msg, 999, "testbot") is expected, text
+
+    # 回复 bot 的发言也算呼叫
+    reply_msg = _invocation_msg("这个呢？", reply_to_bot=True)
+    assert await is_bot_invoked(reply_msg, bot) is True
+    assert is_bot_invoked_by_identity(reply_msg, 999, "testbot") is True
+
+
+# ---------- 主动雷达防双重触发 ----------
+
+
+@pytest.mark.asyncio
+async def test_middleware_proactive_skips_bot_invocation(fake_redis):
+    """@机器人的提问不进入主动雷达（防双重触发）；普通提问正常进入延迟队列"""
+    chat_id = -100987654321
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+    await fake_redis.set(f"tg:chat:{chat_id}:proactive_enabled", "1")
+
+    state_manager = AsyncMock()
+    middleware = RedisStreamIngestionMiddleware(
+        redis_client=fake_redis,
+        stream_key="tg:stream:messages",
+        state_manager=state_manager,
+    )
+    handler = AsyncMock(return_value="handled")
+    bot = MagicMock()
+    bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
+    data = {"bot": bot}
+
+    # 1. @机器人的提问：不产生延迟任务
+    await middleware(handler, _invocation_msg("@testbot 请问这个报错怎么解决", message_id=801), data)
+    state_manager.schedule_delayed_task.assert_not_awaited()
+
+    # 2. 普通群友提问：正常进入延迟队列
+    await middleware(handler, _invocation_msg("请问这个报错怎么解决", message_id=802), data)
+    state_manager.schedule_delayed_task.assert_awaited_once()
+    call = state_manager.schedule_delayed_task.await_args
+    assert call.kwargs["task_id"] == f"{chat_id}:802:utility"
+    assert call.kwargs["payload"]["track"] == "utility"
