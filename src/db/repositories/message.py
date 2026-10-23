@@ -337,3 +337,86 @@ class MessageRepository(BaseRepository[Message]):
             return
         stmt = update(Message).where(Message.id.in_(message_db_ids)).values(chunked=True)
         await session.execute(stmt)
+
+    @staticmethod
+    def _format_context_message(
+        m: Message, timezone_str: str, is_target: bool = False
+    ) -> dict[str, Any]:
+        """格式化单条上下文消息字典"""
+        return {
+            "message_id": m.message_id,
+            "speaker": m.full_name or m.username or "Unknown",
+            "text": m.text,
+            "time": format_datetime_for_chat(m.created_at, timezone_str),
+            "reply_to_message_id": m.reply_to_message_id,
+            "is_target": is_target,
+        }
+
+    async def _fetch_messages_before(
+        self, session: AsyncSession, chat_id: int, message_id: int, limit: int
+    ) -> list[Message]:
+        """拉取指定 message_id 之前的历史消息（按时序正序返回）"""
+        if limit <= 0:
+            return []
+        stmt = (
+            select(Message)
+            .where(Message.chat_id == chat_id, Message.message_id < message_id)
+            .order_by(Message.message_id.desc())
+            .limit(min(limit, 50))
+        )
+        res = await session.execute(stmt)
+        messages = list(res.scalars().all())
+        messages.reverse()
+        return messages
+
+    async def _fetch_messages_after(
+        self, session: AsyncSession, chat_id: int, message_id: int, limit: int
+    ) -> list[Message]:
+        """拉取指定 message_id 之后的后续消息（按时序正序返回）"""
+        if limit <= 0:
+            return []
+        stmt = (
+            select(Message)
+            .where(Message.chat_id == chat_id, Message.message_id > message_id)
+            .order_by(Message.message_id.asc())
+            .limit(min(limit, 50))
+        )
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def get_message_context(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        message_id: int,
+        before_limit: int = 5,
+        after_limit: int = 5,
+        timezone_str: str = "Asia/Shanghai",
+    ) -> dict[str, Any]:
+        """获取指定 message_id 自身及其前后指定数量的消息上下文"""
+        stmt_target = select(Message).where(
+            Message.chat_id == chat_id, Message.message_id == message_id
+        )
+        target = (await session.execute(stmt_target)).scalar_one_or_none()
+        if not target:
+            return {
+                "error": f"Message {message_id} not found in this chat.",
+                "target_message": None,
+                "messages": [],
+            }
+
+        before_msgs = await self._fetch_messages_before(session, chat_id, message_id, before_limit)
+        after_msgs = await self._fetch_messages_after(session, chat_id, message_id, after_limit)
+
+        all_msgs = [
+            *[self._format_context_message(m, timezone_str, False) for m in before_msgs],
+            self._format_context_message(target, timezone_str, True),
+            *[self._format_context_message(m, timezone_str, False) for m in after_msgs],
+        ]
+        return {
+            "target_message_id": message_id,
+            "target_message": self._format_context_message(target, timezone_str, True),
+            "messages": all_msgs,
+            "before_count": len(before_msgs),
+            "after_count": len(after_msgs),
+        }
