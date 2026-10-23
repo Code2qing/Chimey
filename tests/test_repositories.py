@@ -149,3 +149,23 @@ async def test_chunk_repository_operations():
     )
     assert chunk.chat_id == 123
     mock_session.add.assert_called_once()
+
+    # trgm_search (验证无 ORDER BY similarity，快速布尔召回)
+    fake_row = MagicMock(id=1, raw_content="西瓜大王在这里", start_time=datetime.now(UTC), end_time=datetime.now(UTC))
+    mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[fake_row]))
+
+    results = await repo.trgm_search(
+        mock_session,
+        chat_id=123,
+        query="西瓜大王",
+        limit=10,
+        alias_names=["瓜王"],
+        participant_user_id=101,
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
+    )
+    assert len(results) == 1
+    sql_stmt = str(mock_session.execute.call_args[0][0])
+    assert "ORDER BY similarity" not in sql_stmt
+    assert "raw_content ILIKE :kw" in sql_stmt
+    assert "LIMIT :limit" in sql_stmt
