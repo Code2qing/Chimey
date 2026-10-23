@@ -211,7 +211,8 @@ class DialogueChunk(Base):
         Index("idx_chunks_chat_time", "chat_id", "start_time", "end_time"),
         Index("idx_chunks_participants_gin", "participant_user_ids", postgresql_using="gin"),
         Index(
-            "idx_chunks_raw_trgm",
+            "idx_chunks_chat_raw_trgm",
+            "chat_id",
             "raw_content",
             postgresql_using="gin",
             postgresql_ops={"raw_content": "gin_trgm_ops"},
