@@ -448,3 +448,65 @@ async def test_cloudflare_workers_ai_url_normalization():
             mock_client.post.call_args[0][0]
             == "https://api.cloudflare.com/client/v4/accounts/my-acc/ai/run/@cf/baai/bge-reranker-base"
         )
+
+
+@pytest.mark.asyncio
+async def test_hybrid_search_timing_logs(caplog):
+    """测试两阶段检索的执行耗时日志输出"""
+    mock_session = AsyncMock()
+    mock_chunk_repo = AsyncMock()
+
+    chunk1 = MagicMock(id=1, raw_content="向量召回结果", start_time=datetime(2026, 9, 15, 10, 0), end_time=datetime(2026, 9, 15, 10, 5))
+    chunk2 = MagicMock(id=2, raw_content="文本召回结果", start_time=datetime(2026, 9, 15, 11, 0), end_time=datetime(2026, 9, 15, 11, 5))
+    mock_chunk_repo.vector_search.return_value = [chunk1]
+    mock_chunk_repo.trgm_search.return_value = [chunk2]
+
+    mock_embedding = AsyncMock()
+    mock_embedding.get_query_embedding.return_value = [0.1] * 1024
+
+    service = HybridSearchService(
+        embedding_service=mock_embedding,
+        chunk_repo=mock_chunk_repo,
+        rerank_enabled=True,
+        rerank_api_key="test-key",
+        rerank_model="test-reranker",
+    )
+
+    fake_rerank_resp = {
+        "results": [
+            {"index": 0, "relevance_score": 0.99},
+            {"index": 1, "relevance_score": 0.88},
+        ]
+    }
+    mock_client = AsyncMock()
+    mock_client.post.return_value = MagicMock(
+        raise_for_status=MagicMock(),
+        json=MagicMock(return_value=fake_rerank_resp),
+    )
+
+    class MockCtx:
+        async def __aenter__(self):
+            return mock_client
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    import logging
+
+    with caplog.at_level(logging.INFO), patch("httpx.AsyncClient", return_value=MockCtx()):
+        results = await service.search(
+            session=mock_session,
+            chat_id=12345,
+            query="测试混合搜索",
+            first_stage_limit=5,
+            final_limit=2,
+        )
+
+    assert len(results) == 2
+    log_text = caplog.text
+    assert "🔍 [HybridSearch Stage-1] Chat: 12345" in log_text
+    assert "Vector:" in log_text
+    assert "Trgm:" in log_text
+    assert "🎯 [HybridSearch Stage-2] Chat: 12345" in log_text
+    assert "Model: test-reranker" in log_text
+    assert "🏁 [HybridSearch Done] Chat: 12345" in log_text
