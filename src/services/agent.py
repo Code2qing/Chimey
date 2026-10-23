@@ -85,9 +85,7 @@ async def prepare_agent_user_message(
     mode = vision_mode or resolve_effective_vision_mode(main_model=main_model)
     if mode == "adapter":
         svc = vision_service or VisionService()
-        image_content_block = await svc.describe_image(
-            image_data_url, user_query=formatted_query
-        )
+        image_content_block = await svc.describe_image(image_data_url, user_query=formatted_query)
         return {"role": "user", "content": f"{formatted_query}\n\n{image_content_block}"}
 
     if mode == "direct":
@@ -209,7 +207,7 @@ class AgentService:
      - ❌ 错误：**“狂立Flag但拖延”**、*（补充说明）*、~~“已作废”~~
      - 行内代码 `code` 与剧透 ||spoiler|| 不受此限制。
 8. 【内部群聊记忆与外部网络搜索边界】：
-   - 涉及本群成员发言、群内历史讨论、事件统计或特定群友观点时，优先使用群聊检索工具（search_chat_history / search_episodic_memory / count_messages_or_events）；web_search 无法访问群内数据，对这类问题通常没有帮助；
+   - 涉及本群成员发言、群内历史讨论、事件统计或特定群友观点时，优先使用群聊检索工具（search_chat_history / search_episodic_memory / count_messages_or_events）；当定位到某条关键消息需要还原其前后完整语境与对话脉络时，使用 get_message_context；web_search 无法访问群内数据，对这类问题通常没有帮助；
    - 涉及外部最新时事、公共知识、技术文档、天气等群内未记录的外部信息时，直接调用 web_search 检索获取最新资料；
    - 严禁通过外部搜索引擎刺探或搜索群内成员隐私。
 9. 【消息全局 ID 寻址与引用追溯准则】：
@@ -217,6 +215,7 @@ class AgentService:
    - 若用户提问中包含 `[reply_to: <ID> (<姓名>)]`，表明当前提问是针对该特定消息的直接回复与讨论：
      1. 必须将该 ID 对应的发言作为第一核心讨论上下文与代词指代对象；
      2. 严禁混淆被回复的消息与群内其他无关联讨论；
+     3. 若该消息缺乏上下文无法完全理解其含义，可调用 get_message_context 工具以该 ID 为中心拉取前后对话记录；
    - 【ID 内部化与自然表达】：`message_id` 仅作为你内部精准定位与因果对齐的依据，严禁在最终回答中向用户输出 `[message_id: ...]` 或诸如 `#1042` 等内部数字 ID；涉及发言溯源与事实引用时，应采用自然语言表述（如：“根据 Bob 昨天 10:01 提到的...” 或 “正如 Bob 所说的‘...’”）；
    - 【消息直达跳转链接规范】：当用户询问具体事实出处、某人某时说过什么或求证原话时，可在自然回答中为对应发言附带消息直达链接，格式统一使用 `[查看原文](msg:消息ID)` 或 `[原消息](msg:消息ID)`（例如：“Bob 昨天提到过这个方案（[查看原文](msg:1042)）”），系统将自动将其解析为 Telegram 客户端可点击的原生高亮跳转链接；切勿凭空编造不存在的消息 ID。
 """
