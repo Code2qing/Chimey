@@ -505,7 +505,8 @@ async def test_hybrid_search_timing_logs(caplog):
     assert len(results) == 2
     log_text = caplog.text
     assert "🔍 [HybridSearch Stage-1] Chat: 12345" in log_text
-    assert "Vector:" in log_text
+    assert "Embed:" in log_text
+    assert "PgVector:" in log_text
     assert "Trgm:" in log_text
     assert "🎯 [HybridSearch Stage-2] Chat: 12345" in log_text
     assert "Model: test-reranker" in log_text

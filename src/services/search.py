@@ -201,10 +201,15 @@ class HybridSearchService:
 
         # 1. 向量相似度检索 (余弦距离 <=>)，附带优雅降级保护
         vec_rows: list[Any] = []
-        vec_t_start = time.perf_counter()
+        embed_elapsed = 0.0
+        pgvec_elapsed = 0.0
         try:
             # 调用 get_query_embedding 以注入任务 Instruct 前缀，提升检索精度
+            t_embed_start = time.perf_counter()
             query_vector = await self.embedding_service.get_query_embedding(query)
+            embed_elapsed = time.perf_counter() - t_embed_start
+
+            t_pgvec_start = time.perf_counter()
             vec_rows = await self.chunk_repo.vector_search(
                 session=session,
                 chat_id=chat_id,
@@ -214,12 +219,12 @@ class HybridSearchService:
                 start_time=start_time,
                 end_time=end_time,
             )
+            pgvec_elapsed = time.perf_counter() - t_pgvec_start
         except Exception as e:
             logger.warning(
                 "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_trgm keyword search.",
                 e,
             )
-        vec_elapsed = time.perf_counter() - vec_t_start
 
         # 2. pg_trgm 全文模糊检索（带别名展开与 user_id 过滤）
         trgm_t_start = time.perf_counter()
@@ -239,10 +244,11 @@ class HybridSearchService:
         candidates = self._merge_rrf(vec_rows, trgm_rows, candidate_limit)
 
         logger.info(
-            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Vector: %s [%d], Trgm: %s [%d]) | Merged Candidates: %d",
+            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Embed: %s, PgVector: %s [%d], Trgm: %s [%d]) | Merged Candidates: %d",
             chat_id,
             format_duration(time.perf_counter() - t_stage1_start),
-            format_duration(vec_elapsed),
+            format_duration(embed_elapsed),
+            format_duration(pgvec_elapsed),
             len(vec_rows),
             format_duration(trgm_elapsed),
             len(trgm_rows),
