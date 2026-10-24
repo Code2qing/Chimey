@@ -63,15 +63,19 @@ async def _handle_get_message_context(
 ) -> dict[str, Any]:
     raw_id = args.get("message_id")
     message_id = _parse_int(raw_id)
-    if message_id is None:
-        return {"error": "Invalid or missing message_id parameter. Must be an integer."}
+    if message_id is None or message_id <= 0:
+        return {"error": "Invalid or missing message_id parameter. Must be a positive integer."}
 
-    fallback_limit = _parse_int(args.get("limit"), 5) or 5
+    raw_limit = _parse_int(args.get("limit"))
+    fallback_limit = 5 if raw_limit is None else raw_limit
     raw_before = args.get("before_limit") if "before_limit" in args else args.get("before")
     raw_after = args.get("after_limit") if "after_limit" in args else args.get("after")
 
-    before_limit = _parse_int(raw_before, fallback_limit) or fallback_limit
-    after_limit = _parse_int(raw_after, fallback_limit) or fallback_limit
+    parsed_before = _parse_int(raw_before)
+    before_limit = fallback_limit if parsed_before is None else parsed_before
+
+    parsed_after = _parse_int(raw_after)
+    after_limit = fallback_limit if parsed_after is None else parsed_after
 
     return await exec_get_message_context(
         session=session,

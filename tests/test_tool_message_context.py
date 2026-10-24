@@ -239,7 +239,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     assert call_kwargs3["before_limit"] == 6
     assert call_kwargs3["after_limit"] == 6
 
-    # 4. 非法 message_id 返回错误且不调数据库
+    # 4. 非法 message_id (非数字或非正整数) 返回错误且不调数据库
     mock_repo.reset_mock()
     err_res = await dispatch_tool_call(
         session=mock_session,
@@ -249,6 +249,16 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
         message_repo=mock_repo,
     )
     assert "error" in err_res
+    mock_repo.get_message_context.assert_not_called()
+
+    err_res_zero = await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="get_message_context",
+        args={"message_id": 0},
+        message_repo=mock_repo,
+    )
+    assert "error" in err_res_zero
     mock_repo.get_message_context.assert_not_called()
 
     # 5. 跨群伪造 chat_id 沙箱防御测试
@@ -263,6 +273,18 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     assert "chat_id" not in fake_args
     call_kwargs5 = mock_repo.get_message_context.call_args[1]
     assert call_kwargs5["chat_id"] == 123
+
+    # 6. 显式传入 0 确保不会因 falsy 判断错误退化为 fallback_limit
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="get_message_context",
+        args={"message_id": 115, "before_limit": 0, "after_limit": 8},
+        message_repo=mock_repo,
+    )
+    call_kwargs6 = mock_repo.get_message_context.call_args[1]
+    assert call_kwargs6["before_limit"] == 0
+    assert call_kwargs6["after_limit"] == 8
 
 
 @pytest.mark.asyncio
