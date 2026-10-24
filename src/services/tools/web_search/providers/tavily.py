@@ -4,9 +4,9 @@ import logging
 from tavily import AsyncTavilyClient
 
 from src.config import settings
-from src.services.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
+from src.services.tools.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
 
-logger = logging.getLogger("memoflow.web_search.tavily")
+logger = logging.getLogger("memoflow.tools.web_search.tavily")
 
 
 class TavilySearchProvider(BaseSearchProvider):

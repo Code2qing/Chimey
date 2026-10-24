@@ -11,9 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
 from src.services.search import HybridSearchService
-from src.services.tools import dispatch_tool_call, get_tools_schema
+from src.services.tools import WebSearchService, dispatch_tool_call, get_tools_schema
 from src.services.vision import VisionService, resolve_effective_vision_mode
-from src.services.web_search import WebSearchService
 from src.utils import format_duration
 
 logger = logging.getLogger("memoflow.agent")

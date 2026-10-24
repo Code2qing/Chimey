@@ -13,6 +13,7 @@ from src.services.tools.schemas import (
     WEB_SEARCH_TOOL_SCHEMA,
     get_tools_schema,
 )
+from src.services.tools.web_search import WebSearchService
 
 __all__ = [
     "TOOLS_SCHEMA",
@@ -24,4 +25,5 @@ __all__ = [
     "exec_search_episodic_memory",
     "exec_web_search",
     "exec_get_message_context",
+    "WebSearchService",
 ]
