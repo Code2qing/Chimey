@@ -394,6 +394,9 @@ class MessageRepository(BaseRepository[Message]):
         timezone_str: str = "Asia/Shanghai",
     ) -> dict[str, Any]:
         """获取指定 message_id 自身及其前后指定数量的消息上下文"""
+        actual_before = max(0, min(before_limit, 50))
+        actual_after = max(0, min(after_limit, 50))
+
         stmt_target = select(Message).where(
             Message.chat_id == chat_id, Message.message_id == message_id
         )
@@ -405,8 +408,8 @@ class MessageRepository(BaseRepository[Message]):
                 "messages": [],
             }
 
-        before_msgs = await self._fetch_messages_before(session, chat_id, message_id, before_limit)
-        after_msgs = await self._fetch_messages_after(session, chat_id, message_id, after_limit)
+        before_msgs = await self._fetch_messages_before(session, chat_id, message_id, actual_before)
+        after_msgs = await self._fetch_messages_after(session, chat_id, message_id, actual_after)
 
         all_msgs = [
             *[self._format_context_message(m, timezone_str, False) for m in before_msgs],

@@ -146,11 +146,13 @@ async def exec_get_message_context(
 ) -> dict[str, Any]:
     """以指定的 message_id 为中心锚点，获取其前后指定条数的原始群聊上下文"""
     m_repo = message_repo or default_message_repo
+    actual_before = max(0, min(before_limit, 50))
+    actual_after = max(0, min(after_limit, 50))
     return await m_repo.get_message_context(
         session=session,
         chat_id=chat_id,
         message_id=message_id,
-        before_limit=before_limit,
-        after_limit=after_limit,
+        before_limit=actual_before,
+        after_limit=actual_after,
         timezone_str=timezone_str,
     )
