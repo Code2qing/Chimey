@@ -172,10 +172,12 @@ memoflow/
 │   │   │   ├── radar.py           # 热度雷达与特征扫描 (疑问词/记忆词/极值主张)
 │   │   │   ├── scorer.py          # 轻量模型决策打分器 (实用/幽默意图判定)
 │   │   │   └── state.py           # 状态、冷却与负反馈滑动窗口管理
-│   │   └── web_search/            # 外部联网搜索子系统
-│   │       ├── base.py            # 抽象搜索引擎基类
-│   │       ├── factory.py         # 搜索引擎工厂与自动降级
-│   │       └── providers/         # Tavily 与 DuckDuckGo 提供者实现
+│   │   └── tools/                 # Agent 工具箱与外部搜索
+│   │       ├── schemas.py         # OpenAI Tools Schema 声明
+│   │       ├── dispatcher.py      # 工具调用调度与沙箱安全绑定
+│   │       ├── history.py         # 历史记录检索、统计与上下文工具执行器
+│   │       ├── memory.py          # 长期分块混合检索执行器
+│   │       └── web_search/        # 外部联网搜索子系统 (Tavily / DuckDuckGo)
 │   │
 │   ├── userbot/                   # 可选 Telethon 旁路监听层
 │   │   └── listener.py            # MTProto 消息监听与按群路由推送

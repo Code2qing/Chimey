@@ -4,9 +4,9 @@ import logging
 from ddgs import DDGS
 
 from src.config import settings
-from src.services.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
+from src.services.tools.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
 
-logger = logging.getLogger("memoflow.web_search.duckduckgo")
+logger = logging.getLogger("memoflow.tools.web_search.duckduckgo")
 
 
 class DuckDuckGoSearchProvider(BaseSearchProvider):

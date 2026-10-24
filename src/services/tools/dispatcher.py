@@ -17,7 +17,7 @@ from src.services.tools.memory import (
     exec_search_episodic_memory,
     exec_web_search,
 )
-from src.services.web_search import WebSearchService
+from src.services.tools.web_search import WebSearchService
 
 
 def _parse_int(val: Any, default: int | None = None) -> int | None:

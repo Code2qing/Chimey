@@ -2,11 +2,11 @@ import logging
 from typing import Any
 
 from src.config import settings
-from src.services.web_search.base import BaseSearchProvider, WebSearchResponse
-from src.services.web_search.providers.duckduckgo import DuckDuckGoSearchProvider
-from src.services.web_search.providers.tavily import TavilySearchProvider
+from src.services.tools.web_search.base import BaseSearchProvider, WebSearchResponse
+from src.services.tools.web_search.providers.duckduckgo import DuckDuckGoSearchProvider
+from src.services.tools.web_search.providers.tavily import TavilySearchProvider
 
-logger = logging.getLogger("memoflow.web_search.factory")
+logger = logging.getLogger("memoflow.tools.web_search.factory")
 
 # 搜索引擎 Provider 注册表，支持未来任意扩展第三方服务商
 PROVIDER_REGISTRY: dict[str, type[BaseSearchProvider]] = {
@@ -87,7 +87,9 @@ class WebSearchService:
 
         # 1. 尝试主 Provider
         try:
-            resp: WebSearchResponse = await self.primary_provider.search(query=query, max_results=limit)
+            resp: WebSearchResponse = await self.primary_provider.search(
+                query=query, max_results=limit
+            )
             return resp.to_dict()
         except Exception as primary_exc:
             logger.warning(
@@ -103,7 +105,9 @@ class WebSearchService:
                     self.fallback_provider.name,
                 )
                 try:
-                    fallback_resp = await self.fallback_provider.search(query=query, max_results=limit)
+                    fallback_resp = await self.fallback_provider.search(
+                        query=query, max_results=limit
+                    )
                     result_dict = fallback_resp.to_dict()
                     result_dict["notice"] = (
                         f"主搜索引擎 ({self.primary_provider.name}) 暂时不可用，已自动切换至备用引擎 ({self.fallback_provider.name})。"

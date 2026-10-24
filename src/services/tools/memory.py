@@ -9,7 +9,7 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.search import HybridSearchService
-from src.services.web_search import WebSearchService
+from src.services.tools.web_search import WebSearchService
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 

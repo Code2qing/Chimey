@@ -4,7 +4,7 @@ import pytest
 
 from src.services.agent import AgentService
 from src.services.tools import dispatch_tool_call, get_tools_schema
-from src.services.web_search import (
+from src.services.tools.web_search import (
     BaseSearchProvider,
     DuckDuckGoSearchProvider,
     SearchResult,
@@ -36,7 +36,10 @@ async def test_tavily_provider_success():
         ],
     }
 
-    with patch("src.services.web_search.providers.tavily.AsyncTavilyClient", return_value=mock_client):
+    with patch(
+        "src.services.tools.web_search.providers.tavily.AsyncTavilyClient",
+        return_value=mock_client,
+    ):
         provider = TavilySearchProvider(api_key="tvly-mock-key", max_content_length=100)
         res = await provider.search(query="最新技术动态", max_results=2)
 
@@ -54,7 +57,7 @@ async def test_tavily_provider_success():
 @pytest.mark.asyncio
 async def test_tavily_provider_no_key():
     """测试未配置 API Key 时实例化抛出异常"""
-    with patch("src.services.web_search.providers.tavily.settings.TAVILY_API_KEY", None):
+    with patch("src.services.tools.web_search.providers.tavily.settings.TAVILY_API_KEY", None):
         with pytest.raises(ValueError, match="需要提供有效的 api_key"):
             TavilySearchProvider(api_key=None)
 
@@ -92,7 +95,11 @@ def test_search_provider_registration_and_extension():
             return WebSearchResponse(
                 query=query,
                 provider=self.name,
-                results=[SearchResult(title="Brave Result", url="https://brave.com", snippet="Brave test")],
+                results=[
+                    SearchResult(
+                        title="Brave Result", url="https://brave.com", snippet="Brave test"
+                    )
+                ],
             )
 
     register_search_provider("brave", CustomBraveProvider)
@@ -104,7 +111,7 @@ def test_search_provider_registration_and_extension():
 def test_get_search_provider_auto_fallback():
     """测试 auto 模式下有无 Key 的自动切换"""
     with patch("src.config.settings.TAVILY_API_KEY", "tvly-test-key"):
-        with patch("src.services.web_search.providers.tavily.AsyncTavilyClient"):
+        with patch("src.services.tools.web_search.providers.tavily.AsyncTavilyClient"):
             provider = get_search_provider("auto")
             assert isinstance(provider, TavilySearchProvider)
 
@@ -211,14 +218,22 @@ async def test_agent_with_web_search_flow():
 
     first_resp = MagicMock()
     first_resp.choices = [
-        MagicMock(message=MagicMock(tool_calls=[tool_call_obj], to_dict=lambda: {"role": "assistant", "content": None}))
+        MagicMock(
+            message=MagicMock(
+                tool_calls=[tool_call_obj], to_dict=lambda: {"role": "assistant", "content": None}
+            )
+        )
     ]
     first_resp.usage = MagicMock(prompt_tokens=15, completion_tokens=10)
 
     # 模拟第二轮：LLM 给出最终作答
     second_resp = MagicMock()
     second_resp.choices = [
-        MagicMock(message=MagicMock(tool_calls=[], content="根据最新网络搜索结果，2026年AI取得了重大突破。"))
+        MagicMock(
+            message=MagicMock(
+                tool_calls=[], content="根据最新网络搜索结果，2026年AI取得了重大突破。"
+            )
+        )
     ]
     second_resp.usage = MagicMock(prompt_tokens=30, completion_tokens=20)
 
