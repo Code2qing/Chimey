@@ -13,6 +13,8 @@ from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_tim
 class MessageRepository(BaseRepository[Message]):
     """原始消息事实表仓储"""
 
+    MAX_CONTEXT_LIMIT = 50
+
     def __init__(self):
         super().__init__(Message)
 
@@ -362,7 +364,7 @@ class MessageRepository(BaseRepository[Message]):
             select(Message)
             .where(Message.chat_id == chat_id, Message.message_id < message_id)
             .order_by(Message.message_id.desc())
-            .limit(min(limit, 50))
+            .limit(limit)
         )
         res = await session.execute(stmt)
         messages = list(res.scalars().all())
@@ -379,7 +381,7 @@ class MessageRepository(BaseRepository[Message]):
             select(Message)
             .where(Message.chat_id == chat_id, Message.message_id > message_id)
             .order_by(Message.message_id.asc())
-            .limit(min(limit, 50))
+            .limit(limit)
         )
         res = await session.execute(stmt)
         return list(res.scalars().all())
@@ -394,8 +396,8 @@ class MessageRepository(BaseRepository[Message]):
         timezone_str: str = "Asia/Shanghai",
     ) -> dict[str, Any]:
         """获取指定 message_id 自身及其前后指定数量的消息上下文"""
-        actual_before = max(0, min(before_limit, 50))
-        actual_after = max(0, min(after_limit, 50))
+        actual_before = min(max(0, before_limit), self.MAX_CONTEXT_LIMIT)
+        actual_after = min(max(0, after_limit), self.MAX_CONTEXT_LIMIT)
 
         stmt_target = select(Message).where(
             Message.chat_id == chat_id, Message.message_id == message_id
