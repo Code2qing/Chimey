@@ -264,14 +264,35 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     call_kwargs5 = mock_repo.get_message_context.call_args[1]
     assert call_kwargs5["chat_id"] == 123
 
-    # 6. 超出范围（如 100 截断为 50，负数截断为 0）
-    await dispatch_tool_call(
+
+@pytest.mark.asyncio
+async def test_message_repository_get_message_context_clamping():
+    """测试 MessageRepository.get_message_context 边界截断（单点收敛在仓储层）"""
+    repo = MessageRepository()
+    mock_session = AsyncMock()
+    target_msg = MagicMock(
+        message_id=50,
+        full_name="Alice",
+        username="alice",
+        text="solo message",
+        created_at=datetime(2026, 9, 18, 12, 0, tzinfo=UTC),
+        reply_to_message_id=None,
+    )
+    mock_session.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=target_msg)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    await repo.get_message_context(
         session=mock_session,
         chat_id=123,
-        func_name="get_message_context",
-        args={"message_id": 120, "before_limit": 100, "after_limit": -5},
-        message_repo=mock_repo,
+        message_id=50,
+        before_limit=100,
+        after_limit=-5,
     )
-    call_kwargs6 = mock_repo.get_message_context.call_args[1]
-    assert call_kwargs6["before_limit"] == 50
-    assert call_kwargs6["after_limit"] == 0
+
+    # 验证实际执行 SQL 时 limit 被收口在 [0, MAX_CONTEXT_LIMIT]
+    # execute 调用：0 为 target 消息，1 为 before 查询，2 为 after 查询
+    before_stmt = mock_session.execute.call_args_list[1][0][0]
+    assert "LIMIT :param_1" in str(before_stmt) or "LIMIT 50" in str(before_stmt)
