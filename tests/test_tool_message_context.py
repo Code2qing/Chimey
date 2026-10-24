@@ -25,7 +25,13 @@ async def test_message_context_tool_schema():
     assert "before_limit" in props
     assert "after_limit" in props
     assert props["before_limit"]["default"] == 5
+    assert props["before_limit"]["minimum"] == 0
+    assert props["before_limit"]["maximum"] == 50
     assert props["after_limit"]["default"] == 5
+    assert props["after_limit"]["minimum"] == 0
+    assert props["after_limit"]["maximum"] == 50
+    assert "limit" in props
+    assert props["limit"]["maximum"] == 50
 
 
 @pytest.mark.asyncio
@@ -257,3 +263,15 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     assert "chat_id" not in fake_args
     call_kwargs5 = mock_repo.get_message_context.call_args[1]
     assert call_kwargs5["chat_id"] == 123
+
+    # 6. 超出范围（如 100 截断为 50，负数截断为 0）
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="get_message_context",
+        args={"message_id": 120, "before_limit": 100, "after_limit": -5},
+        message_repo=mock_repo,
+    )
+    call_kwargs6 = mock_repo.get_message_context.call_args[1]
+    assert call_kwargs6["before_limit"] == 50
+    assert call_kwargs6["after_limit"] == 0
