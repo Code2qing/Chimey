@@ -6,14 +6,13 @@ from src.services.tools.history import (
 )
 from src.services.tools.memory import (
     exec_search_episodic_memory,
-    exec_web_search,
 )
 from src.services.tools.schemas import (
     TOOLS_SCHEMA,
     WEB_SEARCH_TOOL_SCHEMA,
     get_tools_schema,
 )
-from src.services.tools.web_search import WebSearchService
+from src.services.tools.web_search import WebSearchService, exec_web_search
 
 __all__ = [
     "TOOLS_SCHEMA",

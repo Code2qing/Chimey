@@ -406,8 +406,11 @@ class MessageRepository(BaseRepository[Message]):
         if not target:
             return {
                 "error": f"Message {message_id} not found in this chat.",
+                "target_message_id": message_id,
                 "target_message": None,
                 "messages": [],
+                "before_count": 0,
+                "after_count": 0,
             }
 
         before_msgs = await self._fetch_messages_before(session, chat_id, message_id, actual_before)
