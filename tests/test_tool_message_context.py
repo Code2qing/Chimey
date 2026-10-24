@@ -129,8 +129,11 @@ async def test_message_repository_get_message_context_not_found():
 
     assert "error" in res
     assert "9999" in res["error"]
+    assert res["target_message_id"] == 9999
     assert res["target_message"] is None
     assert res["messages"] == []
+    assert res["before_count"] == 0
+    assert res["after_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -286,6 +289,36 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     assert call_kwargs6["before_limit"] == 0
     assert call_kwargs6["after_limit"] == 8
 
+    # 7. 传入 limit=0 确保前后均为 0
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="get_message_context",
+        args={"message_id": 116, "limit": 0},
+        message_repo=mock_repo,
+    )
+    call_kwargs7 = mock_repo.get_message_context.call_args[1]
+    assert call_kwargs7["before_limit"] == 0
+    assert call_kwargs7["after_limit"] == 0
+
+    # 8. 当 before_limit 为 None 时支持回退到别名 before (M3 修复验证)
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="get_message_context",
+        args={
+            "message_id": 117,
+            "before_limit": None,
+            "before": 3,
+            "after_limit": None,
+            "after": 4,
+        },
+        message_repo=mock_repo,
+    )
+    call_kwargs8 = mock_repo.get_message_context.call_args[1]
+    assert call_kwargs8["before_limit"] == 3
+    assert call_kwargs8["after_limit"] == 4
+
 
 @pytest.mark.asyncio
 async def test_message_repository_get_message_context_clamping():
@@ -315,6 +348,33 @@ async def test_message_repository_get_message_context_clamping():
     )
 
     # 验证实际执行 SQL 时 limit 被收口在 [0, MAX_CONTEXT_LIMIT]
-    # execute 调用：0 为 target 消息，1 为 before 查询，2 为 after 查询
+    # execute 调用：0 为 target 消息，1 为 before 查询；
+    # after_limit=-5 经 clamp 后为 0，触发 _fetch_messages_after 的 limit <= 0 短路返回，未发送第 3 次 SQL 执行
+    assert mock_session.execute.call_count == 2
     before_stmt = mock_session.execute.call_args_list[1][0][0]
-    assert "LIMIT :param_1" in str(before_stmt) or "LIMIT 50" in str(before_stmt)
+    compiled_params = before_stmt.compile().params
+    # 严格断言参数绑定值被钳制为 MAX_CONTEXT_LIMIT=50
+    assert any(v == 50 for v in compiled_params.values()), f"绑定参数中未找到 50: {compiled_params}"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tool_call_zero_limit_preservation():
+    """测试 M1 修复：dispatcher 不会使用 falsy or 将显式传入的 limit=0 误转为默认值"""
+    mock_session = AsyncMock()
+    mock_msg_repo = AsyncMock()
+    mock_msg_repo.search_chat_history.return_value = ([], False)
+    mock_user_repo = AsyncMock()
+
+    await dispatch_tool_call(
+        session=mock_session,
+        chat_id=123,
+        func_name="search_chat_history",
+        args={
+            "start_time": "2026-09-18T00:00:00+08:00",
+            "end_time": "2026-09-18T23:59:59+08:00",
+            "limit": 0,
+        },
+        message_repo=mock_msg_repo,
+        user_repo=mock_user_repo,
+    )
+    assert mock_msg_repo.search_chat_history.call_args[1]["limit"] == 0

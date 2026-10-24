@@ -3,6 +3,7 @@ from src.services.tools.web_search.base import (
     SearchResult,
     WebSearchResponse,
 )
+from src.services.tools.web_search.executor import exec_web_search
 from src.services.tools.web_search.factory import (
     PROVIDER_REGISTRY,
     WebSearchService,
@@ -22,4 +23,5 @@ __all__ = [
     "register_search_provider",
     "get_search_provider",
     "WebSearchService",
+    "exec_web_search",
 ]

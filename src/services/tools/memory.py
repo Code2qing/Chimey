@@ -9,7 +9,6 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.search import HybridSearchService
-from src.services.tools.web_search import WebSearchService
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 
@@ -72,13 +71,3 @@ async def exec_search_episodic_memory(
         }
         for c in chunks
     ]
-
-
-async def exec_web_search(
-    query: str,
-    max_results: int = 5,
-    web_search_service: WebSearchService | None = None,
-) -> dict[str, Any]:
-    """执行网络搜索引擎检索"""
-    service = web_search_service or WebSearchService()
-    return await service.search(query=query, max_results=max_results)

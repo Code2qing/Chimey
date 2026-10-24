@@ -15,9 +15,8 @@ from src.services.tools.history import (
 )
 from src.services.tools.memory import (
     exec_search_episodic_memory,
-    exec_web_search,
 )
-from src.services.tools.web_search import WebSearchService
+from src.services.tools.web_search import WebSearchService, exec_web_search
 
 
 def _parse_int(val: Any, default: int | None = None) -> int | None:
@@ -35,7 +34,8 @@ async def _handle_search_chat_history(
     message_repo: MessageRepository | None,
     user_repo: UserRepository | None,
 ) -> dict[str, Any]:
-    limit_val = _parse_int(args.get("limit"), 50) or 50
+    raw_limit = _parse_int(args.get("limit"))
+    limit_val = 50 if raw_limit is None else raw_limit
     order_val = str(args.get("order") or args.get("sort_order") or "asc").strip().lower()
     return await exec_search_chat_history(
         session=session,
@@ -68,8 +68,12 @@ async def _handle_get_message_context(
 
     raw_limit = _parse_int(args.get("limit"))
     fallback_limit = 5 if raw_limit is None else raw_limit
-    raw_before = args.get("before_limit") if "before_limit" in args else args.get("before")
-    raw_after = args.get("after_limit") if "after_limit" in args else args.get("after")
+    raw_before = args.get("before_limit")
+    if raw_before is None:
+        raw_before = args.get("before")
+    raw_after = args.get("after_limit")
+    if raw_after is None:
+        raw_after = args.get("after")
 
     parsed_before = _parse_int(raw_before)
     before_limit = fallback_limit if parsed_before is None else parsed_before
@@ -118,10 +122,11 @@ async def _handle_web_search(
     query = str(args.get("query", "")).strip()
     if not query:
         return {"error": "搜索查询词 (query) 不能为空。"}
-    max_results = _parse_int(args.get("max_results"), settings.WEB_SEARCH_MAX_RESULTS)
+    raw_max = _parse_int(args.get("max_results"))
+    max_results = settings.WEB_SEARCH_MAX_RESULTS if raw_max is None else raw_max
     return await exec_web_search(
         query=query,
-        max_results=max_results or settings.WEB_SEARCH_MAX_RESULTS,
+        max_results=max_results,
         web_search_service=web_search_service,
     )
 
@@ -151,6 +156,8 @@ async def dispatch_tool_call(
             session, chat_id, args, timezone_str, message_repo, user_repo
         )
     if func_name == "search_episodic_memory":
+        raw_limit = _parse_int(args.get("limit"))
+        limit_val = 5 if raw_limit is None else raw_limit
         return await exec_search_episodic_memory(
             session=session,
             chat_id=chat_id,
@@ -158,7 +165,7 @@ async def dispatch_tool_call(
             speaker_name=args.get("speaker_name"),
             start_time=args.get("start_time"),
             end_time=args.get("end_time"),
-            limit=_parse_int(args.get("limit"), 5) or 5,
+            limit=limit_val,
             timezone_str=timezone_str,
             search_service=search_service,
             user_repo=user_repo,
