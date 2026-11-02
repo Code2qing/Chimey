@@ -100,6 +100,14 @@ class FakeRedis:
                 zset[member] = now
                 return 1
             return 0
+        if "tg-daily-count-reserve" in script:
+            key, limit = args[0], int(args[1])
+            count = int(self.data.get(key, 0)) + 1
+            if count > limit:
+                self.data[key] = str(count - 1)
+                return 0
+            self.data[key] = str(count)
+            return count
         if "tg-inflight-release" in script:
             key, token = args[0], args[1]
             if self.data.get(key) == token:

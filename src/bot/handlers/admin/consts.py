@@ -110,6 +110,11 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
         "每日积分限额",
         "请输入该群每日积分额度上限（非负数字，默认 1000，按群时区每日 00:00 重置；填 0 则禁用本群问答）",
     ),
+    "daily_question_limit": (
+        "agent_daily_question_limit",
+        "每日问答次数上限",
+        "请输入该群每日问答次数上限（非负整数，默认 200，按群时区每日 00:00 重置；填 0 表示不限）",
+    ),
     "user_rate_limit_count": (
         "agent_user_rate_limit_count",
         "个人频次上限",
