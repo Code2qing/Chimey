@@ -58,9 +58,10 @@ class Chat(Base):
         String(16), default="bot", nullable=False
     )  # 消息导入源: 'bot' (默认) 或 'userbot'
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    # Agent 问答流控：群级并发数、每日积分限额（按群时区 00:00 重置）与个人滑动窗口
+    # Agent 问答流控：群级并发数、每日积分限额与每日问答次数保底（均按群时区 00:00 重置）与个人滑动窗口
     agent_max_concurrency: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     agent_daily_limit: Mapped[float] = mapped_column(Float, default=1000.0, nullable=False)
+    agent_daily_question_limit: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
     agent_user_rate_limit_count: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     agent_user_rate_limit_window: Mapped[int] = mapped_column(Integer, default=600, nullable=False)
     # AI 主动加入群聊讨论 (Proactive Chat) 配置

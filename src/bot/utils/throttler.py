@@ -1,8 +1,11 @@
 import functools
+import logging
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import redis.asyncio as aioredis
 from aiogram.types import Message
@@ -17,11 +20,15 @@ from src.services.billing import (
     format_limit_amount,
 )
 
+logger = logging.getLogger(__name__)
+
 # Agent 问答流控默认值（DB 未配置 / 群组无记录 / DB 不可用时的回退）
 DEFAULT_MAX_CONCURRENCY = 2
 DEFAULT_DAILY_LIMIT = DEFAULT_DAILY_CREDITS_LIMIT
+DEFAULT_DAILY_QUESTION_LIMIT = 200
 DEFAULT_USER_RATE_LIMIT_COUNT = 5
 DEFAULT_USER_RATE_LIMIT_WINDOW = 600
+DEFAULT_TIMEZONE = "Asia/Shanghai"
 SEMAPHORE_TTL_SECONDS = 60
 
 # Lua: 信号量占用（原子：清过期 permit → 计数 → 未满则占用）
@@ -56,6 +63,20 @@ end
 return 0
 """
 
+# Lua: 每日问答次数预占（原子：INCR → 首次设过期 → 超限回滚，被拒不计入）
+_DAILY_COUNT_RESERVE_SCRIPT = """
+-- tg-daily-count-reserve
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+if count > tonumber(ARGV[1]) then
+    redis.call('DECR', KEYS[1])
+    return 0
+end
+return count
+"""
+
 # Lua: 用户 In-flight 互斥锁安全释放（仅当 value 匹配自己的 permit_token 时删除）
 _INFLIGHT_RELEASE_SCRIPT = """
 -- tg-inflight-release
@@ -79,6 +100,20 @@ def _inflight_key(chat_id: int, user_id: int) -> str:
     return f"tg:inflight:{chat_id}:{user_id}"
 
 
+def _daily_count_key(chat_id: int, timezone_str: str) -> tuple[str, int]:
+    """按群时区生成今日问答计数 key 与存活秒数（至次日零点 + 1 小时缓冲）。"""
+    try:
+        tz = ZoneInfo(timezone_str)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        tz = ZoneInfo(DEFAULT_TIMEZONE)
+    now_local = datetime.now(tz)
+    next_midnight = (now_local + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    ttl = int((next_midnight - now_local).total_seconds()) + 3600
+    return f"tg:dailycount:{chat_id}:{now_local:%Y%m%d}", ttl
+
+
 async def get_flow_control_stats(
     redis_client: aioredis.Redis,
     chat_id: int,
@@ -86,7 +121,7 @@ async def get_flow_control_stats(
     timezone_str: str = "Asia/Shanghai",
     llm_repository: Any = None,
 ) -> dict[str, int | float]:
-    """读取群级问答流控实时统计：当前并发占用数、今日 00:00 以来已消耗积分。"""
+    """读取群级问答流控实时统计：当前并发占用数、今日 00:00 以来已消耗积分与已用问答次数。"""
     now = time.time()
     sem_key = _sem_key(chat_id)
     await redis_client.zremrangebyscore(sem_key, 0, now)
@@ -100,11 +135,23 @@ async def get_flow_control_stats(
                 daily_used = float(val)
         except Exception:
             daily_used = 0.0
-    return {"sem_in_use": int(sem_in_use), "daily_used": daily_used}
+    daily_question_count = 0
+    try:
+        count_key, _ttl = _daily_count_key(chat_id, timezone_str)
+        raw_count = await redis_client.get(count_key)
+        if raw_count is not None:
+            daily_question_count = int(raw_count)
+    except Exception:
+        daily_question_count = 0
+    return {
+        "sem_in_use": int(sem_in_use),
+        "daily_used": daily_used,
+        "daily_question_count": daily_question_count,
+    }
 
 
 class AgentExecutionGuard:
-    """智能体问答执行守卫（用户级 In-flight 互斥 + 个人滑动窗口 + 群并发信号量 + 群每日积分限额预检）"""
+    """智能体问答执行守卫（用户级 In-flight 互斥 + 个人滑动窗口 + 群并发信号量 + 群每日积分限额预检 + 每日问答次数保底）"""
 
     def __init__(
         self,
@@ -117,6 +164,8 @@ class AgentExecutionGuard:
         max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         daily_limit: float = DEFAULT_DAILY_LIMIT,
         daily_used: float = 0.0,
+        daily_question_limit: int = 0,
+        timezone_str: str = DEFAULT_TIMEZONE,
     ):
         self.redis = redis_client
         self.chat_id = chat_id
@@ -134,6 +183,11 @@ class AgentExecutionGuard:
             float(daily_limit if daily_limit is not None else DEFAULT_DAILY_LIMIT),
         )
         self.daily_used = max(0.0, float(daily_used or 0.0))
+        # 每日问答次数保底：<= 0 表示不限（不计数）；与积分限额并行生效
+        self.daily_question_limit = int(daily_question_limit or 0)
+        self.timezone_str = (
+            timezone_str if isinstance(timezone_str, str) and timezone_str else DEFAULT_TIMEZONE
+        )
 
         self.sem_key = _sem_key(chat_id)
         self.user_rate_key = _user_rate_key(chat_id, user_id)
@@ -222,8 +276,35 @@ class AgentExecutionGuard:
             )
             return self
 
+        if self.daily_question_limit > 0 and not await self._reserve_daily_question():
+            self.allowed = False
+            self.reject_reason = (
+                f"本群今日问答次数已达上限（{self.daily_question_limit} 次，每日 00:00 重置），请明日再试。"
+            )
+            return self
+
         self.allowed = True
         return self
+
+    async def _reserve_daily_question(self) -> bool:
+        """原子预占今日问答次数（放行才计入）；Redis 异常时 fail-open 放行，保底不拖垮可用性。"""
+        key, ttl = _daily_count_key(self.chat_id, self.timezone_str)
+        try:
+            reserved = await self.redis.eval(
+                _DAILY_COUNT_RESERVE_SCRIPT,
+                1,
+                key,
+                self.daily_question_limit,
+                ttl,
+            )
+        except Exception:
+            logger.warning(
+                "每日问答次数计数失败，fail-open 放行 chat_id=%s",
+                self.chat_id,
+                exc_info=True,
+            )
+            return True
+        return bool(reserved)
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         member_id = f"{self._now}:{self.permit_token}"
@@ -250,13 +331,15 @@ class AgentExecutionGuard:
 
 async def _resolve_chat_flow_control(
     kwargs: dict, chat_id: int
-) -> tuple[int, float, int, int]:
-    """从 DB 读取群级流控配置；群无记录 / 字段缺失 / DB 不可用时回退默认值（fail-open）。"""
+) -> tuple[int, float, int, int, int, str]:
+    """从 DB 读取群级流控配置（含群时区）；群无记录 / 字段缺失 / DB 不可用时回退默认值（fail-open）。"""
     default_res = (
         DEFAULT_MAX_CONCURRENCY,
         DEFAULT_DAILY_LIMIT,
         DEFAULT_USER_RATE_LIMIT_COUNT,
         DEFAULT_USER_RATE_LIMIT_WINDOW,
+        DEFAULT_DAILY_QUESTION_LIMIT,
+        DEFAULT_TIMEZONE,
     )
     try:
         session = kwargs.get("session")
@@ -278,7 +361,20 @@ async def _resolve_chat_flow_control(
             getattr(chat, "agent_user_rate_limit_window", None)
             or DEFAULT_USER_RATE_LIMIT_WINDOW
         )
-        return int(max_c), float(daily), int(user_count), int(user_window)
+        question_limit = getattr(chat, "agent_daily_question_limit", None)
+        if not isinstance(question_limit, int) or isinstance(question_limit, bool):
+            question_limit = DEFAULT_DAILY_QUESTION_LIMIT
+        tz = getattr(chat, "timezone", None)
+        if not isinstance(tz, str) or not tz:
+            tz = DEFAULT_TIMEZONE
+        return (
+            int(max_c),
+            float(daily),
+            int(user_count),
+            int(user_window),
+            int(question_limit),
+            tz,
+        )
     except Exception:
         return default_res
 
@@ -321,7 +417,7 @@ def rate_limit_and_lock(
     rate_limit_window: int | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> Callable:
-    """Handler 级分布式信号量、个人滑动窗口与每日积分额度预检装饰器"""
+    """Handler 级分布式信号量、个人滑动窗口、每日积分额度预检与每日问答次数保底装饰器"""
 
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
@@ -334,7 +430,7 @@ def rate_limit_and_lock(
             chat_id = message.chat.id
             user_id = message.from_user.id if message.from_user else 0
 
-            max_c, daily_limit, cfg_count, cfg_window = (
+            max_c, daily_limit, cfg_count, cfg_window, question_limit, chat_tz = (
                 await _resolve_chat_flow_control(kwargs, chat_id)
             )
             daily_used = await _resolve_daily_used_credits(kwargs, chat_id)
@@ -355,6 +451,8 @@ def rate_limit_and_lock(
                 max_concurrency=max_c,
                 daily_limit=daily_limit,
                 daily_used=daily_used,
+                daily_question_limit=question_limit,
+                timezone_str=chat_tz,
             )
 
             async with guard:

@@ -150,10 +150,11 @@ class ChatRepository(BaseRepository[Chat]):
         title: str | None = None,
         **kwargs: Any,
     ) -> None:
-        """更新群组 Agent 问答流控配置 (agent_max_concurrency, agent_daily_limit, agent_user_rate_limit_count, agent_user_rate_limit_window)，安全保留已有有效标题"""
+        """更新群组 Agent 问答流控配置 (agent_max_concurrency, agent_daily_limit, agent_daily_question_limit, agent_user_rate_limit_count, agent_user_rate_limit_window)，安全保留已有有效标题"""
         allowed_keys = {
             "agent_max_concurrency",
             "agent_daily_limit",
+            "agent_daily_question_limit",
             "agent_user_rate_limit_count",
             "agent_user_rate_limit_window",
         }

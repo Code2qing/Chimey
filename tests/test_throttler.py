@@ -133,6 +133,57 @@ async def test_agent_execution_guard_daily_limit_zero_disables(fake_redis):
 
 
 @pytest.mark.asyncio
+async def test_agent_execution_guard_daily_question_limit(fake_redis):
+    """每日问答次数保底：上限内放行并计数，达上限拒绝且被拒不计入（计数器不被拒绝请求顶高）"""
+    from src.bot.utils.throttler import _daily_count_key
+
+    chat_id = 123
+    key, _ttl = _daily_count_key(chat_id, "Asia/Shanghai")
+
+    guard1 = AgentExecutionGuard(fake_redis, chat_id, 456, daily_question_limit=2)
+    async with guard1:
+        assert guard1.allowed is True
+    guard2 = AgentExecutionGuard(fake_redis, chat_id, 789, daily_question_limit=2)
+    async with guard2:
+        assert guard2.allowed is True
+    assert fake_redis.data[key] == "2"
+
+    guard3 = AgentExecutionGuard(fake_redis, chat_id, 999, daily_question_limit=2)
+    async with guard3:
+        assert guard3.allowed is False
+        assert "今日问答次数已达上限" in guard3.reject_reason
+    # 被拒请求经 Lua 回滚，计数仍为 2
+    assert fake_redis.data[key] == "2"
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_daily_question_unlimited(fake_redis):
+    """daily_question_limit=0 表示不限：不计数、永不因次数被拒"""
+    chat_id = 123
+    for uid in (456, 789, 999, 111):
+        guard = AgentExecutionGuard(fake_redis, chat_id, uid, daily_question_limit=0)
+        async with guard:
+            assert guard.allowed is True
+    assert not any(k.startswith("tg:dailycount:") for k in fake_redis.data)
+
+
+@pytest.mark.asyncio
+async def test_agent_execution_guard_daily_question_fail_open(fake_redis):
+    """次数计数 Redis 异常时 fail-open 放行（保底不拖垮可用性）"""
+    orig_eval = fake_redis.eval
+
+    async def flaky_eval(script, numkeys, *args):
+        if "tg-daily-count-reserve" in script:
+            raise RuntimeError("redis down")
+        return await orig_eval(script, numkeys, *args)
+
+    fake_redis.eval = flaky_eval
+    guard = AgentExecutionGuard(fake_redis, 123, 456, daily_question_limit=1)
+    async with guard:
+        assert guard.allowed is True
+
+
+@pytest.mark.asyncio
 async def test_agent_execution_guard_rate_limit_exceeded_and_rejected_not_counted(fake_redis):
     """测试个人频次限流，且被拒的提问不计入滑动窗口（不延长封锁时间）"""
     chat_id = 123
@@ -189,9 +240,9 @@ async def test_agent_execution_guard_rollback_on_semaphore_rejected(fake_redis):
 
 @pytest.mark.asyncio
 async def test_resolve_chat_flow_control_defaults():
-    """无 session 时回退默认值 (2, 1000.0, 5, 600)"""
-    max_c, daily, u_count, u_window = await _resolve_chat_flow_control({}, 123)
-    assert (max_c, daily, u_count, u_window) == (2, 1000.0, 5, 600)
+    """无 session 时回退默认值 (2, 1000.0, 5, 600, 200, Asia/Shanghai)"""
+    res = await _resolve_chat_flow_control({}, 123)
+    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai")
 
 
 @pytest.mark.asyncio
@@ -204,12 +255,14 @@ async def test_resolve_chat_flow_control_no_repo_in_kwargs_uses_default_repo(mon
     chat.agent_daily_limit = 1
     chat.agent_user_rate_limit_count = 10
     chat.agent_user_rate_limit_window = 120
+    chat.agent_daily_question_limit = 50
+    chat.timezone = "UTC"
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
     monkeypatch.setattr(throttler_mod, "default_chat_repo", repo)
 
-    max_c, daily, u_count, u_window = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
-    assert (max_c, daily, u_count, u_window) == (3, 1, 10, 120)
+    res = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
+    assert res == (3, 1, 10, 120, 50, "UTC")
     repo.get_chat.assert_called_once()
 
 
@@ -221,13 +274,15 @@ async def test_resolve_chat_flow_control_from_db():
     chat.agent_daily_limit = 100
     chat.agent_user_rate_limit_count = 8
     chat.agent_user_rate_limit_window = 300
+    chat.agent_daily_question_limit = 0
+    chat.timezone = "Asia/Shanghai"
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
 
-    max_c, daily, u_count, u_window = await _resolve_chat_flow_control(
+    res = await _resolve_chat_flow_control(
         {"session": MagicMock(), "chat_repo": repo}, 123
     )
-    assert (max_c, daily, u_count, u_window) == (5, 100, 8, 300)
+    assert res == (5, 100, 8, 300, 0, "Asia/Shanghai")
 
 
 @pytest.mark.asyncio
@@ -236,10 +291,10 @@ async def test_resolve_chat_flow_control_db_error_fail_open():
     repo = MagicMock()
     repo.get_chat = AsyncMock(side_effect=RuntimeError("db down"))
 
-    max_c, daily, u_count, u_window = await _resolve_chat_flow_control(
+    res = await _resolve_chat_flow_control(
         {"session": MagicMock(), "chat_repo": repo}, 123
     )
-    assert (max_c, daily, u_count, u_window) == (2, 1000.0, 5, 600)
+    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai")
 
 
 @pytest.mark.asyncio
@@ -299,6 +354,11 @@ async def test_get_flow_control_stats(fake_redis):
     mock_llm_repo = AsyncMock()
     mock_llm_repo.get_daily_quota_used.return_value = 18.5
 
+    from src.bot.utils.throttler import _daily_count_key
+
+    count_key, _ttl = _daily_count_key(chat_id, "Asia/Shanghai")
+    fake_redis.data[count_key] = "7"
+
     stats = await get_flow_control_stats(
         fake_redis,
         chat_id,
@@ -306,4 +366,4 @@ async def test_get_flow_control_stats(fake_redis):
         timezone_str="Asia/Shanghai",
         llm_repository=mock_llm_repo,
     )
-    assert stats == {"sem_in_use": 1, "daily_used": 18.5}
+    assert stats == {"sem_in_use": 1, "daily_used": 18.5, "daily_question_count": 7}

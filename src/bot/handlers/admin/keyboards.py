@@ -99,9 +99,15 @@ def _render_chat_menu_text(
                 else format_credit_amount(raw_used)
             )
             limit_str = format_limit_amount(float(daily))
+            q_limit = getattr(chat, "agent_daily_question_limit", 200)
+            if not isinstance(q_limit, int) or isinstance(q_limit, bool):
+                q_limit = 200
+            q_count = flow_stats.get("daily_question_count", 0)
+            q_str = f"{q_count}/不限" if q_limit <= 0 else f"{q_count}/{q_limit}"
             flow_line = (
                 f"并发 `{flow_stats['sem_in_use']}/{max_c}` / "
-                f"今日积分 `{used_str}/{limit_str}`"
+                f"今日积分 `{used_str}/{limit_str}` / "
+                f"今日次数 `{q_str}`"
             )
         lines.append(f"- 问答流控：{flow_line}")
     lines.append(f"- LLM：{llm_tag}")
@@ -219,6 +225,8 @@ def _build_flowctl_keyboard(chat, chat_id: int) -> InlineKeyboardMarkup:
         current = getattr(chat, db_field, None)
         if key == "daily_limit" and current is not None:
             disp = format_limit_amount(float(current))
+        elif key == "daily_question_limit" and current is not None and int(current) <= 0:
+            disp = "不限"
         else:
             disp = current if current is not None else "未设置"
         buttons.append(
@@ -237,10 +245,15 @@ def _render_flowctl_text(chat) -> str:
     count = getattr(chat, "agent_user_rate_limit_count", 5)
     window = getattr(chat, "agent_user_rate_limit_window", 600)
     daily_disp = format_limit_amount(float(getattr(chat, "agent_daily_limit", 1000.0) or 0.0))
+    q_limit = getattr(chat, "agent_daily_question_limit", 200)
+    if not isinstance(q_limit, int) or isinstance(q_limit, bool):
+        q_limit = 200
+    q_disp = "不限" if q_limit <= 0 else str(q_limit)
     return (
         "🚦 **问答流控配置**\n\n"
         f"并发问答数：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
         f"每日积分限额：`{daily_disp}`（按群时区每日 00:00 重置；准入预检拦截超额请求，临界点允许当前在途并发问答完成结算）\n"
+        f"每日问答次数上限：`{q_disp}`（按群时区每日 00:00 重置；积分限额之外的次数保底，放行时计数、超限原子拦截）\n"
         f"个人频次上限：`{count}`（单人时间窗口内最多提问次数）\n"
         f"个人时间窗口：`{window}` 秒（单人流控滑动时间窗口）\n\n"
         "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
