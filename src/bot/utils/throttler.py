@@ -63,13 +63,11 @@ end
 return 0
 """
 
-# Lua: 每日问答次数预占（原子：INCR → 首次设过期 → 超限回滚，被拒不计入）
+# Lua: 每日问答次数预占（原子：INCR → 每次刷新过期 → 超限回滚，被拒不计入）
 _DAILY_COUNT_RESERVE_SCRIPT = """
 -- tg-daily-count-reserve
 local count = redis.call('INCR', KEYS[1])
-if count == 1 then
-    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
-end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 if count > tonumber(ARGV[1]) then
     redis.call('DECR', KEYS[1])
     return 0
