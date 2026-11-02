@@ -45,6 +45,10 @@ class AgentChatResponse(str):
         obj.usage_records = list(usage_records or [])
         return obj
 
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
 
 def _clean_bot_response(content: str | None) -> str:
     """防御性清理：剔除个别模型因少样本模仿而误加的 [时间戳] 昵称 (本助手): 前缀"""
@@ -310,10 +314,16 @@ class AgentService:
             v_usage = getattr(self.vision_service, "last_usage", None)
             if isinstance(v_usage, LLMCallUsage):
                 usage_records.append(v_usage)
+                total_prompt_tokens += v_usage.prompt_tokens
+                total_completion_tokens += v_usage.completion_tokens
+                total_cached_tokens += v_usage.cached_tokens
                 total_credits += v_usage.credits_cost
         self.last_response = AgentChatResponse(
             "",
             total_credits=total_credits,
+            prompt_tokens=total_prompt_tokens,
+            cached_tokens=total_cached_tokens,
+            completion_tokens=total_completion_tokens,
             usage_records=usage_records,
         )
         total_llm_time = 0.0

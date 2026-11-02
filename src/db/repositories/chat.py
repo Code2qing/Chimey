@@ -232,6 +232,7 @@ class ChatRepository(BaseRepository[Chat]):
             select(ChatLLMConfig)
             .options(*_binding_load_options())
             .where(ChatLLMConfig.chat_id == chat_id)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()

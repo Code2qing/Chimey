@@ -8,7 +8,7 @@ GLOBAL_CONFIG_CHAT_ID = 0
 DEFAULT_DAILY_CREDITS_LIMIT = 1000.0
 
 _QUOTA_FOOTER_RE = re.compile(
-    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*积分\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
+    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*积分(?:[（(]\s*`?[^`\r\n)）]+`?\s*[Tt]okens?[)）])?\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
 )
 
 
@@ -116,20 +116,35 @@ def format_limit_amount(val: float) -> str:
     return f"{safe_val:.2f}".rstrip("0").rstrip(".")
 
 
-def format_quota_footer(cost: float, remaining: float, daily_limit: float) -> str:
-    """生成追加在群聊被动回复末尾的积分消耗与剩余额度 Markdown 块"""
+def format_quota_footer(
+    cost: float,
+    remaining: float,
+    daily_limit: float,
+    total_tokens: int = 0,
+) -> str:
+    """生成追加在群聊被动回复末尾的积分消耗、总 Token 数与剩余额度 Markdown 块"""
     cost_str = format_credit_amount(cost)
     rem_str = format_credit_amount(max(0.0, remaining))
     limit_str = format_limit_amount(daily_limit)
-    return f"\n\n> ⚡ 本次消耗 `{cost_str}` 积分 ｜ 今日剩余 `{rem_str} / {limit_str}`"
+    tok_str = f"{max(0, int(total_tokens or 0)):,}"
+    return (
+        f"\n\n> ⚡ 本次消耗 `{cost_str}` 积分（`{tok_str}` Tokens）"
+        f" ｜ 今日剩余 `{rem_str} / {limit_str}`"
+    )
 
 
 def append_quota_footer(
-    text: str, cost: float, remaining: float, daily_limit: float
+    text: str,
+    cost: float,
+    remaining: float,
+    daily_limit: float,
+    total_tokens: int = 0,
 ) -> str:
-    """在回复文本末尾追加积分统计尾巴"""
+    """在回复文本末尾追加积分与 Token 统计尾巴"""
     clean_body = (text or "").rstrip()
-    return clean_body + format_quota_footer(cost, remaining, daily_limit)
+    return clean_body + format_quota_footer(
+        cost, remaining, daily_limit, total_tokens=total_tokens
+    )
 
 
 def strip_quota_footer(text: str) -> str:

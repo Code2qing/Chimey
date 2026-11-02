@@ -355,6 +355,15 @@ async def _settle_usage_and_append_footer(
     )
     total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
     records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
+    total_tokens = int(
+        getattr(resp, "total_tokens", 0)
+        or (
+            int(getattr(resp, "prompt_tokens", 0) or 0)
+            + int(getattr(resp, "completion_tokens", 0) or 0)
+        )
+    )
+    if total_tokens == 0 and records:
+        total_tokens = sum(r.prompt_tokens + r.completion_tokens for r in records)
 
     await _safe_record_usage_list(
         session, l_repo, chat_id, user_id, message_id, records
@@ -371,7 +380,11 @@ async def _settle_usage_and_append_footer(
     used_today = max(used_today, total_credits)
     remaining = max(0.0, float(daily_limit) - used_today)
     return append_quota_footer(
-        clean_reply, cost=total_credits, remaining=remaining, daily_limit=daily_limit
+        clean_reply,
+        cost=total_credits,
+        remaining=remaining,
+        daily_limit=daily_limit,
+        total_tokens=total_tokens,
     )
 
 

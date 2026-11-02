@@ -189,16 +189,21 @@ def test_calculate_credits_without_cache_price_falls_back_to_input_price():
 
 def test_quota_footer_append_and_strip():
     body = "这是机器人的回答正文。"
-    with_footer = append_quota_footer(body, cost=4.2, remaining=995.8, daily_limit=1000)
-    assert "⚡ 本次消耗 `4.20` 积分 ｜ 今日剩余 `995.80 / 1000`" in with_footer
+    with_footer = append_quota_footer(
+        body, cost=4.2, remaining=995.8, daily_limit=1000, total_tokens=1580
+    )
+    assert (
+        "⚡ 本次消耗 `4.20` 积分（`1,580` Tokens） ｜ 今日剩余 `995.80 / 1000`"
+        in with_footer
+    )
     assert strip_quota_footer(with_footer) == body
 
-    # 模拟 Telegram 客户端渲染后去掉了 Markdown > 的纯文本
-    rendered_text = "这是机器人的回答正文。\n\n⚡ 本次消耗 4.20 积分 ｜ 今日剩余 995.80 / 1000"
+    # 模拟 Telegram 客户端渲染后去掉了 Markdown > 与反引号的纯文本
+    rendered_text = "这是机器人的回答正文。\n\n⚡ 本次消耗 4.20 积分（1,580 Tokens） ｜ 今日剩余 995.80 / 1000"
     assert strip_quota_footer(rendered_text) == body
 
     # S4 回归：正文中间引用或介绍积分格式示例、后面仍有正文段落时，绝不能截断误删正文！
-    probe1 = "格式示例：\n> ⚡ 本次消耗 `3.00` 积分 ｜ 今日剩余 `97.00 / 100`\n\n上面是尾巴的样子，后面还有正文段落。"
+    probe1 = "格式示例：\n> ⚡ 本次消耗 `3.00` 积分（`1,200` Tokens） ｜ 今日剩余 `97.00 / 100`\n\n上面是尾巴的样子，后面还有正文段落。"
     assert strip_quota_footer(probe1) == probe1
 
     probe2 = "第一段\n\n⚡ 本次消耗统计口径说明：…积分 ｜ 今日剩余也会展示。\n\n第二段正文。"
@@ -421,10 +426,10 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
     assert rec_kwargs["counts_toward_quota"] is True
     assert rec_kwargs["credits_cost"] == 4.5
 
-    # 2. 验证发给 Telegram 的文本带有积分消耗与剩余额度尾巴
+    # 2. 验证发给 Telegram 的文本带有积分消耗、总 Token 数与剩余额度尾巴
     sent_text = mock_send.call_args.kwargs["text"]
     assert "查询结果如下：一切正常。" in sent_text
-    assert "本次消耗 `4.50` 积分" in sent_text
+    assert "本次消耗 `4.50` 积分（`2,300` Tokens）" in sent_text
     assert "今日剩余 `985.50 / 1000`" in sent_text
 
     # 3. 验证推入 Redis Stream 落库的历史记忆已剥离积分尾巴！
@@ -547,7 +552,7 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     )
     l_repo.upsert_binding.assert_called_with(session, -100123, main_model_id=10)
 
-    # 3. 切换思考档位 (None -> low)
+    # 3. 切换思考档位 (None -> low)，并验证刷新后的面板正文与弹窗提示一致显示为 low
     cb_eff = _make_cb("adm:llmeff:-100123:main")
     await cb_llm_cycle_effort(
         cb_eff, session, chat_repo=c_repo, llm_repository=l_repo
@@ -555,6 +560,9 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     l_repo.upsert_binding.assert_called_with(
         session, -100123, main_reasoning_effort="low"
     )
+    refreshed_text = cb_eff.message.edit_text.call_args.args[0]
+    assert "主模型思考档位</b>：<code>low</code>" in refreshed_text
+    cb_eff.answer.assert_called_with("思考档位：low")
 
     # 4. 恢复默认
     cb_rst = _make_cb("adm:llmreset:-100123")
