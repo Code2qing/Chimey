@@ -1,10 +1,10 @@
 import logging
-import re
 from typing import Any
 
 import litellm
 
 from src.config import settings
+from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
 
 logger = logging.getLogger("memoflow.vision")
 
@@ -16,42 +16,15 @@ VISION_PROMPT = """你是一个专业的群聊多模态视觉解析专家。
 
 输出规范：直接结构化输出分析，切勿添加“好的”、“作为AI”等废话。"""
 
-MULTIMODAL_MODEL_PATTERNS = [
-    r"gpt-5",
-    r"gpt-6",
-    r"claude-4",
-    r"claude-5",
-    r"gemini",
-    r"-vl-",
-    r"vision",
-    r"qwen.*vl",
-]
-
-
-def is_direct_multimodal_supported(model_name: str) -> bool:
-    """判断给定的模型名称是否原生支持直接输入多模态图片"""
-    if not model_name:
-        return False
-    lower_name = model_name.lower()
-    return any(re.search(pat, lower_name) for pat in MULTIMODAL_MODEL_PATTERNS)
-
 
 def resolve_effective_vision_mode(
-    vision_mode: str = settings.VISION_MODE,
-    vision_model: str | None = settings.VISION_MODEL,
-    main_model: str = settings.LLM_MODEL,
+    main_supports_vision: bool = False,
+    has_vision_adapter: bool = False,
 ) -> str:
-    """解析当前生效的视觉处理模式：'direct' | 'adapter' | 'none'"""
-    mode = (vision_mode or "auto").lower()
-    if mode == "direct":
-        return "direct"
-    if mode == "adapter":
-        return "adapter" if vision_model else "none"
-
-    # auto 自动探测模式
-    if vision_model:
+    """根据模型能力标签与是否绑定独立视觉模型自动推导模式：'direct' | 'adapter' | 'none'"""
+    if has_vision_adapter:
         return "adapter"
-    if is_direct_multimodal_supported(main_model):
+    if main_supports_vision:
         return "direct"
     return "none"
 
@@ -71,18 +44,21 @@ class VisionService:
 
     def __init__(
         self,
-        model: str | None = settings.VISION_MODEL,
-        api_base: str | None = settings.VISION_API_BASE,
-        api_key: str | None = settings.VISION_API_KEY,
+        model: str | None = None,
+        api_base: str | None = None,
+        api_key: str | None = None,
         timeout: float = settings.VISION_TIMEOUT,
+        pricing: ModelPricing | None = None,
     ):
         target_model = model or "openai/gpt-6-luna"
         if "/" not in target_model and api_base:
             target_model = f"openai/{target_model}"
         self.model = target_model
         self.api_base = api_base
-        self.api_key = api_key or settings.LLM_API_KEY
+        self.api_key = api_key or ""
         self.timeout = timeout
+        self.pricing = pricing
+        self.last_usage: LLMCallUsage | None = None
 
     def _build_vision_messages(
         self, image_data_url: str, user_query: str | None
@@ -104,7 +80,8 @@ class VisionService:
     async def describe_image(
         self, image_data_url: str, user_query: str | None = None
     ) -> str:
-        """调用独立视觉模型获取图片描述，支持 1 次失败重试，并返回包装好的 <image_content> 标签块"""
+        """调用独立视觉模型获取图片描述，支持 1 次失败重试，并记录本次调用的 Token 与积分消耗"""
+        self.last_usage = None
         messages = self._build_vision_messages(image_data_url, user_query)
         call_kwargs: dict[str, Any] = {
             "model": self.model,
@@ -119,12 +96,22 @@ class VisionService:
         for attempt in range(2):
             try:
                 response = await litellm.acompletion(**call_kwargs)
+                self.last_usage = build_call_usage(
+                    response,
+                    self.pricing,
+                    model_fallback=self.model,
+                    scene="vision",
+                )
                 content = response.choices[0].message.content or ""
                 return format_image_content_block(content)
             except Exception as exc:
                 last_error = exc
                 if attempt == 0:
-                    logger.warning("独立视觉模型第1次调用失败，准备重试 (model=%s): %s", self.model, exc)
+                    logger.warning(
+                        "独立视觉模型第1次调用失败，准备重试 (model=%s): %s",
+                        self.model,
+                        exc,
+                    )
                     continue
 
         logger.warning("独立视觉模型重试后仍解析失败 (model=%s): %s", self.model, last_error)

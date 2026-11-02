@@ -6,7 +6,7 @@ from typing import Any
 
 import litellm
 
-from src.config import settings
+from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
 
 logger = logging.getLogger("memoflow.proactive.scorer")
 
@@ -70,6 +70,7 @@ class ScorerDecision:
     confidence: float
     reason: str
     reply_to_message_id: int | None = None
+    usage: LLMCallUsage | None = None
 
     @property
     def should_intervene(self) -> bool:
@@ -104,18 +105,11 @@ class ProactiveScorer:
         api_base: str | None = None,
         api_key: str | None = None,
         reasoning_effort: str | None = None,
+        pricing: ModelPricing | None = None,
     ):
-        target_model = model or settings.PROACTIVE_LLM_MODEL or settings.LLM_MODEL
-        target_base = (
-            api_base
-            if api_base is not None
-            else (settings.PROACTIVE_LLM_API_BASE or settings.LLM_API_BASE)
-        )
-        target_key = (
-            api_key
-            if api_key is not None
-            else (settings.PROACTIVE_LLM_API_KEY or settings.LLM_API_KEY)
-        )
+        target_model = model or "openai/deepseek-chat"
+        target_base = api_base
+        target_key = api_key or ""
 
         if "/" not in target_model:
             if target_base:
@@ -128,11 +122,9 @@ class ProactiveScorer:
         self.model = target_model
         self.api_base = target_base
         self.api_key = target_key
-        self.reasoning_effort = (
-            reasoning_effort
-            if reasoning_effort is not None
-            else settings.PROACTIVE_LLM_REASONING_EFFORT
-        )
+        self.reasoning_effort = reasoning_effort
+        self.pricing = pricing
+        self.last_usage: LLMCallUsage | None = None
 
     async def evaluate(
         self,
@@ -203,7 +195,15 @@ class ProactiveScorer:
             call_kwargs["reasoning_effort"] = self.reasoning_effort
 
         try:
+            self.last_usage = None
             response = await litellm.acompletion(**call_kwargs)
+            usage = build_call_usage(
+                response,
+                self.pricing,
+                model_fallback=self.model,
+                scene="proactive_scorer",
+            )
+            self.last_usage = usage
             raw_content = response.choices[0].message.content or ""
             data = _extract_json_from_llm(raw_content)
 
@@ -221,6 +221,7 @@ class ProactiveScorer:
                 confidence=float(data.get("confidence", 0.0)),
                 reason=str(data.get("reason", "")),
                 reply_to_message_id=reply_to_id,
+                usage=usage,
             )
         except Exception as e:
             logger.error("Fast LLM 主动交互决策调用异常: %s", e)

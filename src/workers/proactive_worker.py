@@ -15,15 +15,20 @@ from src.config import settings
 from src.db.models import Message
 from src.db.repositories import (
     ChatRepository,
+    LLMRepository,
     MessageRepository,
 )
 from src.db.repositories import (
     chat_repo as default_chat_repo,
 )
 from src.db.repositories import (
+    llm_repo as default_llm_repo,
+)
+from src.db.repositories import (
     message_repo as default_message_repo,
 )
 from src.services.agent import AgentService
+from src.services.billing import LLMCallUsage
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import (
     LLMConfigError,
@@ -55,6 +60,7 @@ class ProactiveWorker:
         memory_service: MemoryService | None = None,
         chat_repo: ChatRepository | None = None,
         message_repo: MessageRepository | None = None,
+        llm_repo: LLMRepository | None = None,
         poll_interval: float = 2.0,
     ):
         self.bot = bot
@@ -62,21 +68,21 @@ class ProactiveWorker:
         self.redis_client = redis_client
         self.state = state_manager or ProactiveStateManager(redis_client)
         self.radar = radar or ProactiveRadar(self.state)
+        self._custom_scorer = scorer is not None
+        self._custom_agent = agent_service is not None
         self.scorer = scorer or ProactiveScorer()
         self.agent_service = agent_service or AgentService()
         self.memory_service = memory_service or MemoryService()
         self.chat_repo = chat_repo or default_chat_repo
         self.message_repo = message_repo or default_message_repo
+        self.llm_repo = llm_repo or default_llm_repo
         self.poll_interval = poll_interval
         self.running = True
 
     def _agent_service_for_cfg(self, cfg: ResolvedLLMConfig) -> AgentService:
-        """按已解析的群 LLM 配置返回 AgentService。
-
-        无按群配置时复用共享实例；有则构造携带相同检索/视觉依赖的按群实例。
-        """
+        """按已解析的群 LLM 配置返回 AgentService。"""
         base = self.agent_service
-        if not cfg.is_custom:
+        if self._custom_agent and not cfg.is_custom:
             return base
         return AgentService(
             model=cfg.model,
@@ -89,11 +95,13 @@ class ProactiveWorker:
             web_search_service=base.web_search_service,
             vision_service=cfg.vision.service if cfg.vision else base.vision_service,
             vision_mode=cfg.vision.mode if cfg.vision else None,
+            supports_vision=cfg.supports_vision,
+            pricing=cfg.pricing,
         )
 
     def _scorer_for_cfg(self, cfg: ResolvedLLMConfig) -> ProactiveScorer:
-        """按已解析的群 LLM 配置返回打分器；无按群打分配置时复用共享实例"""
-        if not cfg.scorer.is_custom:
+        """按已解析的群 LLM 配置返回打分器"""
+        if self._custom_scorer and not cfg.scorer.is_custom:
             return self.scorer
         s = cfg.scorer
         return ProactiveScorer(
@@ -101,7 +109,40 @@ class ProactiveWorker:
             api_base=s.api_base,
             api_key=s.api_key,
             reasoning_effort=s.reasoning_effort,
+            pricing=s.pricing,
         )
+
+    async def _log_proactive_usage(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        user_id: int | None,
+        message_id: int | None,
+        scene: str,
+        records: list[LLMCallUsage],
+    ) -> None:
+        """将主动讨论产生的 Token 消耗写入数据库账本（counts_toward_quota=False，不扣减群友每日额度）"""
+        if not records:
+            return
+        try:
+            for rec in records:
+                await self.llm_repo.record_usage(
+                    session=session,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    message_id=message_id,
+                    scene=scene,
+                    counts_toward_quota=False,
+                    provider_name=rec.provider_name,
+                    model_key=rec.model_key,
+                    prompt_tokens=rec.prompt_tokens,
+                    cached_tokens=rec.cached_tokens,
+                    completion_tokens=rec.completion_tokens,
+                    credits_cost=rec.credits_cost,
+                )
+            await session.commit()
+        except Exception as exc:
+            logger.warning("记录主动交互 Token 流水失败 (chat=%s): %s", chat_id, exc)
 
     async def _check_if_already_answered(
         self,
@@ -280,6 +321,11 @@ class ProactiveWorker:
             target_text=None if is_hot_velocity else text,
             target_message_id=None if is_hot_velocity else message_id,
         )
+        s_usage = getattr(decision, "usage", None)
+        if isinstance(s_usage, LLMCallUsage):
+            await self._log_proactive_usage(
+                session, chat_id, user_id, message_id, "proactive_scorer", [s_usage]
+            )
 
         if not decision.should_intervene:
             logger.info(
@@ -425,6 +471,12 @@ class ProactiveWorker:
                 "群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", chat_id, message_id
             )
             return False
+
+        chat_records = list(getattr(reply_content, "usage_records", None) or [])
+        if chat_records:
+            await self._log_proactive_usage(
+                session, chat_id, user_id, message_id, "proactive_chat", chat_records
+            )
 
         # 解析消息跳转链接
         reply_content = resolve_telegram_message_links(

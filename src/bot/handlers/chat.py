@@ -19,15 +19,24 @@ from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import (
     ChatRepository,
+    LLMRepository,
     MessageRepository,
 )
 from src.db.repositories import (
     chat_repo as default_chat_repo,
 )
 from src.db.repositories import (
+    llm_repo as default_llm_repo,
+)
+from src.db.repositories import (
     message_repo as default_message_repo,
 )
 from src.services.agent import AgentService
+from src.services.billing import (
+    DEFAULT_DAILY_CREDITS_LIMIT,
+    LLMCallUsage,
+    append_quota_footer,
+)
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.memory import MemoryService
@@ -286,6 +295,50 @@ async def handle_inactive_group_prompt(
         pass
 
 
+async def _settle_usage_and_append_footer(
+    session: AsyncSession,
+    l_repo: LLMRepository,
+    chat_id: int,
+    user_id: int | None,
+    message_id: int,
+    timezone_str: str,
+    daily_limit: float,
+    reply_obj: Any,
+    agt_svc: Any,
+    clean_reply: str,
+) -> str:
+    """持久化本次问答的 Token 消耗流水，并返回附带积分尾巴的展示文本"""
+    resp = reply_obj if hasattr(reply_obj, "usage_records") else getattr(agt_svc, "last_response", None)
+    total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
+    records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
+
+    if records:
+        for rec in records:
+            await l_repo.record_usage(
+                session=session,
+                chat_id=chat_id,
+                user_id=user_id,
+                message_id=message_id,
+                scene=rec.scene or "agent_chat",
+                counts_toward_quota=True,
+                provider_name=rec.provider_name,
+                model_key=rec.model_key,
+                prompt_tokens=rec.prompt_tokens,
+                cached_tokens=rec.cached_tokens,
+                completion_tokens=rec.completion_tokens,
+                credits_cost=rec.credits_cost,
+            )
+        await session.commit()
+
+    raw_used = await l_repo.get_daily_quota_used(session, chat_id, timezone_str)
+    used_today = float(raw_used) if isinstance(raw_used, (int, float)) else total_credits
+    used_today = max(used_today, total_credits)
+    remaining = max(0.0, float(daily_limit) - used_today)
+    return append_quota_footer(
+        clean_reply, cost=total_credits, remaining=remaining, daily_limit=daily_limit
+    )
+
+
 @chat_router.message(BotInvocationFilter())
 @empty_query_short_circuit()
 @rate_limit_and_lock()
@@ -295,6 +348,7 @@ async def handle_agent_chat(
     agent_service: AgentService | None = None,
     memory_service: MemoryService | None = None,
     chat_repo: ChatRepository | None = None,
+    llm_repo: LLMRepository | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """核心智能体问答处理器（空消息已被 @empty_query_short_circuit 拦截；已通过 @rate_limit_and_lock 守卫，进入函数时已获得信号量 permit 且在限流阈值内）
@@ -376,6 +430,8 @@ async def handle_agent_chat(
         reasoning_effort=llm_cfg.reasoning_effort,
         vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
         vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
+        supports_vision=llm_cfg.supports_vision,
+        pricing=llm_cfg.pricing,
     )
 
     # 递归装配工作记忆（最近流水 + 回复溯源树，剔除当前提问并透传 bot_id 精准区分角色）
@@ -390,6 +446,13 @@ async def handle_agent_chat(
 
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Unknown") if sender else None
+    sender_id = sender.id if sender else None
+    raw_limit = getattr(chat_record, "agent_daily_limit", None) if chat_record else None
+    daily_limit = (
+        float(raw_limit)
+        if isinstance(raw_limit, (int, float))
+        else DEFAULT_DAILY_CREDITS_LIMIT
+    )
 
     # 启动 Typing 异步保活任务
     typing_task = asyncio.create_task(_keep_typing_alive(bot, chat_id))
@@ -423,16 +486,29 @@ async def handle_agent_chat(
             raise
 
         # 解析消息占位符 (msg:12345) 为真实的 Telegram 消息跳转链接
-        reply_content = resolve_telegram_message_links(
-            text=reply_content,
+        clean_reply = resolve_telegram_message_links(
+            text=str(reply_content),
             chat_id=chat_id,
             chat_username=message.chat.username,
+        )
+        l_repo = llm_repo or default_llm_repo
+        display_reply = await _settle_usage_and_append_footer(
+            session=session,
+            l_repo=l_repo,
+            chat_id=chat_id,
+            user_id=sender_id,
+            message_id=message.message_id,
+            timezone_str=timezone_str,
+            daily_limit=daily_limit,
+            reply_obj=reply_content,
+            agt_svc=agt_svc,
+            clean_reply=clean_reply,
         )
 
         sent_messages = await safe_send_message(
             bot=bot,
             chat_id=chat_id,
-            text=reply_content,
+            text=display_reply,
             reply_to_message_id=message.message_id,
             parse_mode="HTML",
         )

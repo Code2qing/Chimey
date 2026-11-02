@@ -516,7 +516,7 @@ async def test_agent_direct_multimodal_image():
     resp = _make_text_response("我看到了一只猫。")
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call:
-        agent = AgentService(model="gpt-6-luna")
+        agent = AgentService(model="gpt-6-luna", supports_vision=True)
         reply = await agent.chat(
             session=mock_session,
             chat_id=123,

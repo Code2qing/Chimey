@@ -107,16 +107,20 @@ async def test_agent_execution_guard_semaphore_released_on_exit(fake_redis):
 
 @pytest.mark.asyncio
 async def test_agent_execution_guard_daily_limit(fake_redis):
-    """群级 24h 窗口：daily_limit=1 时第二次被拒"""
+    """群级每日积分限额：daily_used < daily_limit 时放行，daily_used >= daily_limit 时被拒"""
     chat_id = 123
-    guard1 = AgentExecutionGuard(fake_redis, chat_id, 456, daily_limit=1)
-    guard2 = AgentExecutionGuard(fake_redis, chat_id, 789, daily_limit=1)
+    guard1 = AgentExecutionGuard(
+        fake_redis, chat_id, 456, daily_limit=100.0, daily_used=95.5
+    )
+    guard2 = AgentExecutionGuard(
+        fake_redis, chat_id, 789, daily_limit=100.0, daily_used=100.0
+    )
 
     async with guard1:
         assert guard1.allowed is True
     async with guard2:
         assert guard2.allowed is False
-        assert "24 小时内问答次数已达上限" in guard2.reject_reason
+        assert "今日积分额度已用尽" in guard2.reject_reason
 
 
 @pytest.mark.asyncio
@@ -125,7 +129,7 @@ async def test_agent_execution_guard_daily_limit_zero_disables(fake_redis):
     guard = AgentExecutionGuard(fake_redis, 123, 456, daily_limit=0)
     async with guard:
         assert guard.allowed is False
-        assert "24 小时内问答次数已达上限" in guard.reject_reason
+        assert "今日积分额度已用尽" in guard.reject_reason
 
 
 @pytest.mark.asyncio
@@ -185,9 +189,9 @@ async def test_agent_execution_guard_rollback_on_semaphore_rejected(fake_redis):
 
 @pytest.mark.asyncio
 async def test_resolve_chat_flow_control_defaults():
-    """无 session 时回退默认值 (2, 60, 5, 600)"""
+    """无 session 时回退默认值 (2, 1000.0, 5, 600)"""
     max_c, daily, u_count, u_window = await _resolve_chat_flow_control({}, 123)
-    assert (max_c, daily, u_count, u_window) == (2, 60, 5, 600)
+    assert (max_c, daily, u_count, u_window) == (2, 1000.0, 5, 600)
 
 
 @pytest.mark.asyncio
@@ -235,7 +239,7 @@ async def test_resolve_chat_flow_control_db_error_fail_open():
     max_c, daily, u_count, u_window = await _resolve_chat_flow_control(
         {"session": MagicMock(), "chat_repo": repo}, 123
     )
-    assert (max_c, daily, u_count, u_window) == (2, 60, 5, 600)
+    assert (max_c, daily, u_count, u_window) == (2, 1000.0, 5, 600)
 
 
 @pytest.mark.asyncio
@@ -284,20 +288,22 @@ async def test_rate_limit_and_lock_decorator_rejected(fake_redis):
 
 @pytest.mark.asyncio
 async def test_get_flow_control_stats(fake_redis):
-    """流控实时统计：并发占用与 24h 已用计数准确"""
+    """流控实时统计：并发占用与今日已用积分准确"""
     from src.bot.utils.throttler import get_flow_control_stats
 
     chat_id = -100999
-    # 模拟 1 个在用 permit（未过期）+ 1 个已过期 permit
     now = time.time()
     await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now + 60}:tok1": now + 60})
     await fake_redis.zadd(f"tg:sem:chat:{chat_id}", {f"{now - 10}:tok0": now - 10})
-    # 模拟 24h 窗口内 2 次 + 窗口外 1 次
-    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 100}:m1": now - 100})
-    await fake_redis.zadd(f"tg:ratelimit:daily:{chat_id}", {f"{now - 200}:m2": now - 200})
-    await fake_redis.zadd(
-        f"tg:ratelimit:daily:{chat_id}", {f"{now - 90000}:m0": now - 90000}
-    )
 
-    stats = await get_flow_control_stats(fake_redis, chat_id)
-    assert stats == {"sem_in_use": 1, "daily_used": 2}
+    mock_llm_repo = AsyncMock()
+    mock_llm_repo.get_daily_quota_used.return_value = 18.5
+
+    stats = await get_flow_control_stats(
+        fake_redis,
+        chat_id,
+        session=AsyncMock(),
+        timezone_str="Asia/Shanghai",
+        llm_repository=mock_llm_repo,
+    )
+    assert stats == {"sem_in_use": 1, "daily_used": 18.5}

@@ -1,4 +1,4 @@
-"""管理员面板常量：时区预设、主动讨论模式、高级配置项定义。"""
+"""管理员面板常量：时区预设、主动讨论模式、流控配置项、供应商与模型输入提示定义。"""
 
 import re
 
@@ -47,62 +47,54 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
 
 QUIET_HOURS_RE = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
 
-# 按群 LLM 配置项：面板键名 -> (显示名, 输入提示)
-# 主配置 model/api_key/api_base 整套必填；视觉为可选子集（vision_model 为空 = 继承全局）
-LLM_CONFIG_FIELDS: dict[str, tuple[str, str]] = {
-    "model": (
-        "主模型",
-        "请输入模型名，如 `openai/deepseek-chat`（必填）",
+# 角色槽位名称映射
+LLM_SLOT_LABELS: dict[str, str] = {
+    "main": "主问答模型",
+    "scorer": "意愿打分模型",
+    "vision": "视觉转写模型",
+}
+
+# 供应商与模型管理面板的文本输入提示：键名 -> (显示名, 输入提示)
+LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
+    "add_provider": (
+        "新增模型供应商",
+        "请按 **3 行** 发送供应商信息（包含 Key，发送后本条消息将自动删除）：\n"
+        "第 1 行：供应商名称（如 `DeepSeek`）\n"
+        "第 2 行：API Base（如 `https://api.deepseek.com/v1`）\n"
+        "第 3 行：API Key（如 `sk-xxx`）",
     ),
-    "api_key": (
-        "API Key",
-        "请输入该群专用的 API Key（必填；私聊发送，发送后自动删除该消息，面板仅显示掩码）",
+    "edit_provider_name": (
+        "修改供应商名称",
+        "请输入新的供应商显示名称（如 `DeepSeek 官方`）：",
     ),
-    "api_base": (
-        "API Base",
-        "请输入兼容 OpenAI 协议的地址，如 `https://api.deepseek.com/v1`（必填）",
+    "edit_provider_base": (
+        "修改 API Base",
+        "请输入兼容 OpenAI 协议的接口地址（必须以 `http://` 或 `https://` 开头）：",
     ),
-    "reasoning_effort": (
-        "思考等级",
-        "请输入 `low` / `medium` / `high`，发送 `-` 则关闭（选填）",
+    "edit_provider_key": (
+        "更换 API Key",
+        "请输入新的 API Key（私聊发送后将自动删除该消息）：",
     ),
-    "vision_mode": (
-        "视觉模式",
-        "请输入 `auto` / `direct` / `adapter`，发送 `-` 则恢复 auto（选填）。\n"
-        "`direct` 可单独设置：强制主模型直接看图（请确认主模型支持多模态）；\n"
-        "`adapter` 需要配合视觉三件套使用",
+    "add_model": (
+        "新增模型",
+        "请输入模型标识 `model_key`（如 `deepseek-chat`），\n"
+        "或用 `|` 同时指定显示名称：`deepseek-chat | DeepSeek-V3`",
     ),
-    "vision_model": (
-        "视觉模型",
-        "留空=视觉继承全局；一旦填写则视觉 Key/Base 必填（选填，发送 `-` 清除）",
+    "edit_model_name": (
+        "修改模型显示名称",
+        "请输入新的模型显示名称（如 `DeepSeek-V3`）：",
     ),
-    "vision_api_key": (
-        "视觉 Key",
-        "留空=视觉继承全局（选填，发送 `-` 清除；私聊发送后自动删除该消息）",
+    "edit_model_input_price": (
+        "常规输入单价 (积分/1M Tokens)",
+        "请输入常规输入每百万 Token 消耗的积分（非负数字，如 `2000`）：",
     ),
-    "vision_api_base": (
-        "视觉 Base",
-        "视觉已配置时必填；留空=视觉继承全局（选填，发送 `-` 清除）",
+    "edit_model_cache_price": (
+        "缓存命中输入单价 (积分/1M Tokens)",
+        "请输入缓存命中输入每百万 Token 消耗的积分（非负数字，如 `500`；发送 `-` 则与常规输入同价）：",
     ),
-    "vision_timeout": (
-        "视觉超时(秒)",
-        "请输入正数，留空=30（选填，发送 `-` 恢复默认）",
-    ),
-    "scorer_model": (
-        "打分模型",
-        "留空=继承（全局 PROACTIVE_LLM_MODEL → 本群主模型）；一旦填写则打分 Key/Base 必填（选填，发送 `-` 清除）",
-    ),
-    "scorer_api_key": (
-        "打分 Key",
-        "留空=继承（选填，发送 `-` 清除；私聊发送后自动删除该消息）",
-    ),
-    "scorer_api_base": (
-        "打分 Base",
-        "留空=继承（选填，发送 `-` 清除）",
-    ),
-    "scorer_reasoning_effort": (
-        "打分思考等级",
-        "请输入 `low` / `medium` / `high`，发送 `-` 则关闭（选填）",
+    "edit_model_output_price": (
+        "输出单价 (积分/1M Tokens)",
+        "请输入输出每百万 Token 消耗的积分（非负数字，如 `8000`）：",
     ),
 }
 
@@ -115,8 +107,8 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     ),
     "daily_limit": (
         "agent_daily_limit",
-        "24h 问答上限",
-        "请输入该群 24 小时内问答上限次数（整数，默认 60；填 0 则禁用本群问答）",
+        "每日积分限额",
+        "请输入该群每日积分额度上限（非负数字，默认 1000，按群时区每日 00:00 重置；填 0 则禁用本群问答）",
     ),
     "user_rate_limit_count": (
         "agent_user_rate_limit_count",

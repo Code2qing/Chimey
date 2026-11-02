@@ -35,3 +35,13 @@ def format_datetime_for_chat(dt: datetime, timezone_str: str) -> str:
 
     local_dt = dt.astimezone(chat_tz)
     return local_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_chat_today_start(
+    timezone_str: str | None = "Asia/Shanghai",
+    now: datetime | None = None,
+) -> datetime:
+    """获取群本地时区当日 00:00:00 的带时区 datetime"""
+    tz = get_safe_zone_info(timezone_str or "Asia/Shanghai")
+    base_now = now.astimezone(tz) if now is not None else datetime.now(tz)
+    return base_now.replace(hour=0, minute=0, second=0, microsecond=0)

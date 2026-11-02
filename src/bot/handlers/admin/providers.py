@@ -1,0 +1,347 @@
+"""超管私聊控制台：🌐 模型供应商与模型注册表（能力标签、三档积分定价、连通性测试）回调处理器。"""
+
+from aiogram import F
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.bot.filters.admin import SuperAdminFilter
+from src.bot.handlers.admin import admin_router
+from src.bot.states import AdminPanelInputState
+from src.db.repositories.llm import LLMRepository
+from src.db.repositories.llm import llm_repo as default_llm_repo
+from src.services.billing import GLOBAL_CONFIG_CHAT_ID
+from src.services.llm_config import (
+    LLMConfigError,
+    LLMConfigValidationError,
+    decrypt_api_key,
+    test_llm_triple,
+)
+
+from .consts import LLM_HUB_INPUT_FIELDS
+from .llm_keyboards import (
+    _build_llmhub_keyboard,
+    _build_model_keyboard,
+    _build_provider_keyboard,
+    _render_llmhub_text,
+    _render_model_text,
+    _render_provider_text,
+)
+from .provider_inputs import handle_llm_hub_input
+from .utils import _edit_panel
+
+__all__ = ["_refresh_llmhub_panel", "handle_llm_hub_input"]
+
+
+async def _refresh_llmhub_panel(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    repo: LLMRepository,
+    prefix: str = "",
+) -> None:
+    global_cfg = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+    providers = await repo.list_providers(session)
+    text = _render_llmhub_text(global_cfg, providers)
+    if prefix:
+        text = f"{prefix}\n\n{text}"
+    await _edit_panel(callback, text, _build_llmhub_keyboard(global_cfg, providers))
+
+
+@admin_router.callback_query(F.data == "adm:llmhub", SuperAdminFilter())
+async def cb_llm_hub(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """进入「🌐 模型与供应商管理」总览面板"""
+    await state.clear()
+    repo = llm_repository or default_llm_repo
+    await _refresh_llmhub_panel(callback, session, repo)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == "adm:provadd", SuperAdminFilter())
+async def cb_provider_add_start(callback: CallbackQuery, state: FSMContext) -> None:
+    """进入新增供应商文本输入状态"""
+    label, hint = LLM_HUB_INPUT_FIELDS["add_provider"]
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_config_value)
+    await state.update_data(config_scope="llm_hub", config_key="add_provider")
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 返回", callback_data="adm:llmhub")]
+        ]
+    )
+    await _edit_panel(callback, f"🏢 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:prov:"), SuperAdminFilter())
+async def cb_provider_detail(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """查看单个供应商详情及旗下模型列表"""
+    await state.clear()
+    try:
+        provider_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    provider = await repo.get_provider(session, provider_id)
+    if not provider:
+        await callback.answer("供应商不存在", show_alert=True)
+        return
+    await _edit_panel(
+        callback, _render_provider_text(provider), _build_provider_keyboard(provider)
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:provedit:"), SuperAdminFilter())
+async def cb_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
+    """进入修改供应商名称 / API Base / API Key 的输入状态"""
+    parts = callback.data.split(":", 3)
+    if len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    try:
+        provider_id = int(parts[2])
+    except ValueError:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    key = parts[3]
+    label, hint = LLM_HUB_INPUT_FIELDS[key]
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_config_value)
+    await state.update_data(
+        config_scope="llm_hub", config_key=key, provider_id=provider_id
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔙 返回供应商", callback_data=f"adm:prov:{provider_id}"
+                )
+            ]
+        ]
+    )
+    await _edit_panel(callback, f"🏢 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:provdel:"), SuperAdminFilter())
+async def cb_provider_delete(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """删除供应商（级联清理旗下模型并自动解绑槽位）"""
+    await state.clear()
+    try:
+        provider_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    deleted = await repo.delete_provider(session, provider_id)
+    await session.commit()
+    msg = "🗑️ 供应商已删除。" if deleted else "供应商不存在。"
+    await _refresh_llmhub_panel(callback, session, repo, prefix=msg)
+    await callback.answer(msg)
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdladd:"), SuperAdminFilter())
+async def cb_model_add_start(callback: CallbackQuery, state: FSMContext) -> None:
+    """进入在某供应商下新增模型的输入状态"""
+    try:
+        provider_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    label, hint = LLM_HUB_INPUT_FIELDS["add_model"]
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_config_value)
+    await state.update_data(
+        config_scope="llm_hub", config_key="add_model", provider_id=provider_id
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔙 返回供应商", callback_data=f"adm:prov:{provider_id}"
+                )
+            ]
+        ]
+    )
+    await _edit_panel(callback, f"🤖 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdl:"), SuperAdminFilter())
+async def cb_model_detail(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """查看单个模型详情、能力开关与积分定价"""
+    await state.clear()
+    try:
+        model_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    model = await repo.get_model(session, model_id)
+    if not model:
+        await callback.answer("模型不存在", show_alert=True)
+        return
+    await _edit_panel(
+        callback, _render_model_text(model), _build_model_keyboard(model)
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdltog:"), SuperAdminFilter())
+async def cb_model_toggle(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """一键切换模型的多模态支持 (vision) 或思考档位支持 (reasoning)"""
+    parts = callback.data.split(":", 3)
+    if len(parts) < 4 or parts[3] not in ("vision", "reasoning"):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    try:
+        model_id = int(parts[2])
+    except ValueError:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    model = await repo.get_model(session, model_id)
+    if not model:
+        await callback.answer("模型不存在", show_alert=True)
+        return
+    if parts[3] == "vision":
+        await repo.update_model(
+            session, model_id, supports_vision=not model.supports_vision
+        )
+    else:
+        await repo.update_model(
+            session, model_id, supports_reasoning=not model.supports_reasoning
+        )
+    await session.commit()
+    updated = await repo.get_model(session, model_id)
+    if updated:
+        await _edit_panel(
+            callback, _render_model_text(updated), _build_model_keyboard(updated)
+        )
+    await callback.answer("已更新模型能力")
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdledit:"), SuperAdminFilter())
+async def cb_model_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
+    """进入修改模型显示名称或三档积分单价的输入状态"""
+    parts = callback.data.split(":", 3)
+    if len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    try:
+        model_id = int(parts[2])
+    except ValueError:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    key = parts[3]
+    label, hint = LLM_HUB_INPUT_FIELDS[key]
+    await state.clear()
+    await state.set_state(AdminPanelInputState.waiting_config_value)
+    await state.update_data(
+        config_scope="llm_hub", config_key=key, model_id=model_id
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔙 返回模型详情", callback_data=f"adm:mdl:{model_id}"
+                )
+            ]
+        ]
+    )
+    await _edit_panel(callback, f"🤖 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdltest:"), SuperAdminFilter())
+async def cb_model_test(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """发起 1 token ping 测试验证模型与供应商连通性"""
+    try:
+        model_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    model = await repo.get_model(session, model_id)
+    if not model or not model.provider:
+        await callback.answer("模型或供应商不存在", show_alert=True)
+        return
+    await callback.answer()
+    base_text = _render_model_text(model)
+    kb = _build_model_keyboard(model)
+    await _edit_panel(callback, f"⏳ 正在测试连通性…\n\n{base_text}", kb)
+    try:
+        api_key = decrypt_api_key(model.provider.api_key_enc)
+        await test_llm_triple(
+            model.model_key, api_key, model.provider.api_base, model.display_name
+        )
+        await _edit_panel(callback, f"✅ 连通性测试通过！\n\n{base_text}", kb)
+    except (LLMConfigError, LLMConfigValidationError) as exc:
+        await _edit_panel(callback, f"❌ {exc}\n\n{base_text}", kb)
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdldel:"), SuperAdminFilter())
+async def cb_model_delete(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """删除模型并返回所属供应商详情页"""
+    await state.clear()
+    try:
+        model_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    model = await repo.get_model(session, model_id)
+    if not model:
+        await callback.answer("模型不存在", show_alert=True)
+        return
+    provider_id = model.provider_id
+    await repo.delete_model(session, model_id)
+    await session.commit()
+    provider = await repo.get_provider(session, provider_id)
+    await callback.answer("🗑️ 模型已删除")
+    if provider:
+        await _edit_panel(
+            callback,
+            "🗑️ 模型已删除。\n\n" + _render_provider_text(provider),
+            _build_provider_keyboard(provider),
+        )
+    else:
+        await _refresh_llmhub_panel(callback, session, repo)

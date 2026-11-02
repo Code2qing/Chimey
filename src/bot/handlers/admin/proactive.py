@@ -19,12 +19,12 @@ from src.services.proactive.state import ProactiveStateManager
 from .consts import (
     ADVANCED_CONFIG_ITEMS,
     AGENT_FLOW_CONTROL_ITEMS,
-    LLM_CONFIG_FIELDS,
+    LLM_HUB_INPUT_FIELDS,
     PROACTIVE_MODES,
     QUIET_HOURS_RE,
 )
 from .keyboards import _build_cfgmenu_keyboard, _build_flowctl_keyboard, _refresh_chat_menu
-from .llmconfig import handle_llm_field_input
+from .providers import handle_llm_hub_input
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
 
@@ -158,7 +158,7 @@ async def cb_advanced_config_input(
 
 
 def _parse_config_value(key: str, raw: str):
-    """解析高级配置输入值；返回 (ok, 值或错误信息)。"""
+    """解析高级配置或流控输入值；返回 (ok, 值或错误信息)。"""
     raw = raw.strip()
     if key == "quiet_hours":
         if raw in ("无", "none", "None", "NONE", ""):
@@ -166,6 +166,14 @@ def _parse_config_value(key: str, raw: str):
         if QUIET_HOURS_RE.match(raw):
             return True, raw
         return False, "格式错误，应为 `HH:MM-HH:MM`（如 01:00-08:00）或发送 “无” 清除"
+    if key == "daily_limit":
+        try:
+            f_val = float(raw)
+        except ValueError:
+            return False, "请输入非负数字"
+        if f_val < 0:
+            return False, "请输入非负数字"
+        return True, int(f_val) if f_val.is_integer() else f_val
     try:
         val = int(raw)
     except ValueError:
@@ -193,13 +201,12 @@ async def handle_config_value_input(
     chat_id = data.get("panel_chat_id")
     key = data.get("config_key")
     scope = data.get("config_scope", "proactive")
-    if scope == "llm_config":
-        # 按群 LLM 配置走草稿模式，由 llmconfig 模块处理
-        if not chat_id or key not in LLM_CONFIG_FIELDS:
+    if scope == "llm_hub":
+        if key not in LLM_HUB_INPUT_FIELDS:
             await state.clear()
             await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
             return
-        await handle_llm_field_input(message, state, session, chat_id, key, chat_repo)
+        await handle_llm_hub_input(message, state, session)
         return
     items = AGENT_FLOW_CONTROL_ITEMS if scope == "agent_flow" else ADVANCED_CONFIG_ITEMS
 
