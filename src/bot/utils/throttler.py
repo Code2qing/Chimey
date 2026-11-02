@@ -164,7 +164,7 @@ class AgentExecutionGuard:
         max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         daily_limit: float = DEFAULT_DAILY_LIMIT,
         daily_used: float = 0.0,
-        daily_question_limit: int = 0,
+        daily_question_limit: int = DEFAULT_DAILY_QUESTION_LIMIT,
         timezone_str: str = DEFAULT_TIMEZONE,
     ):
         self.redis = redis_client
@@ -183,8 +183,15 @@ class AgentExecutionGuard:
             float(daily_limit if daily_limit is not None else DEFAULT_DAILY_LIMIT),
         )
         self.daily_used = max(0.0, float(daily_used or 0.0))
-        # 每日问答次数保底：<= 0 表示不限（不计数）；与积分限额并行生效
-        self.daily_question_limit = int(daily_question_limit or 0)
+        # 每日问答次数保底：与积分限额同口径，0 = 禁用问答；不限请设大额
+        self.daily_question_limit = max(
+            0,
+            int(
+                daily_question_limit
+                if daily_question_limit is not None
+                else DEFAULT_DAILY_QUESTION_LIMIT
+            ),
+        )
         self.timezone_str = (
             timezone_str if isinstance(timezone_str, str) and timezone_str else DEFAULT_TIMEZONE
         )
@@ -276,7 +283,12 @@ class AgentExecutionGuard:
             )
             return self
 
-        if self.daily_question_limit > 0 and not await self._reserve_daily_question():
+        if self.daily_question_limit <= 0:
+            self.allowed = False
+            self.reject_reason = "本群今日问答次数已设为 0（已禁用问答）。"
+            return self
+
+        if not await self._reserve_daily_question():
             self.allowed = False
             self.reject_reason = (
                 f"本群今日问答次数已达上限（{self.daily_question_limit} 次，每日 00:00 重置），请明日再试。"

@@ -113,7 +113,7 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     "daily_question_limit": (
         "agent_daily_question_limit",
         "每日问答次数上限",
-        "请输入该群每日问答次数上限（非负整数，默认 200，按群时区每日 00:00 重置；填 0 表示不限）",
+        "请输入该群每日问答次数上限（非负整数，默认 200，按群时区每日 00:00 重置；填 0 则禁用本群问答）",
     ),
     "user_rate_limit_count": (
         "agent_user_rate_limit_count",

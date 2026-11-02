@@ -157,13 +157,12 @@ async def test_agent_execution_guard_daily_question_limit(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_agent_execution_guard_daily_question_unlimited(fake_redis):
-    """daily_question_limit=0 表示不限：不计数、永不因次数被拒"""
-    chat_id = 123
-    for uid in (456, 789, 999, 111):
-        guard = AgentExecutionGuard(fake_redis, chat_id, uid, daily_question_limit=0)
-        async with guard:
-            assert guard.allowed is True
+async def test_agent_execution_guard_daily_question_zero_disables(fake_redis):
+    """daily_question_limit=0 表示禁用问答（与积分限额同口径）：直接拒绝且不计数"""
+    guard = AgentExecutionGuard(fake_redis, 123, 456, daily_question_limit=0)
+    async with guard:
+        assert guard.allowed is False
+        assert "已禁用问答" in guard.reject_reason
     assert not any(k.startswith("tg:dailycount:") for k in fake_redis.data)
 
 
