@@ -29,7 +29,10 @@ DEFAULT_DAILY_QUESTION_LIMIT = 200
 DEFAULT_USER_RATE_LIMIT_COUNT = 5
 DEFAULT_USER_RATE_LIMIT_WINDOW = 600
 DEFAULT_TIMEZONE = "Asia/Shanghai"
-SEMAPHORE_TTL_SECONDS = 60
+# 信号量 permit 与 In-flight 锁共用 TTL：单次问答（多轮迭代 + 推理模型）常超过 60s，
+# 60s 会在请求中途过期、保护静默失效；先放宽到 300s 覆盖绝大多数问答，
+# 代价是 worker 崩溃未释放时锁最长 5 分钟后才自动回收（fail-open 取舍）。
+SEMAPHORE_TTL_SECONDS = 300
 
 # Lua: 信号量占用（原子：清过期 permit → 计数 → 未满则占用）
 _SEM_ACQUIRE_SCRIPT = """
