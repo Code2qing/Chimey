@@ -43,6 +43,7 @@ class LLMRepository:
             select(LLMProvider)
             .options(selectinload(LLMProvider.models))
             .where(LLMProvider.id == provider_id)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
@@ -105,6 +106,7 @@ class LLMRepository:
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
             .where(LLMModel.id == model_id)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
@@ -164,6 +166,7 @@ class LLMRepository:
             select(ChatLLMConfig)
             .options(*_binding_load_options())
             .where(ChatLLMConfig.chat_id == chat_id)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
@@ -177,6 +180,7 @@ class LLMRepository:
             select(ChatLLMConfig)
             .options(*_binding_load_options())
             .where(ChatLLMConfig.chat_id.in_(ids))
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         rows = {r.chat_id: r for r in res.scalars().all()}
@@ -201,9 +205,13 @@ class LLMRepository:
                 set_=filtered if filtered else {"chat_id": chat_id},
             )
             .returning(ChatLLMConfig)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
-        return res.scalar_one()
+        row = res.scalar_one()
+        for k, v in filtered.items():
+            setattr(row, k, v)
+        return row
 
     async def delete_binding(self, session: AsyncSession, chat_id: int) -> bool:
         stmt = delete(ChatLLMConfig).where(ChatLLMConfig.chat_id == chat_id)

@@ -20,6 +20,7 @@ def _render_llmhub_text(
     """渲染全局「🌐 模型与供应商管理」首页文本"""
     main_m = global_cfg.main_model if global_cfg else None
     scorer_m = global_cfg.scorer_model if global_cfg else None
+    eff_scorer_m = scorer_m or main_m
     vision_m = global_cfg.vision_model if global_cfg else None
     main_eff = (global_cfg.main_reasoning_effort if global_cfg else None) or "关闭"
     scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or "关闭"
@@ -31,7 +32,7 @@ def _render_llmhub_text(
         f"- 主问答模型：{_format_model_tag(main_m)}",
         f"- 主模型思考档位：`{main_eff if (main_m and main_m.supports_reasoning) else '不支持/关闭'}`",
         f"- 意愿打分模型：{_format_model_tag(scorer_m, '跟随主模型')}",
-        f"- 打分思考档位：`{scorer_eff if (scorer_m and scorer_m.supports_reasoning) else '不支持/关闭'}`",
+        f"- 打分思考档位：`{scorer_eff if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}`",
         f"- 视觉转写模型：{_format_model_tag(vision_m, '自动(主模型直连或未配)')}\n",
         f"🏢 **已注册供应商**：`{len(providers)}` 个 ｜ **模型总数**：`{total_models}` 个",
     ]
