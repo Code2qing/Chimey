@@ -20,9 +20,15 @@ VISION_PROMPT = """你是一个专业的群聊多模态视觉解析专家。
 def resolve_effective_vision_mode(
     main_supports_vision: bool = False,
     has_vision_adapter: bool = False,
+    vision_is_same_as_main: bool = False,
 ) -> str:
-    """根据模型能力标签与是否绑定独立视觉模型自动推导模式：'direct' | 'adapter' | 'none'"""
-    if has_vision_adapter:
+    """根据模型能力标签与是否绑定独立视觉模型自动推导模式：'direct' | 'adapter' | 'none'
+
+    - 若配置了独立视觉模型，且（主模型不支持多模态 或 视觉模型不同于主模型）-> 'adapter'
+    - 若主模型原生支持多模态 -> 'direct'
+    - 否则 -> 'none'
+    """
+    if has_vision_adapter and (not main_supports_vision or not vision_is_same_as_main):
         return "adapter"
     if main_supports_vision:
         return "direct"
@@ -100,7 +106,7 @@ class VisionService:
                     response,
                     self.pricing,
                     model_fallback=self.model,
-                    scene="vision",
+                    scene="agent_chat",
                 )
                 content = response.choices[0].message.content or ""
                 return format_image_content_block(content)

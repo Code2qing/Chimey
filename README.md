@@ -261,15 +261,11 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 REDIS_STREAM_RETENTION_DAYS=3 # Redis Stream 消息保留天数 (XADD MINID 自动清理)
 
-# 全局默认主 LLM 模型 (兼容 OpenAI 规范，如 DeepSeek)
-LLM_MODEL=openai/deepseek-chat
-LLM_API_BASE=https://api.deepseek.com/v1
-LLM_API_KEY=sk-your-deepseek-api-key
+# LLM Agent 推理配置（供应商、模型、能力标签与积分定价统一在超管私聊控制台【🌐 模型与供应商】中动态配置）
 LLM_MAX_ITERATIONS=3
-LLM_REASONING_EFFORT= # 思考等级，可选 low / medium / high，留空为默认
 
-# 按群独立 LLM 配置中敏感 API Key 的 Fernet 对称加密密钥 (必填，用于保存按群 Key)
-# 生成方式：python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# 模型供应商 API Key 的 Fernet 对称加密密钥 (必填，用于在控制台加密保存供应商 API Key)
+# 生成方式：python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
 LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
 
 # Embedding 向量模型 (默认 Qwen3-Embedding 1024 维)
@@ -286,24 +282,20 @@ RERANK_MODEL=siliconflow/BAAI/bge-reranker-v2-m3
 RERANK_API_BASE=https://api.siliconflow.cn/v1
 RERANK_API_KEY=sk-your-siliconflow-api-key
 
-# 多模态视觉配置 (Vision Multimodal，默认 auto 自动探测)
-# 模式可选: auto (自动探测) / direct (直连多模态主模型) / adapter (独立视觉模型转写)
-VISION_MODE=auto
-# 独立视觉模型 (若使用 adapter 模式或独立视觉接口时填写，如 Qwen2.5-VL)
-VISION_MODEL=
-VISION_API_BASE=
-VISION_API_KEY=
+# 多模态视觉图片压缩与超时配置（视觉模型本身在私聊控制台【🌐 模型与供应商】中绑定）
+VISION_MAX_DIMENSION=1280
+VISION_JPEG_QUALITY=85
+VISION_TIMEOUT=30.0
 
 # 外部网络搜索配置 (Web Search，默认关闭)
 WEB_SEARCH_ENABLED=false
 WEB_SEARCH_PROVIDER=auto # 可选 auto / tavily / duckduckgo
 TAVILY_API_KEY=          # 若使用 Tavily 请配置 API Key
-
-# AI 自助加入群聊讨论配置 (Proactive Engagement，默认关闭，可在群面板按群开启)
-PROACTIVE_LLM_MODEL=     # 决策打分轻量小模型 (留空则复用 LLM_MODEL)
-PROACTIVE_LLM_API_BASE=
-PROACTIVE_LLM_API_KEY=
 ```
+
+> ⚠️ **版本升级与首次部署必读（0011 迁移提示）**：
+> - 自 `0011_llm_provider_and_usage` 迁移起，系统彻底移除了 `.env` 中的静态生成式大模型配置（`LLM_MODEL`、`PROACTIVE_LLM_*`、`VISION_*`）。
+> - `0011` 迁移会自动将旧版 `chat_llm_configs` 表中的按群配置无损转换至新的 `llm_providers` / `llm_models` 表（默认积分单价 `0.0`），并将旧默认次数限额 `60` 平滑升级为 `1000.0` 积分；**而此前仅依赖 `.env` 全局环境变量运行的实例，升级后请由超级管理员在机器人私聊发送 `/start` ➔ 进入「🌐 模型与供应商」，添加供应商、模型与积分单价，并点选设置「全局主模型」**。
 
 #### 3. Telegram 机器人前置设置 (非常重要)
 

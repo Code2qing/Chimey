@@ -125,11 +125,11 @@ async def test_agent_execution_guard_daily_limit(fake_redis):
 
 @pytest.mark.asyncio
 async def test_agent_execution_guard_daily_limit_zero_disables(fake_redis):
-    """daily_limit=0 表示禁用本群问答：直接拒绝"""
+    """daily_limit=0 表示禁用本群问答：直接拒绝并返回专门的禁用提示文案"""
     guard = AgentExecutionGuard(fake_redis, 123, 456, daily_limit=0)
     async with guard:
         assert guard.allowed is False
-        assert "今日积分额度已用尽" in guard.reject_reason
+        assert "已禁用问答" in guard.reject_reason
 
 
 @pytest.mark.asyncio

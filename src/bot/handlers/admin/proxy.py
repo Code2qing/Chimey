@@ -1,6 +1,7 @@
 """代理对话：FSM 代理问答会话与私聊兜底。"""
 
 import asyncio
+import logging
 
 import litellm
 from aiogram import F
@@ -27,6 +28,42 @@ from src.services.memory import MemoryService
 
 from .keyboards import _build_proxy_chat_keyboard
 from .utils import _keep_typing_alive
+
+logger = logging.getLogger("memoflow.admin.proxy")
+
+
+async def _safe_log_proxy_usage(
+    session: AsyncSession,
+    target_chat_id: int,
+    user_id: int | None,
+    message_id: int,
+    records: list[LLMCallUsage],
+) -> None:
+    if not records:
+        return
+    try:
+        for rec in records:
+            await default_llm_repo.record_usage(
+                session=session,
+                chat_id=target_chat_id,
+                user_id=user_id,
+                message_id=message_id,
+                scene="admin_proxy",
+                counts_toward_quota=False,
+                provider_name=rec.provider_name,
+                model_key=rec.model_key,
+                prompt_tokens=rec.prompt_tokens,
+                cached_tokens=rec.cached_tokens,
+                completion_tokens=rec.completion_tokens,
+                credits_cost=rec.credits_cost,
+            )
+        await session.commit()
+    except Exception as exc:
+        logger.warning("记录超管代理对话积分流水异常 (chat=%s): %s", target_chat_id, exc)
+        try:
+            await session.rollback()
+        except Exception:
+            pass
 
 
 @admin_router.callback_query(F.data.startswith("proxy_chat:"), SuperAdminFilter())
@@ -177,13 +214,17 @@ async def handle_proxy_chat_message(
         user_query = "你好！"
 
     # 代理目标群问答沿用目标群的按群 LLM 配置；配置损坏直接报错
-    try:
-        llm_cfg = await resolve_chat_llm_config(session, target_chat_id, default_chat_repo)
-    except LLMConfigError as exc:
-        await safe_send_message(
-            bot, message.chat.id, f"⚠️ {exc}", reply_to_message_id=message.message_id
-        )
-        return
+    llm_cfg = None
+    if agent_service is None:
+        try:
+            llm_cfg = await resolve_chat_llm_config(
+                session, target_chat_id, default_chat_repo
+            )
+        except LLMConfigError as exc:
+            await safe_send_message(
+                bot, message.chat.id, f"⚠️ {exc}", reply_to_message_id=message.message_id
+            )
+            return
 
     mem_svc = memory_service or MemoryService()
     agt_svc = agent_service or AgentService(
@@ -196,6 +237,7 @@ async def handle_proxy_chat_message(
         supports_vision=llm_cfg.supports_vision,
         pricing=llm_cfg.pricing,
     )
+    is_custom_llm = bool(llm_cfg and llm_cfg.is_custom)
 
     # 1. 获取目标群的记忆流水
     recent_context = await mem_svc.build_working_memory(
@@ -227,9 +269,17 @@ async def handle_proxy_chat_message(
                 bot_name=bot_name,
                 image_data_url=image_data_url,
             )
-        except litellm.AuthenticationError:
-            # 按群 key 失效时直接报错，不回退全局 key（2B）；代理场景面向超管提示
-            if llm_cfg.is_custom:
+        except Exception as exc:
+            partial_resp = getattr(agt_svc, "last_response", None)
+            partial_records = list(getattr(partial_resp, "usage_records", None) or [])
+            await _safe_log_proxy_usage(
+                session,
+                target_chat_id,
+                sender.id if sender else None,
+                message.message_id,
+                partial_records,
+            )
+            if isinstance(exc, litellm.AuthenticationError) and is_custom_llm:
                 await safe_send_message(
                     bot,
                     message.chat.id,
@@ -242,23 +292,13 @@ async def handle_proxy_chat_message(
         records: list[LLMCallUsage] = list(
             getattr(reply_content, "usage_records", None) or []
         )
-        if records:
-            for rec in records:
-                await default_llm_repo.record_usage(
-                    session=session,
-                    chat_id=target_chat_id,
-                    user_id=sender.id if sender else None,
-                    message_id=message.message_id,
-                    scene="admin_proxy",
-                    counts_toward_quota=False,
-                    provider_name=rec.provider_name,
-                    model_key=rec.model_key,
-                    prompt_tokens=rec.prompt_tokens,
-                    cached_tokens=rec.cached_tokens,
-                    completion_tokens=rec.completion_tokens,
-                    credits_cost=rec.credits_cost,
-                )
-            await session.commit()
+        await _safe_log_proxy_usage(
+            session,
+            target_chat_id,
+            sender.id if sender else None,
+            message.message_id,
+            records,
+        )
 
         reply_content = resolve_telegram_message_links(
             text=str(reply_content),

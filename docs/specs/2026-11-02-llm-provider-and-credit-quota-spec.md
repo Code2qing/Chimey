@@ -219,7 +219,7 @@
 2. **限额管控与真实全量成本兼得**：
    - 群友被动提问记录标记 `counts_toward_quota = True`，计入该群的每日积分限额；
    - 后台主动讨论（`proactive_scorer` / `proactive_chat`）与超管私聊代理（`admin_proxy`）同样可写入 `llm_usage_logs` 并标记 `counts_toward_quota = False`——**既严格做到不占用群友每日额度，又能让超管在后台看清主动讨论等后台任务的真实 Token 开销**。
-3. **动态时区零点重置零竞态**：
+3. **时区零点切换无定时任务依赖**：
    - 根据群组的 `chat.timezone`（如 `Asia/Shanghai`），实时计算该群今日零点时刻：
      ```python
      now_local = datetime.now(ZoneInfo(timezone_str))
@@ -235,7 +235,7 @@
      ```
    - 即使超管中途修改了群组时区，下一秒的额度计算也能立即按新时区的今日零点无缝生效，无需清理或迁移任何 Redis Key。
 
-#### 5.3.2 准入预检（Pre-check）与事后落库结算（Post-settlement）
+#### 5.3.2 准入预检（Pre-check）、并发边界与事后落库结算（Post-settlement）
 1. **准入预检（`AgentExecutionGuard.__aenter__`）**：
    - Redis 仅负责高频瞬态控制：
      - ① 用户级 In-flight 互斥锁（防止同一用户上一问未结束就连发）；
@@ -245,8 +245,9 @@
      - 若 `daily_limit <= 0`：拒绝并提示 `本群今日问答额度已设为 0（已禁用问答）。`
      - 查询该群今日零点以来 `counts_toward_quota = True` 的累计消耗 `used_credits`；
      - 若 `used_credits >= daily_limit`：拒绝并提示：
-       `⚡ 本群今日积分额度已用尽（已用 {used_credits:.2f} / {daily_limit:g} 积分），额度将于今日 24:00（群时区 {timezone}）自动重置。`
-     - 若 `used_credits < daily_limit`：放行本次问答（允许单次问答轻微透支把余额扣至 0）。
+       `本群今日积分额度已用尽（已用 {used_credits:.2f} / {daily_limit:g} 积分，每日 00:00 重置），请明日再试。`
+     - 若 `used_credits < daily_limit`：放行本次问答。
+   - **并发在途边界说明**：由于单次问答的具体 Token 消耗在 LLM 调用完成后才结算，当额度接近耗尽且多个用户同时发起提问时，信号量允许的最多 `agent_max_concurrency`（默认 2）个在途并发问答会共享准入预检并完成结算，最大超支上界为 `agent_max_concurrency × 单次问答成本`，事后展示给群友的剩余额度统一使用 `max(0.0, daily_limit - used)` 钳制为 `0.00`。
 2. **事后落库结算（`record_llm_usage`）**：
    - 在 `handle_agent_chat`（群聊被动问答）完成生成后，向 `llm_usage_logs` 插入本次消耗流水（`scene="agent_chat"`, `counts_toward_quota=True`），并 `commit` 落库；
    - 计算当前剩余额度：`remaining_credits = max(0.0, daily_limit - (used_credits_before + total_credits))`（或直接重查当日 `SUM(credits_cost)` 获取并发安全的最新累计值）。

@@ -194,8 +194,9 @@ class ProactiveScorer:
         if self.reasoning_effort:
             call_kwargs["reasoning_effort"] = self.reasoning_effort
 
+        usage: LLMCallUsage | None = None
+        self.last_usage = None
         try:
-            self.last_usage = None
             response = await litellm.acompletion(**call_kwargs)
             usage = build_call_usage(
                 response,
@@ -229,4 +230,5 @@ class ProactiveScorer:
                 decision="NONE",
                 confidence=0.0,
                 reason=f"LLM 调用异常: {e}",
+                usage=usage,
             )

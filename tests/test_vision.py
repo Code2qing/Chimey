@@ -11,7 +11,7 @@ from src.services.vision import (
 
 
 def test_resolve_effective_vision_mode():
-    # 绑定了独立视觉模型 -> adapter
+    # 绑定了不同于主模型的独立视觉模型 -> adapter
     assert (
         resolve_effective_vision_mode(
             main_supports_vision=False, has_vision_adapter=True
@@ -20,9 +20,20 @@ def test_resolve_effective_vision_mode():
     )
     assert (
         resolve_effective_vision_mode(
-            main_supports_vision=True, has_vision_adapter=True
+            main_supports_vision=True,
+            has_vision_adapter=True,
+            vision_is_same_as_main=False,
         )
         == "adapter"
+    )
+    # M1 回归：主模型支持多模态，且视觉槽位绑的就是主模型自身 -> 走 direct 避免重复转写
+    assert (
+        resolve_effective_vision_mode(
+            main_supports_vision=True,
+            has_vision_adapter=True,
+            vision_is_same_as_main=True,
+        )
+        == "direct"
     )
 
     # 未绑定独立视觉模型，主模型原生支持多模态 -> direct

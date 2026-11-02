@@ -226,6 +226,8 @@ class LLMRepository:
         message_id: int | None = None,
     ) -> LLMUsageLog:
         """持久化单笔 LLM Token 消耗与积分流水"""
+        safe_prompt = max(0, int(prompt_tokens or 0))
+        safe_cached = min(max(0, int(cached_tokens or 0)), safe_prompt)
         log = LLMUsageLog(
             chat_id=chat_id,
             user_id=user_id,
@@ -234,8 +236,8 @@ class LLMRepository:
             counts_toward_quota=counts_toward_quota,
             provider_name=provider_name or "default",
             model_key=model_key or "unknown",
-            prompt_tokens=max(0, int(prompt_tokens or 0)),
-            cached_tokens=max(0, int(cached_tokens or 0)),
+            prompt_tokens=safe_prompt,
+            cached_tokens=safe_cached,
             completion_tokens=max(0, int(completion_tokens or 0)),
             credits_cost=max(0.0, float(credits_cost or 0.0)),
         )

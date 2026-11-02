@@ -15,9 +15,13 @@ from src.bot.handlers.admin.llmconfig import (
 )
 from src.bot.handlers.admin.providers import (
     cb_llm_hub,
+    cb_model_delete,
+    cb_model_delete_confirm,
     cb_model_detail,
     cb_model_test,
     cb_model_toggle,
+    cb_provider_delete,
+    cb_provider_delete_confirm,
     cb_provider_detail,
     handle_llm_hub_input,
 )
@@ -192,6 +196,13 @@ def test_quota_footer_append_and_strip():
     # 模拟 Telegram 客户端渲染后去掉了 Markdown > 的纯文本
     rendered_text = "这是机器人的回答正文。\n\n⚡ 本次消耗 4.20 积分 ｜ 今日剩余 995.80 / 1000"
     assert strip_quota_footer(rendered_text) == body
+
+    # S4 回归：正文中间引用或介绍积分格式示例、后面仍有正文段落时，绝不能截断误删正文！
+    probe1 = "格式示例：\n> ⚡ 本次消耗 `3.00` 积分 ｜ 今日剩余 `97.00 / 100`\n\n上面是尾巴的样子，后面还有正文段落。"
+    assert strip_quota_footer(probe1) == probe1
+
+    probe2 = "第一段\n\n⚡ 本次消耗统计口径说明：…积分 ｜ 今日剩余也会展示。\n\n第二段正文。"
+    assert strip_quota_footer(probe2) == probe2
 
 
 def test_get_chat_today_start_respects_timezone():
@@ -616,3 +627,348 @@ async def test_llm_repository_record_usage_and_daily_quota_sum():
     session.execute.return_value = mock_res
     used = await repo.get_daily_quota_used(session, -100123, "Asia/Shanghai")
     assert used == 42.75
+
+
+# ---------- 6. Arlo Review S1-S4 & M1-M9 专项回归测试 ----------
+
+
+@pytest.mark.asyncio
+async def test_resolve_corrupted_provider_or_invalid_repo_raises_error(enc_key):
+    """M6 & M7 回归：仓储不满足契约、返回非法类型或供应商缺失时直接抛 LLMConfigError"""
+    with pytest.raises(LLMConfigError):
+        await resolve_chat_llm_config(AsyncMock(), -100123, object())
+
+    bad_repo = AsyncMock()
+    bad_repo.get_llm_config.return_value = "not-a-model-row"
+    with pytest.raises(LLMConfigError):
+        await resolve_chat_llm_config(AsyncMock(), -100123, bad_repo)
+
+    # 模型缺失 provider 时抛 LLMConfigError
+    orphan_model = LLMModel(id=99, provider_id=1, model_key="gpt-5", display_name="GPT-5")
+    orphan_model.provider = None
+    row = ChatLLMConfig(chat_id=-100123, main_model_id=99)
+    row.main_model = orphan_model
+    repo = AsyncMock()
+    repo.get_llm_config = AsyncMock(return_value=row)
+    with pytest.raises(LLMConfigError):
+        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+
+
+@pytest.mark.asyncio
+async def test_resolve_effort_strictly_matches_model_layer_and_same_vision_direct(enc_key):
+    """M1 & M5 回归：思考档位严格取自实际生效模型所在层级；主模型支持视觉且绑了同一模型时走 direct"""
+    prov = _make_provider()
+    g_main = _make_model(
+        mid=1,
+        provider=prov,
+        model_key="gpt-5",
+        supports_vision=True,
+        supports_reasoning=True,
+    )
+    global_row = ChatLLMConfig(
+        chat_id=0,
+        main_model_id=1,
+        main_reasoning_effort="low",
+        vision_model_id=1,  # 视觉绑了同一个模型
+    )
+    global_row.main_model = g_main
+    global_row.vision_model = g_main
+    global_row.scorer_model = None
+
+    # 单群未指定 main_model，但残留了 main_reasoning_effort="high" 和 scorer_reasoning_effort="medium"
+    chat_row = ChatLLMConfig(
+        chat_id=-100123,
+        main_model_id=None,
+        main_reasoning_effort="high",
+        scorer_model_id=None,
+        scorer_reasoning_effort="medium",
+    )
+    chat_row.main_model = None
+    chat_row.vision_model = None
+    chat_row.scorer_model = None
+
+    repo = AsyncMock()
+    repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: global_row if cid == 0 else chat_row
+    )
+
+    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+    # 主模型来自 global_row -> 档位取 global_row 的 "low"，不被 chat_row 残留的 "high" 污染
+    assert cfg.reasoning_effort == "low"
+    # 打分模型回退至主模型 -> 档位同样沿用主模型的 "low"
+    assert cfg.scorer.reasoning_effort == "low"
+    # 视觉绑了与多模态主模型相同的模型 -> 自动走 direct 而非 adapter
+    assert cfg.vision is not None
+    assert cfg.vision.mode == "direct"
+
+
+@pytest.mark.asyncio
+async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_tolerated(
+    fake_redis, enc_key
+):
+    """M7 & S3 回归：
+    1. 按群自定义模型抛出 AuthenticationError 时直接提示本群 Key 失效，不回退；
+    2. 账本写入 DB 抛异常时回滚并兜底发出正常回复，绝不吞掉已生成的回答。
+    """
+    import litellm
+
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.chat.username = None
+    message.message_id = 1001
+    message.text = "@test_bot 你好"
+    message.caption = None
+    message.reply_to_message = None
+    message.photo = None
+    message.from_user = MagicMock(
+        id=101, full_name="Alice", username="alice", is_bot=False
+    )
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(
+        id=999, username="test_bot", full_name="Test Bot", is_bot=True
+    )
+    message.bot = bot
+
+    prov = _make_provider()
+    chat_main = _make_model(mid=5, provider=prov)
+    chat_cfg = ChatLLMConfig(chat_id=-100123456789, main_model_id=5)
+    chat_cfg.main_model = chat_cfg_main = chat_main
+    chat_cfg.vision_model = None
+    chat_cfg.scorer_model = None
+
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(
+        timezone="Asia/Shanghai",
+        system_prompt=None,
+        agent_daily_limit=1000.0,
+        agent_max_concurrency=2,
+        agent_user_rate_limit_count=5,
+        agent_user_rate_limit_window=600,
+    )
+    mock_chat_repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: chat_cfg if cid == -100123456789 else None
+    )
+
+    # 1. 验证按群 Key 失效时直接给群内发友好报错
+    auth_err_agent = AsyncMock()
+    auth_err_agent.chat.side_effect = litellm.AuthenticationError(
+        message="invalid key", llm_provider="openai", model=chat_cfg_main.model_key
+    )
+    auth_err_agent.last_response = None
+
+    with (
+        patch(
+            "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
+        ) as mock_send,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+    ):
+        await handle_agent_chat(
+            message=message,
+            session=AsyncMock(),
+            agent_service=auth_err_agent,
+            memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
+            chat_repo=mock_chat_repo,
+            llm_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+        assert "API Key 已失效" in mock_send.call_args.kwargs["text"]
+
+    # 2. 验证写账本 DB 异常时回答依然正常发送
+    ok_agent = AsyncMock()
+    ok_agent.chat.return_value = AgentChatResponse(
+        "正常生成的回复",
+        total_credits=2.5,
+        usage_records=[
+            LLMCallUsage(
+                provider_name="DeepSeek",
+                model_key="deepseek-chat",
+                prompt_tokens=100,
+                cached_tokens=0,
+                completion_tokens=50,
+                credits_cost=2.5,
+            )
+        ],
+    )
+    failing_llm_repo = AsyncMock()
+    failing_llm_repo.record_usage.side_effect = RuntimeError("DB connection lost")
+    failing_llm_repo.get_daily_quota_used.side_effect = RuntimeError("DB down")
+    mock_session = AsyncMock()
+
+    with (
+        patch(
+            "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
+        ) as mock_send2,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+    ):
+        await handle_agent_chat(
+            message=message,
+            session=mock_session,
+            agent_service=ok_agent,
+            memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
+            chat_repo=mock_chat_repo,
+            llm_repo=failing_llm_repo,
+            redis_client=fake_redis,
+        )
+        mock_session.rollback.assert_called_once()
+        sent_text = mock_send2.call_args.kwargs["text"]
+        assert "正常生成的回复" in sent_text
+        assert "本次消耗 `2.50` 积分" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc_key):
+    """M3 回归：删除供应商与删除模型均需先弹出二次确认面板"""
+    prov = _make_provider(pid=1, name="DeepSeek")
+    mdl = _make_model(mid=10, provider=prov)
+    prov.models = [mdl]
+
+    repo = AsyncMock()
+    repo.get_provider.return_value = prov
+    repo.get_model.return_value = mdl
+    repo.list_providers.return_value = []
+    repo.get_binding.return_value = None
+    repo.delete_provider.return_value = True
+    repo.delete_model.return_value = True
+
+    state = AsyncMock()
+    session = AsyncMock()
+
+    # 1. 点击 adm:provdel:1 只弹确认框，不删库
+    cb_confirm_p = _make_cb("adm:provdel:1")
+    await cb_provider_delete_confirm(cb_confirm_p, state, session, llm_repository=repo)
+    repo.delete_provider.assert_not_called()
+    kb_p = cb_confirm_p.message.edit_text.call_args.kwargs["reply_markup"]
+    cb_p_datas = [b.callback_data for row in kb_p.inline_keyboard for b in row]
+    assert "adm:provdelok:1" in cb_p_datas
+
+    # 点击 adm:provdelok:1 才真正执行删除
+    cb_del_p = _make_cb("adm:provdelok:1")
+    await cb_provider_delete(cb_del_p, state, session, llm_repository=repo)
+    repo.delete_provider.assert_called_once_with(session, 1)
+
+    # 2. 点击 adm:mdldel:10 只弹确认框，不删库
+    cb_confirm_m = _make_cb("adm:mdldel:10")
+    await cb_model_delete_confirm(cb_confirm_m, state, session, llm_repository=repo)
+    repo.delete_model.assert_not_called()
+    kb_m = cb_confirm_m.message.edit_text.call_args.kwargs["reply_markup"]
+    cb_m_datas = [b.callback_data for row in kb_m.inline_keyboard for b in row]
+    assert "adm:mdldelok:10" in cb_m_datas
+
+    # 点击 adm:mdldelok:10 才真正执行删除
+    cb_del_m = _make_cb("adm:mdldelok:10")
+    await cb_model_delete(cb_del_m, state, session, llm_repository=repo)
+    repo.delete_model.assert_called_once_with(session, 10)
+
+
+@pytest.mark.asyncio
+async def test_scorer_retains_usage_on_json_parse_failure():
+    """M8 回归：打分器上游响应已产生 Token 消耗但 JSON 解析异常时，仍保留 usage 供账本记录"""
+    from src.services.proactive.scorer import ProactiveScorer
+
+    pricing = ModelPricing(
+        provider_name="SiliconFlow",
+        model_key="Qwen2.5-7B",
+        input_price_per_m=1000.0,
+        output_price_per_m=2000.0,
+    )
+    scorer = ProactiveScorer(
+        model="Qwen2.5-7B",
+        api_base="https://api.siliconflow.cn/v1",
+        api_key="sk-test",
+        pricing=pricing,
+    )
+    bad_resp = MagicMock()
+    bad_resp.choices = [MagicMock(message=MagicMock(content="这不是合法的JSON"))]
+    bad_resp.usage = MagicMock(
+        prompt_tokens=1000,
+        completion_tokens=100,
+        prompt_tokens_details=MagicMock(cached_tokens=0),
+    )
+
+    with patch("litellm.acompletion", new=AsyncMock(return_value=bad_resp)):
+        decision = await scorer.evaluate(
+            chat_title="Test",
+            timezone_str="Asia/Shanghai",
+            current_time_str="2026-11-02 12:00:00",
+            recent_context="hi",
+            candidate_track="utility",
+            sub_type="question",
+        )
+    assert decision.decision == "NONE"
+    assert decision.usage is not None
+    assert decision.usage.prompt_tokens == 1000
+    assert pytest.approx(decision.usage.credits_cost) == 1.2
+
+
+def test_migration_0011_legacy_configs_conversion():
+    """S1 回归：验证 0011 迁移的 _migrate_legacy_configs 能将旧表配置按 (base, key_enc) 去重迁移"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "mig_0011", "alembic/versions/0011_llm_provider_and_usage.py"
+    )
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+
+    legacy_rows = [
+        {
+            "chat_id": -100111,
+            "model": "openai/deepseek-chat",
+            "api_key_enc": "enc-key-1",
+            "api_base": "https://api.deepseek.com/v1",
+            "reasoning_effort": "low",
+            "vision_mode": "adapter",
+            "vision_model": "Qwen/Qwen2.5-VL-72B",
+            "vision_api_key_enc": "enc-key-2",
+            "vision_api_base": "https://api.siliconflow.cn/v1",
+            "scorer_model": None,
+            "scorer_api_key_enc": None,
+            "scorer_api_base": None,
+            "scorer_reasoning_effort": None,
+        },
+        {
+            "chat_id": -100222,
+            "model": "openai/deepseek-chat",
+            "api_key_enc": "enc-key-1",
+            "api_base": "https://api.deepseek.com/v1",
+            "reasoning_effort": None,
+            "vision_mode": None,
+            "vision_model": None,
+            "vision_api_key_enc": None,
+            "vision_api_base": None,
+            "scorer_model": None,
+            "scorer_api_key_enc": None,
+            "scorer_api_base": None,
+            "scorer_reasoning_effort": None,
+        },
+    ]
+
+    executed_sqls: list[tuple[str, dict | None]] = []
+    seq = {"id": 0}
+
+    def fake_execute(stmt, params=None):
+        sql = str(stmt)
+        executed_sqls.append((sql, params))
+        res = MagicMock()
+        if "SELECT chat_id" in sql:
+            res.mappings.return_value.all.return_value = legacy_rows
+        elif "RETURNING id" in sql:
+            seq["id"] += 1
+            res.scalar_one.return_value = seq["id"]
+        return res
+
+    mock_conn = MagicMock()
+    mock_conn.execute.side_effect = fake_execute
+
+    mig._migrate_legacy_configs(mock_conn)
+
+    # 两个群共享同一套 DeepSeek (base, key_enc)，加上 1 个 SiliconFlow 视觉 -> 只插入 2 个供应商、2 个模型、2 条群绑定
+    prov_inserts = [s for s, _ in executed_sqls if "INSERT INTO llm_providers" in s]
+    mdl_inserts = [s for s, _ in executed_sqls if "INSERT INTO llm_models" in s]
+    cfg_inserts = [s for s, _ in executed_sqls if "INSERT INTO chat_llm_configs" in s]
+    assert len(prov_inserts) == 2
+    assert len(mdl_inserts) == 2
+    assert len(cfg_inserts) == 2
