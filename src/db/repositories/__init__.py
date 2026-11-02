@@ -1,6 +1,7 @@
 from src.db.repositories.base import BaseRepository
 from src.db.repositories.chat import ChatRepository
 from src.db.repositories.chunk import DialogueChunkRepository
+from src.db.repositories.llm import LLMRepository, llm_repo
 from src.db.repositories.message import MessageRepository
 from src.db.repositories.user import UserRepository
 
@@ -14,10 +15,12 @@ __all__ = [
     "BaseRepository",
     "ChatRepository",
     "DialogueChunkRepository",
+    "LLMRepository",
     "MessageRepository",
     "UserRepository",
     "chat_repo",
     "chunk_repo",
+    "llm_repo",
     "message_repo",
     "user_repo",
 ]

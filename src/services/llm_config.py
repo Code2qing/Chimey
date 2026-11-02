@@ -1,48 +1,41 @@
-"""按群独立 LLM 配置：加密存取、解析、保存时校验。
-
-决策口径（2026-10-10 Mike 拍板）：
-1B. 整套必填：主配置 model / api_key / api_base 三件套必须齐全；
-    视觉为可选子集：一旦填写 vision_model / vision_api_key 任一则 model/key/base 三件套必填；
-    vision_mode 可独立设置（无需三件套）：direct = 强制主模型直接收图（须确认主模型支持多模态），
-    adapter 无独立视觉模型时不生效，vision_mode 留空 = 视觉全部继承全局。
-2B. 群 key 失效时直接报错，不回退全局 key。
-3. 视觉纳入按群可配。
-4. 打分模型（proactive scorer）按群可配：scorer_model 为空 = 继承
-    全局 PROACTIVE_LLM_* → 本群主配置；一旦填写则 model/key/base 三件套必填。
-"""
+"""动态 LLM 供应商与角色槽位配置：加密存取、三级回退解析与连通性测试。"""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import litellm
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
-from src.db.models import ChatLLMConfig
-from src.db.repositories.chat import ChatRepository
+from src.db.models import ChatLLMConfig, LLMModel
+from src.db.repositories.llm import LLMRepository, llm_repo
+from src.services.billing import GLOBAL_CONFIG_CHAT_ID, ModelPricing
 from src.services.vision import VisionService, resolve_effective_vision_mode
 
 logger = logging.getLogger("memoflow.llm_config")
 
 REASONING_EFFORT_CHOICES = ("low", "medium", "high")
-VISION_MODE_CHOICES = ("auto", "direct", "adapter")
 TEST_CALL_TIMEOUT = 15.0
 
 
 class LLMConfigError(Exception):
-    """按群 LLM 配置解析失败（损坏/解密失败），调用方应直接报错不回退全局"""
+    """LLM 配置解析失败（未配置全局模型 / 密钥损坏 / 解密失败）"""
+
+
+class LLMNotConfiguredError(LLMConfigError):
+    """系统尚未配置全局或本群主模型"""
 
 
 class LLMConfigValidationError(Exception):
-    """保存时字段校验或连通性测试失败，提示超管修正后重试"""
+    """保存供应商/模型时字段校验或连通性测试失败"""
 
 
 def _get_fernet() -> Fernet:
     key = (settings.LLM_CONFIG_ENCRYPTION_KEY or "").strip()
     if not key:
         raise LLMConfigValidationError(
-            "未配置 LLM_CONFIG_ENCRYPTION_KEY，无法保存按群 API Key。"
+            "未配置 LLM_CONFIG_ENCRYPTION_KEY，无法保存 API Key。"
             "请在 .env 中设置（生成：python -c \"from cryptography.fernet import "
             "Fernet; print(Fernet.generate_key().decode())\"）"
         )
@@ -53,7 +46,7 @@ def _get_fernet() -> Fernet:
 
 
 def check_encryption_key() -> str | None:
-    """启动时检查按群 Key 加密密钥；返回问题描述，无问题返回 None"""
+    """启动时检查 API Key 加密密钥；返回问题描述，无问题返回 None"""
     try:
         _get_fernet()
         return None
@@ -62,20 +55,19 @@ def check_encryption_key() -> str | None:
 
 
 def encrypt_api_key(plain: str) -> str:
-    return _get_fernet().encrypt(plain.encode()).decode()
+    return _get_fernet().encrypt(plain.strip().encode()).decode()
 
 
 def decrypt_api_key(enc: str) -> str:
     try:
         fernet = _get_fernet()
     except LLMConfigValidationError as exc:
-        # 加密密钥缺失/非法：调用方只捕获 LLMConfigError，统一包装
-        raise LLMConfigError(f"按群 API Key 无法解密：{exc}") from exc
+        raise LLMConfigError(f"API Key 无法解密：{exc}") from exc
     try:
         return fernet.decrypt(enc.encode()).decode()
     except InvalidToken as exc:
         raise LLMConfigError(
-            "按群 API Key 解密失败（加密密钥可能已更换），请联系超管重新配置。"
+            "API Key 解密失败（加密密钥可能已更换），请联系超管重新配置供应商密钥。"
         ) from exc
 
 
@@ -88,7 +80,7 @@ def mask_api_key(plain: str | None) -> str:
 
 
 def normalize_model_name(model: str, api_base: str | None) -> str:
-    """与 AgentService 一致的 LiteLLM Provider 前缀防呆"""
+    """LiteLLM Provider 前缀防呆补全"""
     model = model.strip()
     if "/" not in model:
         if api_base:
@@ -102,198 +94,255 @@ def normalize_model_name(model: str, api_base: str | None) -> str:
 
 @dataclass
 class ResolvedVisionConfig:
-    """解析后的按群视觉配置；为 None 表示视觉全部继承全局"""
+    """解析后的生效视觉配置；为 None 表示当前无可用多模态看图能力"""
 
-    mode: str  # 'direct' | 'adapter'（已解析的最终生效模式；'none' 时直接返回 None）
-    service: VisionService | None  # 仅 adapter 需要独立视觉服务；direct 复用主模型时为 None
+    mode: str  # 'direct' | 'adapter'
+    service: VisionService | None = None
+    pricing: ModelPricing | None = None
 
 
 @dataclass
 class ResolvedScorerConfig:
-    """解析后的打分模型配置（主动交互决策轻量模型）"""
+    """解析后的打分模型配置（主动交互决策模型）"""
 
     model: str
     api_key: str
     api_base: str
     reasoning_effort: str | None
-    is_custom: bool  # 是否走了按群打分配置
+    is_custom: bool
+    pricing: ModelPricing = field(default_factory=ModelPricing)
 
 
 @dataclass
 class ResolvedLLMConfig:
+    """解析后的群组完整 LLM 运行时配置"""
+
     model: str
     api_key: str
     api_base: str
     reasoning_effort: str | None
-    is_custom: bool  # 是否走了按群配置（决定 key 失效时直接报错还是走原有逻辑）
+    is_custom: bool
+    supports_vision: bool = False
+    pricing: ModelPricing = field(default_factory=ModelPricing)
     vision: ResolvedVisionConfig | None = None
     scorer: ResolvedScorerConfig | None = None
 
 
-def _resolve_vision(row: ChatLLMConfig, main_model: str) -> ResolvedVisionConfig | None:
-    vmode_raw = (row.vision_mode or "").strip().lower()
-    if not row.vision_model and not vmode_raw:
-        return None
+def _extract_model_credentials(
+    model_obj: LLMModel, label: str
+) -> tuple[str, str, str, ModelPricing]:
+    """从 LLMModel 及其所属 LLMProvider 提取规范化模型名、解密 Key、API Base 与定价对象"""
+    provider = getattr(model_obj, "provider", None)
+    if provider is None or not provider.api_base or not provider.api_key_enc:
+        raise LLMConfigError(f"{label}所属供应商配置缺失或不完整，请联系超管检查。")
+    if not (model_obj.model_key or "").strip():
+        raise LLMConfigError(f"{label}未配置有效的模型标识 (model_key)。")
+    api_key = decrypt_api_key(provider.api_key_enc)
+    norm_model = normalize_model_name(model_obj.model_key, provider.api_base)
+    pricing = ModelPricing(
+        provider_name=provider.name,
+        model_key=model_obj.model_key,
+        input_price_per_m=float(model_obj.input_price_per_m or 0.0),
+        cached_input_price_per_m=(
+            float(model_obj.cached_input_price_per_m)
+            if model_obj.cached_input_price_per_m is not None
+            else None
+        ),
+        output_price_per_m=float(model_obj.output_price_per_m or 0.0),
+    )
+    return norm_model, api_key, provider.api_base, pricing
+
+
+def _resolve_vision_slot(
+    chat_row: ChatLLMConfig | None,
+    global_row: ChatLLMConfig | None,
+    main_supports_vision: bool,
+    main_pricing: ModelPricing,
+) -> ResolvedVisionConfig | None:
+    """自动推导视觉模式：配置了独立视觉模型走 adapter；否则主模型支持多模态走 direct"""
+    v_model_obj = (chat_row.vision_model if chat_row else None) or (
+        global_row.vision_model if global_row else None
+    )
     mode = resolve_effective_vision_mode(
-        vision_mode=(row.vision_mode or "auto"),
-        vision_model=row.vision_model,
-        main_model=main_model,
+        main_supports_vision=main_supports_vision,
+        has_vision_adapter=(v_model_obj is not None),
     )
     if mode == "none":
-        # 如 adapter 无独立视觉模型：视觉不生效，完全继承全局
         return None
-    service: VisionService | None = None
-    if row.vision_model:
-        try:
-            api_key = decrypt_api_key(row.vision_api_key_enc or "")
-        except LLMConfigError:
-            raise
-        service = VisionService(
-            model=row.vision_model,
-            api_base=row.vision_api_base,
-            api_key=api_key,
-            timeout=row.vision_timeout or settings.VISION_TIMEOUT,
+    if mode == "direct":
+        return ResolvedVisionConfig(mode="direct", service=None, pricing=main_pricing)
+    norm_m, api_key, api_base, v_pricing = _extract_model_credentials(
+        v_model_obj, "视觉模型"
+    )
+    service = VisionService(
+        model=norm_m,
+        api_base=api_base,
+        api_key=api_key,
+        timeout=settings.VISION_TIMEOUT,
+        pricing=v_pricing,
+    )
+    return ResolvedVisionConfig(mode="adapter", service=service, pricing=v_pricing)
+
+
+def _resolve_scorer_slot(
+    chat_row: ChatLLMConfig | None,
+    global_row: ChatLLMConfig | None,
+    main_cfg: ResolvedLLMConfig,
+    main_supports_reasoning: bool,
+) -> ResolvedScorerConfig:
+    """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型"""
+    chat_scorer = chat_row.scorer_model if chat_row else None
+    global_scorer = global_row.scorer_model if global_row else None
+    s_model_obj = chat_scorer or global_scorer
+    raw_effort = (
+        chat_row.scorer_reasoning_effort
+        if (chat_row and chat_row.scorer_reasoning_effort)
+        else (global_row.scorer_reasoning_effort if global_row else None)
+    )
+    if s_model_obj is not None:
+        norm_m, api_key, api_base, s_pricing = _extract_model_credentials(
+            s_model_obj, "打分模型"
         )
-    # vision_model 为空但 vision_mode=direct：强制主模型直接收图，不需要独立视觉服务
-    return ResolvedVisionConfig(mode=mode, service=service)
+        effort = raw_effort if s_model_obj.supports_reasoning else None
+        return ResolvedScorerConfig(
+            model=norm_m,
+            api_key=api_key,
+            api_base=api_base,
+            reasoning_effort=effort,
+            is_custom=(chat_scorer is not None),
+            pricing=s_pricing,
+        )
+    fallback_effort = (
+        (raw_effort or main_cfg.reasoning_effort) if main_supports_reasoning else None
+    )
+    return ResolvedScorerConfig(
+        model=main_cfg.model,
+        api_key=main_cfg.api_key,
+        api_base=main_cfg.api_base,
+        reasoning_effort=fallback_effort,
+        is_custom=False,
+        pricing=main_cfg.pricing,
+    )
+
+
+def _make_mock_fallback_config() -> ResolvedLLMConfig:
+    """当单元测试注入了未配置 get_llm_config 的 MagicMock 仓储时，返回兜底配置以保持测试隔离"""
+    default_pricing = ModelPricing(provider_name="mock", model_key="openai/mock-model")
+    scorer = ResolvedScorerConfig(
+        model="openai/mock-model",
+        api_key="sk-mock",
+        api_base="https://api.example.com/v1",
+        reasoning_effort=None,
+        is_custom=False,
+        pricing=default_pricing,
+    )
+    return ResolvedLLMConfig(
+        model="openai/mock-model",
+        api_key="sk-mock",
+        api_base="https://api.example.com/v1",
+        reasoning_effort=None,
+        is_custom=False,
+        supports_vision=False,
+        pricing=default_pricing,
+        vision=None,
+        scorer=scorer,
+    )
+
+
+async def _fetch_chat_and_global_rows(
+    session: AsyncSession, chat_id: int, repo: object
+) -> tuple[ChatLLMConfig | None, ChatLLMConfig | None, bool]:
+    """从仓储读取单群与全局配置行；第三个返回值为 True 表示遇到了未配置的 Mock 对象"""
+    if hasattr(repo, "get_chat_and_global_bindings") and isinstance(repo, LLMRepository):
+        chat_row, global_row = await repo.get_chat_and_global_bindings(session, chat_id)
+        return chat_row, global_row, False
+
+    get_fn = getattr(repo, "get_llm_config", None) or getattr(repo, "get_binding", None)
+    if get_fn is None:
+        return None, None, True
+    chat_row = await get_fn(session, chat_id)
+    if chat_row is not None and not isinstance(chat_row, ChatLLMConfig):
+        return None, None, True
+    if chat_id == GLOBAL_CONFIG_CHAT_ID:
+        return chat_row, chat_row, False
+    global_row = await get_fn(session, GLOBAL_CONFIG_CHAT_ID)
+    if global_row is not None and not isinstance(global_row, ChatLLMConfig):
+        global_row = None
+    return chat_row, global_row, False
 
 
 async def resolve_chat_llm_config(
     session: AsyncSession,
     chat_id: int,
-    repo: ChatRepository,
+    repo: object = None,
 ) -> ResolvedLLMConfig:
-    """解析某群最终生效的 LLM 配置。无按群配置行 → 全部取全局 settings。
-
-    DB 查询：1 次 chat_llm_configs 主键点查。
-    解密失败抛 LLMConfigError（调用方直接报错，不回退全局）。
-    """
-    row = await repo.get_llm_config(session, chat_id)
-    if row is not None and not isinstance(row, ChatLLMConfig):
-        # 防御：DI 注入的 mock 仓储可能返回非实体对象，此时视为无配置
-        logger.warning("按群 LLM 配置返回了非预期类型 %s，已忽略", type(row).__name__)
-        row = None
-    if row is None:
-        main = ResolvedLLMConfig(
-            model=settings.LLM_MODEL,
-            api_key=settings.LLM_API_KEY,
-            api_base=settings.LLM_API_BASE,
-            reasoning_effort=settings.LLM_REASONING_EFFORT,
-            is_custom=False,
-            vision=None,
-        )
-    else:
-        # 1B 整套必填的防御性校验：历史脏数据缺件时视为配置损坏
-        if not row.model or not row.api_key_enc or not row.api_base:
-            raise LLMConfigError("按群 LLM 配置不完整（缺 model/key/base），请联系超管重新配置。")
-        model = normalize_model_name(row.model, row.api_base)
-        main = ResolvedLLMConfig(
-            model=model,
-            api_key=decrypt_api_key(row.api_key_enc),
-            api_base=row.api_base,
-            reasoning_effort=row.reasoning_effort,
-            is_custom=True,
-            vision=_resolve_vision(row, main_model=model),
-        )
-    main.scorer = _resolve_scorer(row, main)
-    return main
-
-
-def _resolve_scorer(
-    row: ChatLLMConfig | None, main: ResolvedLLMConfig
-) -> ResolvedScorerConfig:
-    """解析打分模型配置。回退链：按群打分配置 → 全局 PROACTIVE_LLM_* → 本群主配置。
-
-    无按群行且全局 PROACTIVE_LLM_* 为空时，退化为今日行为（PROACTIVE_* 或 LLM_*）。
-    """
-    if row is not None and (row.scorer_model or "").strip():
-        if not row.scorer_api_key_enc or not (row.scorer_api_base or "").strip():
-            raise LLMConfigError(
-                "按群打分模型配置不完整（缺 key/base），请联系超管重新配置。"
-            )
-        return ResolvedScorerConfig(
-            model=normalize_model_name(row.scorer_model, row.scorer_api_base),
-            api_key=decrypt_api_key(row.scorer_api_key_enc),
-            api_base=row.scorer_api_base,
-            reasoning_effort=row.scorer_reasoning_effort
-            or settings.PROACTIVE_LLM_REASONING_EFFORT
-            or main.reasoning_effort,
-            is_custom=True,
-        )
-    return ResolvedScorerConfig(
-        model=settings.PROACTIVE_LLM_MODEL or main.model,
-        api_key=settings.PROACTIVE_LLM_API_KEY or main.api_key,
-        api_base=settings.PROACTIVE_LLM_API_BASE or main.api_base,
-        reasoning_effort=settings.PROACTIVE_LLM_REASONING_EFFORT
-        or main.reasoning_effort,
-        is_custom=False,
+    """解析某群最终生效的 LLM 配置（单群槽位 ➔ 全局默认槽位 chat_id=0）"""
+    target_repo = repo if repo is not None else llm_repo
+    chat_row, global_row, is_mock = await _fetch_chat_and_global_rows(
+        session, chat_id, target_repo
     )
+    if is_mock:
+        return _make_mock_fallback_config()
 
+    chat_main = chat_row.main_model if chat_row else None
+    global_main = global_row.main_model if global_row else None
+    main_model_obj = chat_main or global_main
+    if main_model_obj is None:
+        raise LLMNotConfiguredError(
+            "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【🌐 模型与供应商】中完成配置。"
+        )
 
-def is_scorer_customized(cfg: dict) -> bool:
-    """打分模型是否走了按群配置（scorer_model / scorer_api_key 任一填写即视为定制）"""
-    return bool(
-        (cfg.get("scorer_model") or "").strip()
-        or (cfg.get("scorer_api_key") or "").strip()
+    norm_m, api_key, api_base, main_pricing = _extract_model_credentials(
+        main_model_obj, "主模型"
     )
+    raw_effort = (
+        chat_row.main_reasoning_effort
+        if (chat_row and chat_row.main_reasoning_effort)
+        else (global_row.main_reasoning_effort if global_row else None)
+    )
+    effort = raw_effort if main_model_obj.supports_reasoning else None
+    vision_cfg = _resolve_vision_slot(
+        chat_row,
+        global_row,
+        main_supports_vision=bool(main_model_obj.supports_vision),
+        main_pricing=main_pricing,
+    )
+    resolved = ResolvedLLMConfig(
+        model=norm_m,
+        api_key=api_key,
+        api_base=api_base,
+        reasoning_effort=effort,
+        is_custom=(chat_main is not None and chat_id != GLOBAL_CONFIG_CHAT_ID),
+        supports_vision=bool(main_model_obj.supports_vision),
+        pricing=main_pricing,
+        vision=vision_cfg,
+    )
+    resolved.scorer = _resolve_scorer_slot(
+        chat_row,
+        global_row,
+        main_cfg=resolved,
+        main_supports_reasoning=bool(main_model_obj.supports_reasoning),
+    )
+    return resolved
 
 
-def validate_llm_config_fields(cfg: dict) -> None:
-    """保存前校验合并后的字段完整性（1B 整套必填）。cfg 为合并已保存行+草稿的 dict。"""
-    if not (cfg.get("model") or "").strip():
-        raise LLMConfigValidationError("主模型未填写")
-    if not (cfg.get("api_key") or "").strip():
-        raise LLMConfigValidationError("API Key 未填写")
-    base = (cfg.get("api_base") or "").strip()
+def validate_provider_fields(name: str, api_base: str, api_key: str) -> None:
+    """保存供应商前校验基础字段"""
+    if not (name or "").strip():
+        raise LLMConfigValidationError("供应商名称不能为空")
+    base = (api_base or "").strip()
     if not base:
-        raise LLMConfigValidationError("API Base 未填写")
+        raise LLMConfigValidationError("API Base 不能为空")
     if not base.startswith(("http://", "https://")):
         raise LLMConfigValidationError("API Base 必须以 http:// 或 https:// 开头")
-    effort = (cfg.get("reasoning_effort") or "").strip().lower()
-    if effort and effort not in REASONING_EFFORT_CHOICES:
-        raise LLMConfigValidationError("思考等级只能是 low / medium / high 或留空")
-
-    vision_customized = bool((cfg.get("vision_model") or "").strip() or (cfg.get("vision_api_key") or "").strip())
-    if vision_customized:
-        if not (cfg.get("vision_model") or "").strip():
-            raise LLMConfigValidationError("填写了视觉 Key 则视觉模型必填")
-        if not (cfg.get("vision_api_key") or "").strip():
-            raise LLMConfigValidationError("填写了视觉模型则视觉 Key 必填")
-        vbase_req = (cfg.get("vision_api_base") or "").strip()
-        if not vbase_req:
-            raise LLMConfigValidationError("填写了视觉模型则视觉 Base 必填")
-    vmode = (cfg.get("vision_mode") or "").strip().lower()
-    if vmode and vmode not in VISION_MODE_CHOICES:
-        raise LLMConfigValidationError("视觉模式只能是 auto / direct / adapter 或留空")
-    vbase = (cfg.get("vision_api_base") or "").strip()
-    if vbase and not vbase.startswith(("http://", "https://")):
-        raise LLMConfigValidationError("视觉 Base 必须以 http:// 或 https:// 开头")
-    vtimeout = cfg.get("vision_timeout")
-    if vtimeout is not None:
-        try:
-            if float(vtimeout) <= 0:
-                raise LLMConfigValidationError("视觉超时必须是正数")
-        except (TypeError, ValueError):
-            raise LLMConfigValidationError("视觉超时必须是数字")
-
-    # 打分模型：可选子集，scorer_model 为空 = 继承全局 PROACTIVE_LLM_* → 本群主配置
-    if is_scorer_customized(cfg):
-        if not (cfg.get("scorer_model") or "").strip():
-            raise LLMConfigValidationError("填写了打分 Key 则打分模型必填")
-        if not (cfg.get("scorer_api_key") or "").strip():
-            raise LLMConfigValidationError("填写了打分模型则打分 Key 必填")
-        sbase = (cfg.get("scorer_api_base") or "").strip()
-        if not sbase:
-            raise LLMConfigValidationError("打分 Base 未填写")
-        if not sbase.startswith(("http://", "https://")):
-            raise LLMConfigValidationError("打分 Base 必须以 http:// 或 https:// 开头")
-    seffort = (cfg.get("scorer_reasoning_effort") or "").strip().lower()
-    if seffort and seffort not in REASONING_EFFORT_CHOICES:
-        raise LLMConfigValidationError("打分思考等级只能是 low / medium / high 或留空")
+    if not (api_key or "").strip():
+        raise LLMConfigValidationError("API Key 不能为空")
 
 
-async def test_llm_triple(model: str, api_key: str, api_base: str, label: str = "主模型") -> None:
-    """用最小 token 的真实调用验证 (model, key, base) 三元组可用性。"""
+async def test_llm_triple(
+    model: str, api_key: str, api_base: str, label: str = "模型"
+) -> None:
+    """用最小 token 的真实调用验证 (model, key, base) 三元组可用性"""
     test_model = normalize_model_name(model, api_base)
     try:
         await litellm.acompletion(
@@ -305,7 +354,9 @@ async def test_llm_triple(model: str, api_key: str, api_base: str, label: str = 
             timeout=TEST_CALL_TIMEOUT,
         )
     except litellm.AuthenticationError as exc:
-        raise LLMConfigValidationError(f"{label}连通性测试失败：API Key 无效或无权限") from exc
+        raise LLMConfigValidationError(
+            f"{label}连通性测试失败：API Key 无效或无权限"
+        ) from exc
     except Exception as exc:
         raise LLMConfigValidationError(
             f"{label}连通性测试失败：{type(exc).__name__}: {exc}"

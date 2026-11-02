@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -57,9 +58,9 @@ class Chat(Base):
         String(16), default="bot", nullable=False
     )  # 消息导入源: 'bot' (默认) 或 'userbot'
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    # Agent 问答流控：群级并发数、24h 窗口限额与个人滑动窗口（均可在管理面板按群配置）
+    # Agent 问答流控：群级并发数、每日积分限额（按群时区 00:00 重置）与个人滑动窗口
     agent_max_concurrency: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
-    agent_daily_limit: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    agent_daily_limit: Mapped[float] = mapped_column(Float, default=1000.0, nullable=False)
     agent_user_rate_limit_count: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     agent_user_rate_limit_window: Mapped[int] = mapped_column(Integer, default=600, nullable=False)
     # AI 主动加入群聊讨论 (Proactive Chat) 配置
@@ -84,40 +85,17 @@ class Chat(Base):
     chunks: Mapped[list["DialogueChunk"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"
     )
-    llm_config: Mapped["ChatLLMConfig | None"] = relationship(
-        back_populates="chat", cascade="all, delete-orphan", uselist=False
-    )
 
 
-class ChatLLMConfig(Base):
-    """按群独立 LLM 配置（超管专属）。整行不存在 = 全部继承全局配置。
+class LLMProvider(Base):
+    """LLM 模型供应商表（超管私聊控制台统一维护）"""
 
-    主配置三件套 (model / api_key_enc / api_base) 整套必填；
-    视觉配置为可选子集：vision_model 为空 = 视觉全部继承全局，
-    一旦填写 vision_model / vision_api_key_enc 任一，则两者必填。
-    """
+    __tablename__ = "llm_providers"
 
-    __tablename__ = "chat_llm_configs"
-
-    chat_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("chats.chat_id", ondelete="CASCADE"), primary_key=True
-    )
-    # 主问答 LLM
-    model: Mapped[str] = mapped_column(String(128), nullable=False)
-    api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 加密后的 API Key
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     api_base: Mapped[str] = mapped_column(String(256), nullable=False)
-    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # 视觉多模态（可选子集；vision_model 为空 = 继承全局，填了则 model/key/base 三件套必填）
-    vision_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    vision_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    vision_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
-    vision_api_base: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    vision_timeout: Mapped[float | None] = mapped_column(nullable=True)
-    # 打分模型（主动交互决策轻量模型，可选子集；scorer_model 为空 = 继承全局 PROACTIVE_LLM_* → 本群主配置）
-    scorer_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    scorer_api_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
-    scorer_api_base: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    scorer_reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 对称加密存储
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -125,7 +103,99 @@ class ChatLLMConfig(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    chat: Mapped["Chat"] = relationship(back_populates="llm_config")
+    models: Mapped[list["LLMModel"]] = relationship(
+        back_populates="provider", cascade="all, delete-orphan"
+    )
+
+
+class LLMModel(Base):
+    """LLM 模型注册、能力标签与三档 Token 积分定价表"""
+
+    __tablename__ = "llm_models"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("llm_providers.id", ondelete="CASCADE"), nullable=False
+    )
+    model_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    supports_vision: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    supports_reasoning: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    input_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cached_input_price_per_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    output_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    provider: Mapped["LLMProvider"] = relationship(back_populates="models")
+
+    __table_args__ = (
+        UniqueConstraint("provider_id", "model_key", name="uq_llm_models_provider_key"),
+    )
+
+
+class ChatLLMConfig(Base):
+    """全局默认 (chat_id=0) 与按群独立 (chat_id!=0) LLM 角色槽位绑定表"""
+
+    __tablename__ = "chat_llm_configs"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    main_model_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
+    )
+    main_reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    scorer_model_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
+    )
+    scorer_reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    vision_model_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    main_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[main_model_id])
+    scorer_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[scorer_model_id])
+    vision_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[vision_model_id])
+
+
+class LLMUsageLog(Base):
+    """LLM Token 消耗与积分结算持久化流水表（Single Source of Truth）"""
+
+    __tablename__ = "llm_usage_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    scene: Mapped[str] = mapped_column(String(32), nullable=False)
+    counts_toward_quota: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    credits_cost: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "idx_llm_usage_chat_quota_time",
+            "chat_id",
+            "counts_toward_quota",
+            "created_at",
+        ),
+    )
 
 
 class Message(Base):

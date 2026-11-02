@@ -10,12 +10,40 @@ import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
+from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
 from src.services.search import HybridSearchService
 from src.services.tools import WebSearchService, dispatch_tool_call, get_tools_schema
 from src.services.vision import VisionService, resolve_effective_vision_mode
 from src.utils import format_duration
 
 logger = logging.getLogger("memoflow.agent")
+
+
+class AgentChatResponse(str):
+    """继承自 str 的 Agent 响应对象：完全兼容 str 操作，同时携带本次问答全链路 Token 与积分账单"""
+
+    total_credits: float
+    prompt_tokens: int
+    cached_tokens: int
+    completion_tokens: int
+    usage_records: list[LLMCallUsage]
+
+    def __new__(
+        cls,
+        content: str,
+        total_credits: float = 0.0,
+        prompt_tokens: int = 0,
+        cached_tokens: int = 0,
+        completion_tokens: int = 0,
+        usage_records: list[LLMCallUsage] | None = None,
+    ):
+        obj = super().__new__(cls, content)
+        obj.total_credits = float(total_credits or 0.0)
+        obj.prompt_tokens = int(prompt_tokens or 0)
+        obj.cached_tokens = int(cached_tokens or 0)
+        obj.completion_tokens = int(completion_tokens or 0)
+        obj.usage_records = list(usage_records or [])
+        return obj
 
 
 def _clean_bot_response(content: str | None) -> str:
@@ -70,18 +98,19 @@ def format_user_query_message(
 async def prepare_agent_user_message(
     formatted_query: str,
     image_data_url: str | None,
-    main_model: str,
+    main_model: str = "",
     vision_service: VisionService | None = None,
     vision_mode: str | None = None,
+    supports_vision: bool = False,
 ) -> dict[str, Any]:
-    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)
-
-    vision_mode 为按群解析后的最终生效模式；为 None 时沿用全局配置自动探测。
-    """
+    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)"""
     if not image_data_url:
         return {"role": "user", "content": formatted_query}
 
-    mode = vision_mode or resolve_effective_vision_mode(main_model=main_model)
+    mode = vision_mode or resolve_effective_vision_mode(
+        main_supports_vision=supports_vision,
+        has_vision_adapter=(vision_service is not None),
+    )
     if mode == "adapter":
         svc = vision_service or VisionService()
         image_content_block = await svc.describe_image(image_data_url, user_query=formatted_query)
@@ -113,16 +142,18 @@ class AgentService:
 
     def __init__(
         self,
-        model: str = settings.LLM_MODEL,
-        api_base: str = settings.LLM_API_BASE,
-        api_key: str = settings.LLM_API_KEY,
+        model: str = "openai/deepseek-chat",
+        api_base: str = "https://api.deepseek.com/v1",
+        api_key: str = "",
         max_iterations: int = settings.LLM_MAX_ITERATIONS,
-        reasoning_effort: str | None = settings.LLM_REASONING_EFFORT,
+        reasoning_effort: str | None = None,
         search_service: HybridSearchService | None = None,
         enable_web_search: bool = settings.WEB_SEARCH_ENABLED,
         web_search_service: WebSearchService | None = None,
         vision_service: VisionService | None = None,
         vision_mode: str | None = None,
+        supports_vision: bool = False,
+        pricing: ModelPricing | None = None,
     ):
         # LiteLLM Provider 格式防呆：若未带 "/" 且配置了自定义兼容 API Base，自动补全 "openai/"
         if "/" not in model:
@@ -143,6 +174,9 @@ class AgentService:
         self.web_search_service = web_search_service
         self.vision_service = vision_service
         self.vision_mode = vision_mode
+        self.supports_vision = supports_vision
+        self.pricing = pricing
+        self.last_response: AgentChatResponse | None = None
 
     async def chat(
         self,
@@ -256,6 +290,7 @@ class AgentService:
             main_model=self.model,
             vision_service=self.vision_service,
             vision_mode=self.vision_mode,
+            supports_vision=self.supports_vision,
         )
 
         messages: list[dict[str, Any]] = [
@@ -264,11 +299,18 @@ class AgentService:
             user_message,
         ]
 
-        # 跟踪性能与 Token 消耗
+        # 跟踪性能与 Token / 积分消耗
         start_time = time.perf_counter()
         total_prompt_tokens = 0
         total_completion_tokens = 0
         total_cached_tokens = 0
+        total_credits = 0.0
+        usage_records: list[LLMCallUsage] = []
+        if image_data_url and self.vision_service is not None:
+            v_usage = getattr(self.vision_service, "last_usage", None)
+            if isinstance(v_usage, LLMCallUsage):
+                usage_records.append(v_usage)
+                total_credits += v_usage.credits_cost
         total_llm_time = 0.0
         total_tool_time = 0.0
         tools_invoked: list[str] = []
@@ -293,19 +335,27 @@ class AgentService:
             response = await litellm.acompletion(**call_kwargs)
             total_llm_time += time.perf_counter() - llm_start
 
-            # 累加 Token 消耗（含 prompt 缓存命中数）
+            # 累加 Token 与积分消耗（含 prompt 缓存命中数）
             if hasattr(response, "usage") and response.usage:
-                total_prompt_tokens += getattr(response.usage, "prompt_tokens", 0) or 0
-                total_completion_tokens += getattr(response.usage, "completion_tokens", 0) or 0
-                cached = _get_cached_tokens(response)
-                total_cached_tokens += cached
+                round_usage = build_call_usage(
+                    response,
+                    self.pricing,
+                    model_fallback=self.model,
+                    scene="agent_chat",
+                )
+                usage_records.append(round_usage)
+                total_prompt_tokens += round_usage.prompt_tokens
+                total_completion_tokens += round_usage.completion_tokens
+                total_cached_tokens += round_usage.cached_tokens
+                total_credits += round_usage.credits_cost
                 logger.info(
-                    "🧠 [LLM Call] Chat: %s | Round %d | prompt=%d (cached=%d) completion=%d",
+                    "🧠 [LLM Call] Chat: %s | Round %d | prompt=%d (cached=%d) completion=%d | credits=%.4f",
                     chat_id,
                     rounds_executed,
-                    getattr(response.usage, "prompt_tokens", 0) or 0,
-                    cached,
-                    getattr(response.usage, "completion_tokens", 0) or 0,
+                    round_usage.prompt_tokens,
+                    round_usage.cached_tokens,
+                    round_usage.completion_tokens,
+                    round_usage.credits_cost,
                 )
 
             response_msg = response.choices[0].message
@@ -318,7 +368,7 @@ class AgentService:
                 finish_reason = getattr(response.choices[0], "finish_reason", None)
                 logger.info(
                     '🎯 [Agent Completed] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-                    "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Finish reason: %s",
+                    "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Credits: %.4f | Finish reason: %s",
                     chat_id,
                     chat_title,
                     rounds_executed,
@@ -331,21 +381,28 @@ class AgentService:
                     total_prompt_tokens,
                     total_cached_tokens,
                     total_completion_tokens,
+                    total_credits,
                     finish_reason,
                 )
                 cleaned = _clean_bot_response(response_msg.content)
-                if cleaned:
-                    return cleaned
-
-                # content 为空：不区分具体原因（各模型 finish_reason 口径不一），
-                # 直接坦诚告知无法回答；真正的兜底总结留到达到最大步数后统一处理
-                logger.warning(
-                    "⚠️ [Empty Response] Chat: %s | Finish reason: %s | Query: %s",
-                    chat_id,
-                    finish_reason,
-                    user_query[:100],
+                if not cleaned:
+                    logger.warning(
+                        "⚠️ [Empty Response] Chat: %s | Finish reason: %s | Query: %s",
+                        chat_id,
+                        finish_reason,
+                        user_query[:100],
+                    )
+                    cleaned = "抱歉，此类问题我无法回答，换个问法试试吧。"
+                result = AgentChatResponse(
+                    cleaned,
+                    total_credits=total_credits,
+                    prompt_tokens=total_prompt_tokens,
+                    cached_tokens=total_cached_tokens,
+                    completion_tokens=total_completion_tokens,
+                    usage_records=usage_records,
                 )
-                return "抱歉，此类问题我无法回答，换个问法试试吧。"
+                self.last_response = result
+                return result
 
             # 顺序执行本轮产出的所有工具调用
             for tool_call in response_msg.tool_calls:
@@ -442,23 +499,31 @@ class AgentService:
         total_llm_time += time.perf_counter() - llm_start
 
         if hasattr(final_summary, "usage") and final_summary.usage:
-            total_prompt_tokens += getattr(final_summary.usage, "prompt_tokens", 0) or 0
-            total_completion_tokens += getattr(final_summary.usage, "completion_tokens", 0) or 0
-            final_cached = _get_cached_tokens(final_summary)
-            total_cached_tokens += final_cached
+            final_usage = build_call_usage(
+                final_summary,
+                self.pricing,
+                model_fallback=self.model,
+                scene="agent_chat",
+            )
+            usage_records.append(final_usage)
+            total_prompt_tokens += final_usage.prompt_tokens
+            total_completion_tokens += final_usage.completion_tokens
+            total_cached_tokens += final_usage.cached_tokens
+            total_credits += final_usage.credits_cost
             logger.info(
-                "🧠 [LLM Call] Chat: %s | Final summary | prompt=%d (cached=%d) completion=%d",
+                "🧠 [LLM Call] Chat: %s | Final summary | prompt=%d (cached=%d) completion=%d | credits=%.4f",
                 chat_id,
-                getattr(final_summary.usage, "prompt_tokens", 0) or 0,
-                final_cached,
-                getattr(final_summary.usage, "completion_tokens", 0) or 0,
+                final_usage.prompt_tokens,
+                final_usage.cached_tokens,
+                final_usage.completion_tokens,
+                final_usage.credits_cost,
             )
 
         elapsed = time.perf_counter() - start_time
         total_tokens = total_prompt_tokens + total_completion_tokens
         logger.info(
             '🎯 [Agent Completed (Max Rounds Reached)] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-            "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d)",
+            "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Credits: %.4f",
             chat_id,
             chat_title,
             rounds_executed,
@@ -471,9 +536,20 @@ class AgentService:
             total_prompt_tokens,
             total_cached_tokens,
             total_completion_tokens,
+            total_credits,
         )
 
-        return (
+        final_text = (
             _clean_bot_response(final_summary.choices[0].message.content)
             or "未能收集到足够信息以回答此问题，请尝试更换时间范围或关键词后再次提问。"
         )
+        result = AgentChatResponse(
+            final_text,
+            total_credits=total_credits,
+            prompt_tokens=total_prompt_tokens,
+            cached_tokens=total_cached_tokens,
+            completion_tokens=total_completion_tokens,
+            usage_records=usage_records,
+        )
+        self.last_response = result
+        return result

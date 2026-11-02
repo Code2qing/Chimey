@@ -1,25 +1,49 @@
-"""按群独立 LLM 配置：加密、字段校验、解析、key 失效策略。"""
+"""动态 LLM 供应商、模型注册表、角色槽位绑定、积分计费与控制台面板测试。"""
 
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
-import litellm
 import pytest
 from cryptography.fernet import Fernet
 
-from src.bot.handlers.admin.llmconfig import _merge_config, _parse_llm_field_value
+from src.bot.handlers.admin.llmconfig import (
+    cb_llm_bind_model,
+    cb_llm_cycle_effort,
+    cb_llm_reset,
+    cb_llm_slot_picker,
+)
+from src.bot.handlers.admin.providers import (
+    cb_llm_hub,
+    cb_model_detail,
+    cb_model_test,
+    cb_model_toggle,
+    cb_provider_detail,
+    handle_llm_hub_input,
+)
+from src.bot.handlers.chat import handle_agent_chat
 from src.config import settings
-from src.db.models import ChatLLMConfig
-from src.db.repositories.chat import ChatRepository
+from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
+from src.services.agent import AgentChatResponse
+from src.services.billing import (
+    LLMCallUsage,
+    ModelPricing,
+    append_quota_footer,
+    calculate_credits,
+    strip_quota_footer,
+)
 from src.services.llm_config import (
     LLMConfigError,
     LLMConfigValidationError,
+    LLMNotConfiguredError,
+    check_encryption_key,
     decrypt_api_key,
     encrypt_api_key,
     mask_api_key,
     normalize_model_name,
     resolve_chat_llm_config,
-    validate_llm_config_fields,
 )
+from src.utils.timezone import get_chat_today_start
 
 TEST_KEY = Fernet.generate_key().decode()
 
@@ -30,28 +54,48 @@ def enc_key(monkeypatch):
     return TEST_KEY
 
 
-def _make_row(**overrides):
-    params = {
-        "chat_id": -100123,
-        "model": "openai/deepseek-chat",
-        "api_key_enc": encrypt_api_key("sk-test-main-key"),
-        "api_base": "https://api.deepseek.com/v1",
-        "reasoning_effort": None,
-        "vision_mode": None,
-        "vision_model": None,
-        "vision_api_key_enc": None,
-        "vision_api_base": None,
-        "vision_timeout": None,
-        "scorer_model": None,
-        "scorer_api_key_enc": None,
-        "scorer_api_base": None,
-        "scorer_reasoning_effort": None,
-    }
-    params.update(overrides)
-    return ChatLLMConfig(**params)
+def _make_provider(
+    pid: int = 1,
+    name: str = "DeepSeek",
+    api_base: str = "https://api.deepseek.com/v1",
+    api_key: str = "sk-test-main-key",
+) -> LLMProvider:
+    return LLMProvider(
+        id=pid,
+        name=name,
+        api_base=api_base,
+        api_key_enc=encrypt_api_key(api_key),
+    )
 
 
-# ---------- 加密 ----------
+def _make_model(
+    mid: int = 10,
+    provider: LLMProvider | None = None,
+    model_key: str = "deepseek-chat",
+    display_name: str = "DeepSeek-V3",
+    supports_vision: bool = False,
+    supports_reasoning: bool = False,
+    input_price_per_m: float = 2000.0,
+    cached_input_price_per_m: float | None = 500.0,
+    output_price_per_m: float = 8000.0,
+) -> LLMModel:
+    prov = provider or _make_provider()
+    m = LLMModel(
+        id=mid,
+        provider_id=prov.id,
+        model_key=model_key,
+        display_name=display_name,
+        supports_vision=supports_vision,
+        supports_reasoning=supports_reasoning,
+        input_price_per_m=input_price_per_m,
+        cached_input_price_per_m=cached_input_price_per_m,
+        output_price_per_m=output_price_per_m,
+    )
+    m.provider = prov
+    return m
+
+
+# ---------- 1. 加密与工具函数 ----------
 
 
 def test_encrypt_decrypt_roundtrip(enc_key):
@@ -61,17 +105,12 @@ def test_encrypt_decrypt_roundtrip(enc_key):
 
 
 def test_encryption_key_whitespace_tolerated(monkeypatch):
-    """key 首尾空白（复制粘贴常带换行）不应导致 Fernet 报错"""
-    from src.services.llm_config import check_encryption_key
-
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", f"  {TEST_KEY} \n")
     assert check_encryption_key() is None
     assert decrypt_api_key(encrypt_api_key("sk-x")) == "sk-x"
 
 
 def test_check_encryption_key_reports_problem(monkeypatch):
-    from src.services.llm_config import check_encryption_key
-
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", "not-a-valid-key")
     assert "非法" in (check_encryption_key() or "")
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
@@ -79,27 +118,9 @@ def test_check_encryption_key_reports_problem(monkeypatch):
 
 
 def test_decrypt_missing_key_raises_llm_config_error(monkeypatch):
-    """S1-1 回归：加密密钥缺失时解密抛 LLMConfigError（调用方只捕获它），不裸奔上浮"""
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
     with pytest.raises(LLMConfigError):
         decrypt_api_key("whatever")
-
-
-def test_llm_menu_masks_scorer_key_in_draft():
-    """C1 回归：草稿区的打分 Key 必须掩码，不能明文出现在按钮/正文"""
-    from src.bot.handlers.admin.keyboards import (
-        _build_llmmenu_keyboard,
-        _render_llm_text,
-    )
-
-    secret = "sk-scorer-secret-key-12345"
-    draft = {"scorer_api_key": secret, "model": "openai/x"}
-    kb = _build_llmmenu_keyboard(-100123, draft)
-    btn_texts = [btn.text for row in kb.inline_keyboard for btn in row]
-    assert not any(secret in t for t in btn_texts)
-    assert any("打分 Key" in t and "…" in t for t in btn_texts)
-    text = _render_llm_text(None, draft)
-    assert secret not in text
 
 
 def test_decrypt_wrong_key_raises(enc_key, monkeypatch):
@@ -118,387 +139,183 @@ def test_encrypt_without_key_raises(monkeypatch):
 
 
 def test_mask_api_key():
-    assert mask_api_key("sk-1234567890abcdef") == "sk-…cdef"
-    assert mask_api_key("short") == "****"
     assert mask_api_key(None) == "未设置"
-    assert mask_api_key("") == "未设置"
+    assert mask_api_key("short") == "****"
+    assert mask_api_key("sk-abcdef1234") == "sk-…1234"
 
 
 def test_normalize_model_name():
-    assert (
-        normalize_model_name("deepseek-chat", "https://api.deepseek.com/v1")
-        == "openai/deepseek-chat"
-    )
-    assert (
-        normalize_model_name("openai/deepseek-chat", "https://api.deepseek.com/v1")
-        == "openai/deepseek-chat"
-    )
+    assert normalize_model_name("deepseek-chat", "https://api.deepseek.com/v1") == "openai/deepseek-chat"
     assert normalize_model_name("gemini-2.0-flash", None) == "gemini/gemini-2.0-flash"
+    assert normalize_model_name("claude-4-sonnet", None) == "anthropic/claude-4-sonnet"
 
 
-# ---------- 保存时字段校验（1B 整套必填） ----------
+# ---------- 2. Token 积分换算与缓存价格区分 ----------
 
 
-def _valid_cfg():
-    return {
-        "model": "openai/deepseek-chat",
-        "api_key": "sk-abc",
-        "api_base": "https://api.deepseek.com/v1",
-        "reasoning_effort": None,
-        "vision_mode": None,
-        "vision_model": None,
-        "vision_api_key": None,
-        "vision_api_base": None,
-        "vision_timeout": None,
-    }
-
-
-def test_validate_ok():
-    validate_llm_config_fields(_valid_cfg())
-
-
-def test_validate_missing_required():
-    for field in ("model", "api_key", "api_base"):
-        cfg = _valid_cfg()
-        cfg[field] = ""
-        with pytest.raises(LLMConfigValidationError):
-            validate_llm_config_fields(cfg)
-
-
-def test_validate_bad_base_and_effort():
-    cfg = _valid_cfg()
-    cfg["api_base"] = "ftp://example.com"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-    cfg = _valid_cfg()
-    cfg["reasoning_effort"] = "ultra"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-
-
-def test_validate_vision_all_or_nothing():
-    cfg = _valid_cfg()
-    cfg["vision_model"] = "openai/Qwen/Qwen2.5-VL-7B-Instruct"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-    cfg = _valid_cfg()
-    cfg["vision_api_key"] = "sk-v"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-    cfg = _valid_cfg()
-    cfg["vision_model"] = "openai/Qwen/Qwen2.5-VL-7B-Instruct"
-    cfg["vision_api_key"] = "sk-v"
-    with pytest.raises(LLMConfigValidationError):  # 缺 base
-        validate_llm_config_fields(cfg)
-    cfg["vision_api_base"] = "https://api.siliconflow.cn/v1"
-    cfg["vision_mode"] = "adapter"
-    validate_llm_config_fields(cfg)
-    cfg["vision_mode"] = "bogus"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-
-
-# ---------- 解析 ----------
-
-
-@pytest.mark.asyncio
-async def test_resolve_no_row_uses_global():
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = None
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.is_custom is False
-    assert cfg.model == settings.LLM_MODEL
-    assert cfg.api_base == settings.LLM_API_BASE
-    assert cfg.vision is None
-
-
-@pytest.mark.asyncio
-async def test_resolve_mock_repo_guard():
-    # 未配置 get_llm_config 的 mock 仓储：防御性视为无配置，不炸
-    repo = AsyncMock()
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.is_custom is False
-
-
-@pytest.mark.asyncio
-async def test_resolve_custom_row(enc_key):
-    row = _make_row(
-        model="deepseek-chat",  # 无前缀 + 有 base → 自动补 openai/
-        reasoning_effort="medium",
-        vision_mode="auto",
-        vision_model="Qwen/Qwen2.5-VL-7B-Instruct",
-        vision_api_key_enc=encrypt_api_key("sk-vision-key"),
-        vision_api_base="https://api.siliconflow.cn/v1",
+def test_calculate_credits_with_cache_discount():
+    pricing = ModelPricing(
+        provider_name="DeepSeek",
+        model_key="deepseek-chat",
+        input_price_per_m=2000.0,
+        cached_input_price_per_m=500.0,
+        output_price_per_m=8000.0,
     )
+    # 总输入 10,000（其中缓存命中 8,000，未缓存 2,000），输出 500
+    # uncached: 2000 * 2000 / 1M = 4.0
+    # cached:   8000 * 500  / 1M = 4.0
+    # output:   500  * 8000 / 1M = 4.0
+    # 合计 = 12.0 积分
+    cost = calculate_credits(10000, 8000, 500, pricing)
+    assert pytest.approx(cost) == 12.0
+
+
+def test_calculate_credits_without_cache_price_falls_back_to_input_price():
+    pricing = ModelPricing(
+        provider_name="OpenAI",
+        model_key="gpt-5",
+        input_price_per_m=3000.0,
+        cached_input_price_per_m=None,
+        output_price_per_m=9000.0,
+    )
+    cost = calculate_credits(10000, 5000, 1000, pricing)
+    # 10,000 * 3000 / 1M + 1000 * 9000 / 1M = 30 + 9 = 39
+    assert pytest.approx(cost) == 39.0
+
+
+def test_quota_footer_append_and_strip():
+    body = "这是机器人的回答正文。"
+    with_footer = append_quota_footer(body, cost=4.2, remaining=995.8, daily_limit=1000)
+    assert "⚡ 本次消耗 `4.20` 积分 ｜ 今日剩余 `995.80 / 1000`" in with_footer
+    assert strip_quota_footer(with_footer) == body
+
+    # 模拟 Telegram 客户端渲染后去掉了 Markdown > 的纯文本
+    rendered_text = "这是机器人的回答正文。\n\n⚡ 本次消耗 4.20 积分 ｜ 今日剩余 995.80 / 1000"
+    assert strip_quota_footer(rendered_text) == body
+
+
+def test_get_chat_today_start_respects_timezone():
+    utc_now = datetime(2026, 11, 2, 18, 30, 0, tzinfo=ZoneInfo("UTC"))
+    # Asia/Shanghai 已经是 2026-11-03 02:30:00，所以今日零点是 11-03 00:00:00+08:00
+    sh_start = get_chat_today_start("Asia/Shanghai", now=utc_now)
+    assert sh_start.year == 2026
+    assert sh_start.month == 11
+    assert sh_start.day == 3
+    assert sh_start.hour == 0
+    assert sh_start.minute == 0
+
+    # UTC 仍是 2026-11-02 18:30:00，所以今日零点是 11-02 00:00:00+00:00
+    utc_start = get_chat_today_start("UTC", now=utc_now)
+    assert utc_start.day == 2
+    assert utc_start.hour == 0
+
+
+# ---------- 3. 三级回退模型路由解析 ----------
+
+
+@pytest.mark.asyncio
+async def test_resolve_raises_when_neither_chat_nor_global_configured(enc_key):
     repo = AsyncMock()
-    repo.get_llm_config.return_value = row
+    repo.get_llm_config = AsyncMock(return_value=None)
+    with pytest.raises(LLMNotConfiguredError):
+        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
+
+
+@pytest.mark.asyncio
+async def test_resolve_inherits_global_when_chat_not_configured(enc_key):
+    global_main = _make_model(
+        mid=1,
+        model_key="deepseek-chat",
+        supports_vision=False,
+        supports_reasoning=True,
+        input_price_per_m=1500.0,
+    )
+    global_vision = _make_model(
+        mid=2,
+        model_key="Qwen/Qwen2.5-VL-72B",
+        supports_vision=True,
+    )
+    global_row = ChatLLMConfig(
+        chat_id=0,
+        main_model_id=1,
+        main_reasoning_effort="medium",
+        vision_model_id=2,
+    )
+    global_row.main_model = global_main
+    global_row.vision_model = global_vision
+    global_row.scorer_model = None
+
+    repo = AsyncMock()
+    repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: global_row if cid == 0 else None
+    )
+
     cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.is_custom is True
+    assert cfg.is_custom is False
     assert cfg.model == "openai/deepseek-chat"
-    assert cfg.api_key == "sk-test-main-key"
-    assert cfg.api_base == "https://api.deepseek.com/v1"
     assert cfg.reasoning_effort == "medium"
+    assert cfg.pricing.input_price_per_m == 1500.0
     assert cfg.vision is not None
-    assert cfg.vision.mode == "adapter"  # auto + vision_model → adapter
-    assert cfg.vision.service.timeout == 30.0  # 继承全局超时
+    assert cfg.vision.mode == "adapter"
+    assert cfg.vision.service.model == "Qwen/Qwen2.5-VL-72B"
+    # 打分模型未单独指定，自动回退至主模型
+    assert cfg.scorer.model == "openai/deepseek-chat"
 
 
 @pytest.mark.asyncio
-async def test_resolve_row_without_vision(enc_key):
-    row = _make_row()
+async def test_resolve_per_chat_override_and_direct_vision(enc_key):
+    prov = _make_provider(name="OpenAI", api_base="https://api.openai.com/v1", api_key="sk-oa")
+    chat_main = _make_model(
+        mid=5,
+        provider=prov,
+        model_key="gpt-5",
+        display_name="GPT-5",
+        supports_vision=True,
+        supports_reasoning=False,
+    )
+    chat_row = ChatLLMConfig(
+        chat_id=-100123,
+        main_model_id=5,
+        # 即使脏数据带了 reasoning_effort，但模型 supports_reasoning=False，应被自动忽略为 None
+        main_reasoning_effort="high",
+    )
+    chat_row.main_model = chat_main
+    chat_row.vision_model = None
+    chat_row.scorer_model = None
+
     repo = AsyncMock()
-    repo.get_llm_config.return_value = row
+    repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: chat_row if cid == -100123 else None
+    )
+
     cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
     assert cfg.is_custom is True
-    assert cfg.vision is None
+    assert cfg.model == "openai/gpt-5"
+    assert cfg.reasoning_effort is None
+    assert cfg.supports_vision is True
+    # 主模型原生支持多模态且未配独立视觉转写模型 -> direct
+    assert cfg.vision is not None
+    assert cfg.vision.mode == "direct"
+    assert cfg.vision.service is None
+
+
+# ---------- 4. 群聊回答计费落库 + 消息尾部展示 + 入库剥离防污染 ----------
 
 
 @pytest.mark.asyncio
-async def test_resolve_decrypt_failure_raises(enc_key):
-    row = _make_row(api_key_enc="not-a-valid-token")
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    with pytest.raises(LLMConfigError):
-        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-
-
-@pytest.mark.asyncio
-async def test_resolve_incomplete_row_raises(enc_key):
-    row = _make_row(model="")
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    with pytest.raises(LLMConfigError):
-        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-
-
-# ---------- 仓储 ----------
-
-
-@pytest.mark.asyncio
-async def test_llm_config_repository_crud(enc_key):
-    repo = ChatRepository()
-    mock_session = AsyncMock()
-    row = _make_row()
-
-    mock_session.execute.return_value = MagicMock(
-        scalar_one_or_none=MagicMock(return_value=row)
-    )
-    got = await repo.get_llm_config(mock_session, -100123)
-    assert got.chat_id == -100123
-
-    mock_session.execute.return_value = MagicMock(
-        scalar_one=MagicMock(return_value=row)
-    )
-    saved = await repo.upsert_llm_config(mock_session, -100123, model="openai/x")
-    assert saved.chat_id == -100123
-
-    deleted = await repo.delete_llm_config(mock_session, -100123)
-    assert deleted is True
-    mock_session.delete.assert_awaited_once()
-
-    mock_session.execute.return_value = MagicMock(
-        scalar_one_or_none=MagicMock(return_value=None)
-    )
-    assert await repo.delete_llm_config(mock_session, -100123) is False
-
-
-# ---------- 面板字段解析 ----------
-
-
-def test_parse_llm_field_value():
-    ok, v = _parse_llm_field_value("model", "openai/gpt-4o")
-    assert (ok, v) == (True, "openai/gpt-4o")
-    ok, _ = _parse_llm_field_value("model", "-")
-    assert ok is False  # 必填不可清除
-    ok, v = _parse_llm_field_value("reasoning_effort", "-")
-    assert (ok, v) == (True, None)
-    ok, _ = _parse_llm_field_value("reasoning_effort", "ultra")
-    assert ok is False
-    ok, _ = _parse_llm_field_value("api_base", "example.com/v1")
-    assert ok is False
-    ok, v = _parse_llm_field_value("vision_timeout", "45")
-    assert (ok, v) == (True, "45.0")
-    ok, _ = _parse_llm_field_value("vision_timeout", "-5")
-    assert ok is False
-
-
-def test_merge_config_prefers_draft(enc_key):
-    row = _make_row()
-    draft = {"model": "openai/gpt-4o", "reasoning_effort": None}
-    merged = _merge_config(row, draft)
-    assert merged["model"] == "openai/gpt-4o"
-    assert merged["reasoning_effort"] is None
-    assert merged["api_key"] == "（已保存）"  # 哨兵占位
-    assert merged["api_base"] == "https://api.deepseek.com/v1"
-
-
-# ---------- 打分模型按群可配 ----------
-
-
-def test_validate_scorer_all_or_nothing():
-    cfg = _valid_cfg()
-    cfg["scorer_model"] = "openai/gpt-4o-mini"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-    cfg = _valid_cfg()
-    cfg["scorer_api_key"] = "sk-s"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-    cfg = _valid_cfg()
-    cfg["scorer_model"] = "openai/gpt-4o-mini"
-    cfg["scorer_api_key"] = "sk-s"
-    with pytest.raises(LLMConfigValidationError):  # 缺 base
-        validate_llm_config_fields(cfg)
-    cfg["scorer_api_base"] = "https://api.openai.com/v1"
-    validate_llm_config_fields(cfg)
-    cfg["scorer_reasoning_effort"] = "ultra"
-    with pytest.raises(LLMConfigValidationError):
-        validate_llm_config_fields(cfg)
-
-
-@pytest.mark.asyncio
-async def test_resolve_scorer_custom(enc_key):
-    row = _make_row(
-        scorer_model="gpt-4o-mini",
-        scorer_api_key_enc=encrypt_api_key("sk-scorer-key"),
-        scorer_api_base="https://api.openai.com/v1",
-        scorer_reasoning_effort="low",
-    )
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.scorer.is_custom is True
-    assert cfg.scorer.model == "openai/gpt-4o-mini"
-    assert cfg.scorer.api_key == "sk-scorer-key"
-    assert cfg.scorer.api_base == "https://api.openai.com/v1"
-    assert cfg.scorer.reasoning_effort == "low"
-
-
-@pytest.mark.asyncio
-async def test_resolve_scorer_fallback_to_proactive_global(enc_key, monkeypatch):
-    # 无按群打分配置 + 全局 PROACTIVE_LLM_* 有值 → 走全局（今日行为不变）
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_MODEL", "openai/small-model")
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_KEY", "sk-proactive")
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_BASE", "https://proactive.example/v1")
-    row = _make_row()
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.scorer.is_custom is False
-    assert cfg.scorer.model == "openai/small-model"
-    assert cfg.scorer.api_key == "sk-proactive"
-
-
-@pytest.mark.asyncio
-async def test_resolve_scorer_fallback_to_chat_main(enc_key, monkeypatch):
-    # 无按群打分配置 + 全局 PROACTIVE_LLM_* 为空 → 退到本群主配置
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_MODEL", None)
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_KEY", None)
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_API_BASE", None)
-    monkeypatch.setattr(settings, "PROACTIVE_LLM_REASONING_EFFORT", None)
-    row = _make_row()
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.scorer.is_custom is False
-    assert cfg.scorer.model == "openai/deepseek-chat"
-    assert cfg.scorer.api_key == "sk-test-main-key"
-
-
-@pytest.mark.asyncio
-async def test_resolve_scorer_incomplete_raises(enc_key):
-    row = _make_row(scorer_model="openai/gpt-4o-mini")  # 缺 key/base
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    with pytest.raises(LLMConfigError):
-        await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-
-
-def test_parse_scorer_fields():
-    ok, v = _parse_llm_field_value("scorer_model", "openai/gpt-4o-mini")
-    assert (ok, v) == (True, "openai/gpt-4o-mini")
-    ok, v = _parse_llm_field_value("scorer_api_key", "-")
-    assert (ok, v) == (True, None)
-    ok, _ = _parse_llm_field_value("scorer_api_base", "example.com")
-    assert ok is False
-    ok, v = _parse_llm_field_value("scorer_reasoning_effort", "low")
-    assert (ok, v) == (True, "low")
-
-
-# ---------- 面板草稿在字段切换时不丢失 ----------
-
-
-def _make_llm_callback(data):
-    cb = MagicMock()
-    cb.data = data
-    cb.message = MagicMock()
-    cb.message.edit_text = AsyncMock()
-    cb.answer = AsyncMock()
-    cb.from_user = MagicMock(id=12345)
-    cb.bot = AsyncMock()
-    return cb
-
-
-@pytest.mark.asyncio
-async def test_cb_llm_input_preserves_draft():
-    """回归：点另一个字段按钮时，已填的草稿不能被 state.clear() 清掉"""
-    from src.bot.handlers.admin.llmconfig import cb_llm_input
-
-    chat = MagicMock(chat_id=-1001234567890, title="T")
-    cb = _make_llm_callback("adm:llm:-1001234567890:api_key")
-    state = AsyncMock()
-    state.get_data = AsyncMock(return_value={"llm_draft": {"model": "openai/x"}})
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await cb_llm_input(cb, state, AsyncMock(), chat_repo=mock_repo)
-
-    state.update_data.assert_called_once_with(
-        panel_chat_id=-1001234567890,
-        config_key="api_key",
-        config_scope="llm_config",
-        llm_draft={"model": "openai/x"},
-    )
-
-
-@pytest.mark.asyncio
-async def test_cb_llm_menu_preserves_draft():
-    """回归：从字段输入点"返回"回菜单时，草稿保留"""
-    from src.bot.handlers.admin.llmconfig import cb_llm_menu
-
-    chat = MagicMock(chat_id=-1001234567890, title="T")
-    cb = _make_llm_callback("adm:llmmenu:-1001234567890")
-    state = AsyncMock()
-    state.get_data = AsyncMock(return_value={"llm_draft": {"model": "openai/x"}})
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-    mock_repo.get_llm_config.return_value = None
-
-    await cb_llm_menu(cb, state, AsyncMock(), chat_repo=mock_repo)
-
-    state.update_data.assert_called_once_with(llm_draft={"model": "openai/x"})
-    text = cb.message.edit_text.call_args.args[0]
-    assert "openai/x" in text  # 草稿仍展示在菜单里
-
-
-# ---------- key 失效直接报错（2B，不回退全局） ----------
-
-
-@pytest.mark.asyncio
-async def test_handle_agent_chat_auth_error_no_fallback(enc_key, fake_redis):
-    from src.bot.handlers.chat import handle_agent_chat
-
+async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
+    fake_redis, enc_key
+):
     message = MagicMock()
     message.chat.type = "supergroup"
     message.chat.id = -100123456789
     message.chat.title = "Test Group"
     message.chat.username = None
     message.message_id = 1001
-    message.text = "@test_bot 帮我总结一下"
+    message.text = "@test_bot 帮我查一下"
     message.caption = None
     message.reply_to_message = None
     message.photo = None
-    message.document = None
     message.from_user = MagicMock(
         id=101, full_name="Alice", username="alice", is_bot=False
     )
@@ -510,27 +327,70 @@ async def test_handle_agent_chat_auth_error_no_fallback(enc_key, fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.side_effect = litellm.AuthenticationError(
-        "bad key", llm_provider="openai", model="openai/deepseek-chat"
+    usage_item = LLMCallUsage(
+        provider_name="DeepSeek",
+        model_key="deepseek-chat",
+        prompt_tokens=2000,
+        cached_tokens=1000,
+        completion_tokens=300,
+        credits_cost=4.5,
+        scene="agent_chat",
     )
+    agent_reply = AgentChatResponse(
+        "查询结果如下：一切正常。",
+        total_credits=4.5,
+        prompt_tokens=2000,
+        cached_tokens=1000,
+        completion_tokens=300,
+        usage_records=[usage_item],
+    )
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = agent_reply
+
     mock_mem_svc = AsyncMock()
     mock_mem_svc.build_working_memory.return_value = []
 
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_chat.return_value = MagicMock(
-        timezone="Asia/Shanghai", system_prompt=None
+        timezone="Asia/Shanghai",
+        system_prompt=None,
+        agent_daily_limit=1000.0,
+        agent_max_concurrency=2,
+        agent_user_rate_limit_count=5,
+        agent_user_rate_limit_window=600,
     )
-    mock_chat_repo.get_llm_config.return_value = _make_row(chat_id=-100123456789)
 
-    with patch(
-        "src.bot.handlers.chat.safe_send_message",
-        new=AsyncMock(return_value=[]),
-    ) as mock_send, patch(
-        "src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()
-    ), patch(
-        "src.bot.handlers.chat.check_and_handle_negative_feedback",
-        new=AsyncMock(return_value=False),
+    mock_llm_repo = AsyncMock()
+    # 模拟此前已用 10.0 积分，加上本次 4.5 共 14.5 积分，剩余 985.50
+    mock_llm_repo.get_daily_quota_used.side_effect = [10.0, 14.5]
+
+    def _fake_send(bot, chat_id, text, reply_to_message_id=None, parse_mode=None):
+        sent = MagicMock()
+        sent.chat.id = chat_id
+        sent.chat.title = "Test Group"
+        sent.message_id = 1002
+        sent.from_user = MagicMock(
+            id=999, full_name="Test Bot", username="test_bot", is_bot=True
+        )
+        # 模拟 Telegram 发送后返回的 Message.text 包含积分尾巴
+        sent.text = text
+        sent.caption = None
+        sent.photo = None
+        sent.document = None
+        sent.voice = None
+        sent.sticker = None
+        sent.video = None
+        sent.forward_origin = None
+        sent.reply_to_message = message
+        sent.date = datetime(2026, 11, 2, 12, 0, 0)
+        return [sent]
+
+    with (
+        patch(
+            "src.bot.handlers.chat.safe_send_message",
+            new=AsyncMock(side_effect=_fake_send),
+        ) as mock_send,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
     ):
         await handle_agent_chat(
             message=message,
@@ -538,89 +398,221 @@ async def test_handle_agent_chat_auth_error_no_fallback(enc_key, fake_redis):
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
+            llm_repo=mock_llm_repo,
             redis_client=fake_redis,
         )
 
-    assert mock_send.call_count == 1
-    text = mock_send.call_args.kwargs["text"]
-    assert "API Key 已失效" in text
+    # 1. 验证消耗记录写入了数据库账本
+    mock_llm_repo.record_usage.assert_called_once()
+    rec_kwargs = mock_llm_repo.record_usage.call_args.kwargs
+    assert rec_kwargs["chat_id"] == -100123456789
+    assert rec_kwargs["user_id"] == 101
+    assert rec_kwargs["counts_toward_quota"] is True
+    assert rec_kwargs["credits_cost"] == 4.5
+
+    # 2. 验证发给 Telegram 的文本带有积分消耗与剩余额度尾巴
+    sent_text = mock_send.call_args.kwargs["text"]
+    assert "查询结果如下：一切正常。" in sent_text
+    assert "本次消耗 `4.50` 积分" in sent_text
+    assert "今日剩余 `985.50 / 1000`" in sent_text
+
+    # 3. 验证推入 Redis Stream 落库的历史记忆已剥离积分尾巴！
+    _, stream_data = fake_redis.streams["tg:stream:messages"][0]
+    assert stream_data["text"] == "查询结果如下：一切正常。"
+    assert "本次消耗" not in stream_data["text"]
 
 
-# ---------- 保存：修饰字段独立保留 ----------
+# ---------- 5. 超管控制台：供应商与模型管理 + 角色槽位绑定 ----------
 
 
-@pytest.mark.asyncio
-async def test_cb_llm_save_keeps_vision_mode_alone(enc_key, monkeypatch):
-    """只填 vision_mode 也能保存：视觉三件套为空时不静默丢弃"""
-    import src.bot.handlers.admin.llmconfig as llmconfig_mod
-    from src.bot.handlers.admin.llmconfig import cb_llm_save
-
-    monkeypatch.setattr(llmconfig_mod, "test_llm_triple", AsyncMock())
-
-    chat_id = -100123
-    row = _make_row()  # 主三件套已保存，视觉全空
-
-    state = AsyncMock()
-    state.get_data = AsyncMock(return_value={"llm_draft": {"vision_mode": "adapter"}})
-    repo = AsyncMock()
-    repo.get_llm_config = AsyncMock(return_value=row)
-    repo.upsert_llm_config = AsyncMock()
-    session = AsyncMock()
-
+def _make_cb(data: str) -> MagicMock:
     cb = MagicMock()
-    cb.data = f"adm:llmsave:{chat_id}"
+    cb.data = data
     cb.message = MagicMock()
     cb.message.edit_text = AsyncMock()
     cb.answer = AsyncMock()
-
-    await cb_llm_save(cb, state, session, chat_repo=repo)
-
-    repo.upsert_llm_config.assert_awaited_once()
-    call = repo.upsert_llm_config.await_args
-    assert call.args[1] == chat_id  # upsert_llm_config(session, chat_id, **kwargs)
-    kwargs = call.kwargs
-    assert kwargs["vision_mode"] == "adapter"
-    assert kwargs["vision_model"] is None
-    assert kwargs["vision_api_key_enc"] is None
-    assert kwargs["vision_api_base"] is None
-
-
-# ---------- 解析：vision_mode 独立生效 ----------
+    return cb
 
 
 @pytest.mark.asyncio
-async def test_resolve_vision_mode_direct_without_model(enc_key):
-    """只设 vision_mode=direct（无视觉三件套）：强制主模型直接收图，不需要独立视觉服务"""
-    row = _make_row(model="gpt-4o", vision_mode="direct")  # gpt-4o 不在自动探测名单内
+async def test_admin_llm_hub_and_provider_crud(enc_key):
     repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.vision is not None
-    assert cfg.vision.mode == "direct"
-    assert cfg.vision.service is None
+    prov = _make_provider(pid=1, name="DeepSeek")
+    mdl = _make_model(mid=10, provider=prov)
+    prov.models = [mdl]
+    repo.get_binding.return_value = None
+    repo.list_providers.return_value = [prov]
+    repo.get_provider.return_value = prov
+    repo.get_model.return_value = mdl
+
+    state = AsyncMock()
+    session = AsyncMock()
+
+    # 1. 打开 🌐 模型与供应商总览
+    cb1 = _make_cb("adm:llmhub")
+    await cb_llm_hub(cb1, state, session, llm_repository=repo)
+    rendered_hub = cb1.message.edit_text.call_args.args[0]
+    hub_kb = cb1.message.edit_text.call_args.kwargs["reply_markup"]
+    hub_btn_texts = [b.text for row in hub_kb.inline_keyboard for b in row]
+    assert "模型与供应商管理" in rendered_hub
+    assert any("DeepSeek" in t for t in hub_btn_texts)
+
+    # 2. 查看供应商详情
+    cb2 = _make_cb("adm:prov:1")
+    await cb_provider_detail(cb2, state, session, llm_repository=repo)
+    rendered_prov = cb2.message.edit_text.call_args.args[0]
+    assert "DeepSeek-V3" in rendered_prov
+    assert "sk-test-main-key" not in rendered_prov  # Key 已掩码
+
+    # 3. 查看模型详情与切换多模态开关
+    cb3 = _make_cb("adm:mdl:10")
+    await cb_model_detail(cb3, state, session, llm_repository=repo)
+    rendered_mdl = cb3.message.edit_text.call_args.args[0]
+    assert "2000" in rendered_mdl
+    assert "500" in rendered_mdl
+    assert "8000" in rendered_mdl
+
+    cb4 = _make_cb("adm:mdltog:10:vision")
+    await cb_model_toggle(cb4, session, llm_repository=repo)
+    repo.update_model.assert_called_once_with(session, 10, supports_vision=True)
 
 
 @pytest.mark.asyncio
-async def test_resolve_vision_mode_adapter_without_model_is_none(enc_key):
-    """只设 vision_mode=adapter（无视觉三件套）：adapter 必须有独立视觉模型，视觉不生效"""
-    row = _make_row(vision_mode="adapter")
+async def test_admin_add_provider_input_deletes_key_message(enc_key):
     repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.vision is None
+    repo.get_provider_by_name.return_value = None
+    prov = _make_provider(pid=2, name="SiliconFlow")
+    prov.models = []
+    repo.create_provider.return_value = prov
+    repo.get_provider.return_value = prov
+
+    state = AsyncMock()
+    state.get_data.return_value = {
+        "config_scope": "llm_hub",
+        "config_key": "add_provider",
+    }
+    msg = MagicMock()
+    msg.text = "SiliconFlow\nhttps://api.siliconflow.cn/v1\nsk-sf-secret-9999"
+    msg.chat.id = 12345
+    msg.delete = AsyncMock()
+    msg.bot = AsyncMock()
+
+    await handle_llm_hub_input(msg, state, AsyncMock(), llm_repository=repo)
+
+    msg.delete.assert_called_once()
+    repo.create_provider.assert_called_once()
+    state.clear.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_resolve_vision_mode_auto_without_model_follows_detect(enc_key):
-    """只设 vision_mode=auto：沿用自动探测（主模型命中名单→direct，否则 none→不生效）"""
-    row = _make_row(model="gemini-2.5-flash", vision_mode="auto")
-    repo = AsyncMock()
-    repo.get_llm_config.return_value = row
-    cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg.vision is not None
-    assert cfg.vision.mode == "direct"
+async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
+    prov = _make_provider()
+    mdl = _make_model(mid=10, provider=prov, supports_reasoning=True)
+    chat_cfg = ChatLLMConfig(chat_id=-100123, main_model_id=10, main_reasoning_effort=None)
+    chat_cfg.main_model = mdl
 
-    row2 = _make_row(model="deepseek-chat", vision_mode="auto")
-    repo.get_llm_config.return_value = row2
-    cfg2 = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
-    assert cfg2.vision is None
+    l_repo = AsyncMock()
+    l_repo.list_models.return_value = [mdl]
+    l_repo.get_binding.return_value = chat_cfg
+    l_repo.get_chat_and_global_bindings.return_value = (chat_cfg, None)
+
+    c_repo = AsyncMock()
+    c_repo.get_chat.return_value = MagicMock(chat_id=-100123, title="Test Group")
+
+    state = AsyncMock()
+    session = AsyncMock()
+
+    # 1. 打开模型点选列表
+    cb_slot = _make_cb("adm:llmslot:-100123:main")
+    await cb_llm_slot_picker(cb_slot, state, session, llm_repository=l_repo)
+    kb = cb_slot.message.edit_text.call_args.kwargs["reply_markup"]
+    cb_datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "adm:llmbind:-100123:main:10" in cb_datas
+
+    # 2. 绑定模型
+    cb_bind = _make_cb("adm:llmbind:-100123:main:10")
+    await cb_llm_bind_model(
+        cb_bind, state, session, chat_repo=c_repo, llm_repository=l_repo
+    )
+    l_repo.upsert_binding.assert_called_with(session, -100123, main_model_id=10)
+
+    # 3. 切换思考档位 (None -> low)
+    cb_eff = _make_cb("adm:llmeff:-100123:main")
+    await cb_llm_cycle_effort(
+        cb_eff, session, chat_repo=c_repo, llm_repository=l_repo
+    )
+    l_repo.upsert_binding.assert_called_with(
+        session, -100123, main_reasoning_effort="low"
+    )
+
+    # 4. 恢复默认
+    cb_rst = _make_cb("adm:llmreset:-100123")
+    l_repo.delete_binding.return_value = True
+    await cb_llm_reset(
+        cb_rst, state, session, chat_repo=c_repo, llm_repository=l_repo
+    )
+    l_repo.delete_binding.assert_called_once_with(session, -100123)
+
+
+@pytest.mark.asyncio
+async def test_admin_model_edit_price_and_connectivity_test(enc_key):
+    prov = _make_provider()
+    mdl = _make_model(mid=10, provider=prov)
+    repo = AsyncMock()
+    repo.get_model.return_value = mdl
+
+    state = AsyncMock()
+    state.get_data.return_value = {
+        "config_scope": "llm_hub",
+        "config_key": "edit_model_cache_price",
+        "model_id": 10,
+    }
+    msg = MagicMock()
+    msg.text = "250.5"
+    msg.chat.id = 12345
+    msg.bot = AsyncMock()
+
+    await handle_llm_hub_input(msg, state, AsyncMock(), llm_repository=repo)
+    repo.update_model.assert_called_once()
+    assert repo.update_model.call_args.kwargs["cached_input_price_per_m"] == 250.5
+
+    # 测试连通性测试按钮
+    cb_test = _make_cb("adm:mdltest:10")
+    with patch("litellm.acompletion", new=AsyncMock()):
+        await cb_model_test(cb_test, AsyncMock(), llm_repository=repo)
+    last_text = cb_test.message.edit_text.call_args.args[0]
+    assert "连通性测试通过" in last_text
+
+
+@pytest.mark.asyncio
+async def test_llm_repository_record_usage_and_daily_quota_sum():
+    from src.db.repositories.llm import LLMRepository
+
+    repo = LLMRepository()
+    session = AsyncMock()
+    session.add = MagicMock()
+
+    log = await repo.record_usage(
+        session=session,
+        chat_id=-100123,
+        scene="agent_chat",
+        provider_name="DeepSeek",
+        model_key="deepseek-chat",
+        prompt_tokens=1500,
+        cached_tokens=500,
+        completion_tokens=200,
+        credits_cost=3.85,
+        counts_toward_quota=True,
+        user_id=42,
+        message_id=99,
+    )
+    assert log.chat_id == -100123
+    assert log.credits_cost == 3.85
+    assert log.counts_toward_quota is True
+    session.add.assert_called_once_with(log)
+
+    mock_res = MagicMock()
+    mock_res.scalar.return_value = 42.75
+    session.execute.return_value = mock_res
+    used = await repo.get_daily_quota_used(session, -100123, "Asia/Shanghai")
+    assert used == 42.75

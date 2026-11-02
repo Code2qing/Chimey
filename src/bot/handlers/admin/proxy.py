@@ -19,7 +19,9 @@ from src.bot.utils.sender import (
 )
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.repositories import llm_repo as default_llm_repo
 from src.services.agent import AgentService
+from src.services.billing import LLMCallUsage
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.memory import MemoryService
 
@@ -191,6 +193,8 @@ async def handle_proxy_chat_message(
         reasoning_effort=llm_cfg.reasoning_effort,
         vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
         vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
+        supports_vision=llm_cfg.supports_vision,
+        pricing=llm_cfg.pricing,
     )
 
     # 1. 获取目标群的记忆流水
@@ -235,8 +239,29 @@ async def handle_proxy_chat_message(
                 return
             raise
 
+        records: list[LLMCallUsage] = list(
+            getattr(reply_content, "usage_records", None) or []
+        )
+        if records:
+            for rec in records:
+                await default_llm_repo.record_usage(
+                    session=session,
+                    chat_id=target_chat_id,
+                    user_id=sender.id if sender else None,
+                    message_id=message.message_id,
+                    scene="admin_proxy",
+                    counts_toward_quota=False,
+                    provider_name=rec.provider_name,
+                    model_key=rec.model_key,
+                    prompt_tokens=rec.prompt_tokens,
+                    cached_tokens=rec.cached_tokens,
+                    completion_tokens=rec.completion_tokens,
+                    credits_cost=rec.credits_cost,
+                )
+            await session.commit()
+
         reply_content = resolve_telegram_message_links(
-            text=reply_content,
+            text=str(reply_content),
             chat_id=target_chat_id,
         )
 

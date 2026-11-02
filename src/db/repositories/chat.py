@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message
 from src.db.repositories.base import BaseRepository
+from src.db.repositories.llm import _binding_load_options
 
 
 class ChatRepository(BaseRepository[Chat]):
@@ -226,8 +227,12 @@ class ChatRepository(BaseRepository[Chat]):
     async def get_llm_config(
         self, session: AsyncSession, chat_id: int
     ) -> ChatLLMConfig | None:
-        """获取按群 LLM 配置；无记录 = 全部继承全局配置"""
-        stmt = select(ChatLLMConfig).where(ChatLLMConfig.chat_id == chat_id)
+        """获取按群 LLM 配置（预加载关联模型与供应商）"""
+        stmt = (
+            select(ChatLLMConfig)
+            .options(*_binding_load_options())
+            .where(ChatLLMConfig.chat_id == chat_id)
+        )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
 

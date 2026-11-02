@@ -44,20 +44,8 @@ class Settings(BaseSettings):
         auth = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
         return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/0"
 
-    # LLM 推理模型配置 (标准 OpenAI 协议)
-    LLM_MODEL: str = "openai/deepseek-chat"
-    LLM_API_BASE: str = "https://api.deepseek.com/v1"
-    LLM_API_KEY: str = ""
+    # LLM Agent 执行循环上限
     LLM_MAX_ITERATIONS: int = 3
-    LLM_REASONING_EFFORT: str | None = (
-        None  # 思考等级，支持 low / medium / high / None (关闭或模型默认)
-    )
-
-    # 主动交互决策轻量模型独立配置（留空时自动回退至 LLM_MODEL）
-    PROACTIVE_LLM_MODEL: str | None = None
-    PROACTIVE_LLM_API_BASE: str | None = None
-    PROACTIVE_LLM_API_KEY: str | None = None
-    PROACTIVE_LLM_REASONING_EFFORT: str | None = None  # 支持 low / medium / high / None (关闭)
 
     # 主动交互雷达与频控全局默认配置 (代码中具备稳健默认值，支持环境变量覆盖)
     PROACTIVE_VELOCITY_WINDOW_SECONDS: int = 120
@@ -106,11 +94,7 @@ class Settings(BaseSettings):
     WEB_SEARCH_TIMEOUT: float = 8.0
     WEB_SEARCH_CONTENT_MAX_LENGTH: int = 500
 
-    # 视觉多模态配置 (Vision Multimodal)
-    VISION_MODE: str = "auto"  # 支持 "auto" (自动探测), "direct" (直连主模型), "adapter" (双模型适配转写)
-    VISION_MODEL: str | None = None  # 独立视觉模型，如 "openai/Qwen/Qwen2.5-VL-7B-Instruct", "gpt-6-luna"
-    VISION_API_BASE: str | None = None  # 视觉模型 API 地址，如 "https://api.siliconflow.cn/v1"
-    VISION_API_KEY: str | None = None
+    # 视觉图片压缩与调用超时配置 (Vision Multimodal)
     VISION_MAX_DIMENSION: int = 1280  # 图片长边缩放上限 (px)
     VISION_JPEG_QUALITY: int = 85  # JPEG 压缩质量
     VISION_TIMEOUT: float = 30.0  # 视觉模型单次调用超时上限 (秒)
@@ -171,10 +155,6 @@ class Settings(BaseSettings):
         "TELETHON_PHONE",
         "TAVILY_API_KEY",
         "CHUNKER_RECENT_DAYS",
-        "PROACTIVE_LLM_MODEL",
-        "PROACTIVE_LLM_API_BASE",
-        "PROACTIVE_LLM_API_KEY",
-        "PROACTIVE_LLM_REASONING_EFFORT",
         "PROACTIVE_MEMORY_KEYWORDS_REGEX",
         "PROACTIVE_HELP_QUESTION_REGEX",
         "PROACTIVE_FLAG_REGEX",
