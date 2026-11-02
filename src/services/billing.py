@@ -8,8 +8,7 @@ GLOBAL_CONFIG_CHAT_ID = 0
 DEFAULT_DAILY_CREDITS_LIMIT = 1000.0
 
 _QUOTA_FOOTER_RE = re.compile(
-    r"(?:\n\s*)?(?:>\s*|<blockquote>)?⚡\s*本次消耗.*?积分\s*[｜|]\s*今日剩余.*?(?:</blockquote>)?\s*$",
-    re.DOTALL,
+    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*积分\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
 )
 
 

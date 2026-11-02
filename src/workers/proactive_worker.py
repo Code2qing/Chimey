@@ -79,10 +79,10 @@ class ProactiveWorker:
         self.poll_interval = poll_interval
         self.running = True
 
-    def _agent_service_for_cfg(self, cfg: ResolvedLLMConfig) -> AgentService:
+    def _agent_service_for_cfg(self, cfg: ResolvedLLMConfig | None) -> AgentService:
         """按已解析的群 LLM 配置返回 AgentService。"""
         base = self.agent_service
-        if self._custom_agent and not cfg.is_custom:
+        if cfg is None or (self._custom_agent and not cfg.is_custom):
             return base
         return AgentService(
             model=cfg.model,
@@ -99,9 +99,9 @@ class ProactiveWorker:
             pricing=cfg.pricing,
         )
 
-    def _scorer_for_cfg(self, cfg: ResolvedLLMConfig) -> ProactiveScorer:
+    def _scorer_for_cfg(self, cfg: ResolvedLLMConfig | None) -> ProactiveScorer:
         """按已解析的群 LLM 配置返回打分器"""
-        if self._custom_scorer and not cfg.scorer.is_custom:
+        if cfg is None or (self._custom_scorer and not cfg.scorer.is_custom):
             return self.scorer
         s = cfg.scorer
         return ProactiveScorer(
@@ -143,6 +143,10 @@ class ProactiveWorker:
             await session.commit()
         except Exception as exc:
             logger.warning("记录主动交互 Token 流水失败 (chat=%s): %s", chat_id, exc)
+            try:
+                await session.rollback()
+            except Exception:
+                pass
 
     async def _check_if_already_answered(
         self,
@@ -305,11 +309,15 @@ class ProactiveWorker:
         is_hot_velocity = track == "banter" and sub_type == "hot_velocity"
         now_local = format_datetime_for_chat(datetime.now(UTC), chat.timezone)
         # 按群解析 LLM 配置（含打分模型）；配置损坏则跳过本轮任务（不打扰群聊）
+        llm_cfg = None
         try:
             llm_cfg = await resolve_chat_llm_config(session, chat_id, self.chat_repo)
         except LLMConfigError as exc:
-            logger.warning("群组 %s 主动交互跳过（LLM 配置损坏）：%s", chat_id, exc)
-            return False
+            if not (self._custom_scorer and self._custom_agent) or "非法类型" not in str(
+                exc
+            ):
+                logger.warning("群组 %s 主动交互跳过（LLM 配置损坏）：%s", chat_id, exc)
+                return False
         decision = await self._scorer_for_cfg(llm_cfg).evaluate(
             chat_title=chat.title,
             timezone_str=chat.timezone,

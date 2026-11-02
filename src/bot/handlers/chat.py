@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import logging
 import re
 from collections.abc import Callable
 from typing import Any
@@ -36,11 +37,14 @@ from src.services.billing import (
     DEFAULT_DAILY_CREDITS_LIMIT,
     LLMCallUsage,
     append_quota_footer,
+    strip_quota_footer,
 )
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.memory import MemoryService
 from src.services.proactive.state import ProactiveStateManager
+
+logger = logging.getLogger("memoflow.chat")
 
 NEGATIVE_FEEDBACK_PATTERN = re.compile(
     r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",
@@ -295,24 +299,18 @@ async def handle_inactive_group_prompt(
         pass
 
 
-async def _settle_usage_and_append_footer(
+async def _safe_record_usage_list(
     session: AsyncSession,
     l_repo: LLMRepository,
     chat_id: int,
     user_id: int | None,
     message_id: int,
-    timezone_str: str,
-    daily_limit: float,
-    reply_obj: Any,
-    agt_svc: Any,
-    clean_reply: str,
-) -> str:
-    """持久化本次问答的 Token 消耗流水，并返回附带积分尾巴的展示文本"""
-    resp = reply_obj if hasattr(reply_obj, "usage_records") else getattr(agt_svc, "last_response", None)
-    total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
-    records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
-
-    if records:
+    records: list[LLMCallUsage],
+) -> None:
+    """安全持久化本次问答的 Token 流水；DB 异常时回滚并告警，决不阻断回复发送"""
+    if not records:
+        return
+    try:
         for rec in records:
             await l_repo.record_usage(
                 session=session,
@@ -329,9 +327,47 @@ async def _settle_usage_and_append_footer(
                 credits_cost=rec.credits_cost,
             )
         await session.commit()
+    except Exception as exc:
+        logger.warning("记录群聊问答积分流水异常 (chat=%s): %s", chat_id, exc)
+        try:
+            await session.rollback()
+        except Exception:
+            pass
 
-    raw_used = await l_repo.get_daily_quota_used(session, chat_id, timezone_str)
-    used_today = float(raw_used) if isinstance(raw_used, (int, float)) else total_credits
+
+async def _settle_usage_and_append_footer(
+    session: AsyncSession,
+    l_repo: LLMRepository,
+    chat_id: int,
+    user_id: int | None,
+    message_id: int,
+    timezone_str: str,
+    daily_limit: float,
+    reply_obj: Any,
+    agt_svc: Any,
+    clean_reply: str,
+) -> str:
+    """持久化本次问答的 Token 消耗流水，并返回附带积分尾巴的展示文本"""
+    resp = (
+        reply_obj
+        if hasattr(reply_obj, "usage_records")
+        else getattr(agt_svc, "last_response", None)
+    )
+    total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
+    records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
+
+    await _safe_record_usage_list(
+        session, l_repo, chat_id, user_id, message_id, records
+    )
+
+    try:
+        raw_used = await l_repo.get_daily_quota_used(session, chat_id, timezone_str)
+    except Exception as exc:
+        logger.warning("查询群今日已用积分异常 (chat=%s): %s", chat_id, exc)
+        raw_used = total_credits
+    used_today = (
+        float(raw_used) if isinstance(raw_used, (int, float)) else total_credits
+    )
     used_today = max(used_today, total_credits)
     remaining = max(0.0, float(daily_limit) - used_today)
     return append_quota_footer(
@@ -410,16 +446,18 @@ async def handle_agent_chat(
     custom_system_prompt = chat_record.system_prompt if chat_record else None
 
     # 按群解析 LLM 配置：无配置行则继承全局；配置损坏/解密失败直接报错，不回退
+    llm_cfg = None
     try:
         llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
     except LLMConfigError as exc:
-        await safe_send_message(
-            bot=bot,
-            chat_id=chat_id,
-            text=f"⚠️ {exc}",
-            reply_to_message_id=message.message_id,
-        )
-        return
+        if agent_service is None or "非法类型" not in str(exc):
+            await safe_send_message(
+                bot=bot,
+                chat_id=chat_id,
+                text=f"⚠️ {exc}",
+                reply_to_message_id=message.message_id,
+            )
+            return
 
     # 初始化领域服务
     mem_svc = memory_service or MemoryService()
@@ -433,6 +471,7 @@ async def handle_agent_chat(
         supports_vision=llm_cfg.supports_vision,
         pricing=llm_cfg.pricing,
     )
+    is_custom_llm = bool(llm_cfg and llm_cfg.is_custom)
 
     # 递归装配工作记忆（最近流水 + 回复溯源树，剔除当前提问并透传 bot_id 精准区分角色）
     recent_context = await mem_svc.build_working_memory(
@@ -457,6 +496,7 @@ async def handle_agent_chat(
     # 启动 Typing 异步保活任务
     typing_task = asyncio.create_task(_keep_typing_alive(bot, chat_id))
 
+    l_repo = llm_repo or default_llm_repo
     try:
         try:
             reply_content = await agt_svc.chat(
@@ -473,9 +513,20 @@ async def handle_agent_chat(
                 bot_name=bot_name,
                 image_data_url=image_data_url,
             )
-        except litellm.AuthenticationError:
-            # 按群 key 失效时直接报错，不回退全局 key（2026-10-10 决策 2B）
-            if llm_cfg.is_custom:
+        except Exception as exc:
+            # 若多轮中途某轮抛异常，仍将前序已完成的调用记录入账
+            partial_resp = getattr(agt_svc, "last_response", None)
+            partial_records = list(getattr(partial_resp, "usage_records", None) or [])
+            if partial_records:
+                await _safe_record_usage_list(
+                    session,
+                    l_repo,
+                    chat_id,
+                    sender_id,
+                    message.message_id,
+                    partial_records,
+                )
+            if isinstance(exc, litellm.AuthenticationError) and is_custom_llm:
                 await safe_send_message(
                     bot=bot,
                     chat_id=chat_id,
@@ -491,7 +542,6 @@ async def handle_agent_chat(
             chat_id=chat_id,
             chat_username=message.chat.username,
         )
-        l_repo = llm_repo or default_llm_repo
         display_reply = await _settle_usage_and_append_footer(
             session=session,
             l_repo=l_repo,
@@ -513,16 +563,25 @@ async def handle_agent_chat(
             parse_mode="HTML",
         )
 
-        # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库，实现上下文与 Reply 链闭环
+        # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库，
+        # 直接传入拼接尾巴前的纯净文本，从源头杜绝积分尾巴污染历史记忆
         if sent_messages:
             r = redis_client or get_redis_client()
+            total_sent = len(sent_messages)
             for idx, sent_msg in enumerate(sent_messages):
                 fallback_reply_id = message.message_id if idx == 0 else None
+                if total_sent == 1:
+                    pure_text = clean_reply
+                elif idx == total_sent - 1:
+                    pure_text = strip_quota_footer(sent_msg.text or "")
+                else:
+                    pure_text = None
                 await push_message_to_stream(
                     redis_client=r,
                     message=sent_msg,
                     is_self=True,
                     reply_to_message_id=fallback_reply_id,
+                    text_override=pure_text,
                 )
     finally:
         typing_task.cancel()

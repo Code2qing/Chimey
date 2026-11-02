@@ -37,10 +37,13 @@ class IngestionService:
         stream_key: str | None = None,
         is_self: bool = False,
         reply_to_message_id: int | None = None,
+        text_override: str | None = None,
     ) -> dict[str, str]:
         """提取消息并极速推入 Redis Stream 缓冲总线 (<1ms)"""
         payload = extract_message_payload(message, is_self=is_self)
-        if is_self and payload.get("text"):
+        if text_override is not None:
+            payload["text"] = text_override
+        elif is_self and payload.get("text"):
             payload["text"] = strip_quota_footer(str(payload["text"]))
         if reply_to_message_id is not None and not payload["reply_to_message_id"]:
             payload["reply_to_message_id"] = str(reply_to_message_id)
@@ -68,6 +71,7 @@ async def push_message_to_stream(
     stream_key: str = "tg:stream:messages",
     is_self: bool = False,
     reply_to_message_id: int | None = None,
+    text_override: str | None = None,
 ) -> dict[str, str]:
     """快捷推流函数，直接复用 IngestionService 逻辑"""
     return await default_ingestion_service.push_message_to_stream(
@@ -76,4 +80,5 @@ async def push_message_to_stream(
         stream_key=stream_key,
         is_self=is_self,
         reply_to_message_id=reply_to_message_id,
+        text_override=text_override,
     )

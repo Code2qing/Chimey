@@ -208,7 +208,12 @@ class AgentExecutionGuard:
             return self
         self.acquired_permit = True
 
-        if self.daily_limit <= 0 or self.daily_used >= self.daily_limit:
+        if self.daily_limit <= 0:
+            self.allowed = False
+            self.reject_reason = "本群今日问答额度已设为 0（已禁用问答）。"
+            return self
+
+        if self.daily_used >= self.daily_limit:
             self.allowed = False
             used_str = format_credit_amount(self.daily_used)
             limit_str = format_limit_amount(self.daily_limit)

@@ -299,7 +299,7 @@ class AgentService:
             user_message,
         ]
 
-        # 跟踪性能与 Token / 积分消耗
+        # 跟踪性能与 Token / 积分消耗（实时同步至 self.last_response 以防中途异常丢失已产生账单）
         start_time = time.perf_counter()
         total_prompt_tokens = 0
         total_completion_tokens = 0
@@ -311,6 +311,11 @@ class AgentService:
             if isinstance(v_usage, LLMCallUsage):
                 usage_records.append(v_usage)
                 total_credits += v_usage.credits_cost
+        self.last_response = AgentChatResponse(
+            "",
+            total_credits=total_credits,
+            usage_records=usage_records,
+        )
         total_llm_time = 0.0
         total_tool_time = 0.0
         tools_invoked: list[str] = []
@@ -348,6 +353,14 @@ class AgentService:
                 total_completion_tokens += round_usage.completion_tokens
                 total_cached_tokens += round_usage.cached_tokens
                 total_credits += round_usage.credits_cost
+                self.last_response = AgentChatResponse(
+                    "",
+                    total_credits=total_credits,
+                    prompt_tokens=total_prompt_tokens,
+                    cached_tokens=total_cached_tokens,
+                    completion_tokens=total_completion_tokens,
+                    usage_records=usage_records,
+                )
                 logger.info(
                     "🧠 [LLM Call] Chat: %s | Round %d | prompt=%d (cached=%d) completion=%d | credits=%.4f",
                     chat_id,

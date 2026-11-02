@@ -36,8 +36,8 @@ def _get_fernet() -> Fernet:
     if not key:
         raise LLMConfigValidationError(
             "未配置 LLM_CONFIG_ENCRYPTION_KEY，无法保存 API Key。"
-            "请在 .env 中设置（生成：python -c \"from cryptography.fernet import "
-            "Fernet; print(Fernet.generate_key().decode())\"）"
+            "请在 .env 中设置（生成：python3 -c \"import os, base64; "
+            "print(base64.urlsafe_b64encode(os.urandom(32)).decode())\"）"
         )
     try:
         return Fernet(key.encode())
@@ -153,19 +153,30 @@ def _extract_model_credentials(
     return norm_model, api_key, provider.api_base, pricing
 
 
+def _is_same_model(a: LLMModel | None, b: LLMModel | None) -> bool:
+    if a is None or b is None:
+        return False
+    if a.id is not None and b.id is not None and a.id == b.id:
+        return True
+    return a.provider_id == b.provider_id and a.model_key == b.model_key
+
+
 def _resolve_vision_slot(
     chat_row: ChatLLMConfig | None,
     global_row: ChatLLMConfig | None,
-    main_supports_vision: bool,
+    main_model_obj: LLMModel,
     main_pricing: ModelPricing,
 ) -> ResolvedVisionConfig | None:
-    """自动推导视觉模式：配置了独立视觉模型走 adapter；否则主模型支持多模态走 direct"""
+    """自动推导视觉模式：配置了不同于主模型的独立视觉模型（或主模型不支持多模态）走 adapter；否则主模型支持多模态走 direct"""
     v_model_obj = (chat_row.vision_model if chat_row else None) or (
         global_row.vision_model if global_row else None
     )
+    main_supports_vision = bool(main_model_obj.supports_vision)
+    same_as_main = _is_same_model(v_model_obj, main_model_obj)
     mode = resolve_effective_vision_mode(
         main_supports_vision=main_supports_vision,
         has_vision_adapter=(v_model_obj is not None),
+        vision_is_same_as_main=same_as_main,
     )
     if mode == "none":
         return None
@@ -188,87 +199,63 @@ def _resolve_scorer_slot(
     chat_row: ChatLLMConfig | None,
     global_row: ChatLLMConfig | None,
     main_cfg: ResolvedLLMConfig,
-    main_supports_reasoning: bool,
 ) -> ResolvedScorerConfig:
-    """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型"""
+    """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型（思考档位严格跟随所采纳模型所在层级）"""
     chat_scorer = chat_row.scorer_model if chat_row else None
     global_scorer = global_row.scorer_model if global_row else None
-    s_model_obj = chat_scorer or global_scorer
-    raw_effort = (
-        chat_row.scorer_reasoning_effort
-        if (chat_row and chat_row.scorer_reasoning_effort)
-        else (global_row.scorer_reasoning_effort if global_row else None)
-    )
-    if s_model_obj is not None:
-        norm_m, api_key, api_base, s_pricing = _extract_model_credentials(
-            s_model_obj, "打分模型"
-        )
-        effort = raw_effort if s_model_obj.supports_reasoning else None
+    if chat_scorer is not None:
+        s_model_obj = chat_scorer
+        raw_effort = chat_row.scorer_reasoning_effort if chat_row else None
+        is_custom = True
+    elif global_scorer is not None:
+        s_model_obj = global_scorer
+        raw_effort = global_row.scorer_reasoning_effort if global_row else None
+        is_custom = False
+    else:
         return ResolvedScorerConfig(
-            model=norm_m,
-            api_key=api_key,
-            api_base=api_base,
-            reasoning_effort=effort,
-            is_custom=(chat_scorer is not None),
-            pricing=s_pricing,
+            model=main_cfg.model,
+            api_key=main_cfg.api_key,
+            api_base=main_cfg.api_base,
+            reasoning_effort=main_cfg.reasoning_effort,
+            is_custom=False,
+            pricing=main_cfg.pricing,
         )
-    fallback_effort = (
-        (raw_effort or main_cfg.reasoning_effort) if main_supports_reasoning else None
+
+    norm_m, api_key, api_base, s_pricing = _extract_model_credentials(
+        s_model_obj, "打分模型"
     )
+    effort = raw_effort if s_model_obj.supports_reasoning else None
     return ResolvedScorerConfig(
-        model=main_cfg.model,
-        api_key=main_cfg.api_key,
-        api_base=main_cfg.api_base,
-        reasoning_effort=fallback_effort,
-        is_custom=False,
-        pricing=main_cfg.pricing,
-    )
-
-
-def _make_mock_fallback_config() -> ResolvedLLMConfig:
-    """当单元测试注入了未配置 get_llm_config 的 MagicMock 仓储时，返回兜底配置以保持测试隔离"""
-    default_pricing = ModelPricing(provider_name="mock", model_key="openai/mock-model")
-    scorer = ResolvedScorerConfig(
-        model="openai/mock-model",
-        api_key="sk-mock",
-        api_base="https://api.example.com/v1",
-        reasoning_effort=None,
-        is_custom=False,
-        pricing=default_pricing,
-    )
-    return ResolvedLLMConfig(
-        model="openai/mock-model",
-        api_key="sk-mock",
-        api_base="https://api.example.com/v1",
-        reasoning_effort=None,
-        is_custom=False,
-        supports_vision=False,
-        pricing=default_pricing,
-        vision=None,
-        scorer=scorer,
+        model=norm_m,
+        api_key=api_key,
+        api_base=api_base,
+        reasoning_effort=effort,
+        is_custom=is_custom,
+        pricing=s_pricing,
     )
 
 
 async def _fetch_chat_and_global_rows(
     session: AsyncSession, chat_id: int, repo: object
-) -> tuple[ChatLLMConfig | None, ChatLLMConfig | None, bool]:
-    """从仓储读取单群与全局配置行；第三个返回值为 True 表示遇到了未配置的 Mock 对象"""
+) -> tuple[ChatLLMConfig | None, ChatLLMConfig | None]:
+    """从仓储读取单群与全局配置行；仓储不满足契约或返回非法类型时抛 LLMConfigError"""
     if hasattr(repo, "get_chat_and_global_bindings") and isinstance(repo, LLMRepository):
-        chat_row, global_row = await repo.get_chat_and_global_bindings(session, chat_id)
-        return chat_row, global_row, False
+        return await repo.get_chat_and_global_bindings(session, chat_id)
 
     get_fn = getattr(repo, "get_llm_config", None) or getattr(repo, "get_binding", None)
     if get_fn is None:
-        return None, None, True
+        raise LLMConfigError("LLM 配置仓储缺少查询接口 (get_llm_config / get_binding)。")
     chat_row = await get_fn(session, chat_id)
     if chat_row is not None and not isinstance(chat_row, ChatLLMConfig):
-        return None, None, True
+        raise LLMConfigError(
+            f"按群 LLM 配置返回了非法类型 {type(chat_row).__name__}。"
+        )
     if chat_id == GLOBAL_CONFIG_CHAT_ID:
-        return chat_row, chat_row, False
+        return chat_row, chat_row
     global_row = await get_fn(session, GLOBAL_CONFIG_CHAT_ID)
     if global_row is not None and not isinstance(global_row, ChatLLMConfig):
         global_row = None
-    return chat_row, global_row, False
+    return chat_row, global_row
 
 
 async def resolve_chat_llm_config(
@@ -278,16 +265,21 @@ async def resolve_chat_llm_config(
 ) -> ResolvedLLMConfig:
     """解析某群最终生效的 LLM 配置（单群槽位 ➔ 全局默认槽位 chat_id=0）"""
     target_repo = repo if repo is not None else llm_repo
-    chat_row, global_row, is_mock = await _fetch_chat_and_global_rows(
+    chat_row, global_row = await _fetch_chat_and_global_rows(
         session, chat_id, target_repo
     )
-    if is_mock:
-        return _make_mock_fallback_config()
 
     chat_main = chat_row.main_model if chat_row else None
     global_main = global_row.main_model if global_row else None
-    main_model_obj = chat_main or global_main
-    if main_model_obj is None:
+    if chat_main is not None:
+        main_model_obj = chat_main
+        raw_effort = chat_row.main_reasoning_effort if chat_row else None
+        is_custom = chat_id != GLOBAL_CONFIG_CHAT_ID
+    elif global_main is not None:
+        main_model_obj = global_main
+        raw_effort = global_row.main_reasoning_effort if global_row else None
+        is_custom = False
+    else:
         raise LLMNotConfiguredError(
             "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【🌐 模型与供应商】中完成配置。"
         )
@@ -295,16 +287,11 @@ async def resolve_chat_llm_config(
     norm_m, api_key, api_base, main_pricing = _extract_model_credentials(
         main_model_obj, "主模型"
     )
-    raw_effort = (
-        chat_row.main_reasoning_effort
-        if (chat_row and chat_row.main_reasoning_effort)
-        else (global_row.main_reasoning_effort if global_row else None)
-    )
     effort = raw_effort if main_model_obj.supports_reasoning else None
     vision_cfg = _resolve_vision_slot(
         chat_row,
         global_row,
-        main_supports_vision=bool(main_model_obj.supports_vision),
+        main_model_obj=main_model_obj,
         main_pricing=main_pricing,
     )
     resolved = ResolvedLLMConfig(
@@ -312,7 +299,7 @@ async def resolve_chat_llm_config(
         api_key=api_key,
         api_base=api_base,
         reasoning_effort=effort,
-        is_custom=(chat_main is not None and chat_id != GLOBAL_CONFIG_CHAT_ID),
+        is_custom=is_custom,
         supports_vision=bool(main_model_obj.supports_vision),
         pricing=main_pricing,
         vision=vision_cfg,
@@ -321,7 +308,6 @@ async def resolve_chat_llm_config(
         chat_row,
         global_row,
         main_cfg=resolved,
-        main_supports_reasoning=bool(main_model_obj.supports_reasoning),
     )
     return resolved
 

@@ -37,6 +37,32 @@ from .utils import _edit_panel
 __all__ = ["_refresh_llmhub_panel", "handle_llm_hub_input"]
 
 
+def _parse_cb_entity_id(data: str | None) -> int | None:
+    """解析回调 data 第 3 段中的整数主键 ID"""
+    if not data:
+        return None
+    parts = data.split(":")
+    if len(parts) < 3:
+        return None
+    try:
+        return int(parts[2])
+    except ValueError:
+        return None
+
+
+def _build_confirm_keyboard(
+    confirm_text: str, confirm_cb: str, cancel_cb: str
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=confirm_text, callback_data=confirm_cb),
+                InlineKeyboardButton(text="🔙 取消返回", callback_data=cancel_cb),
+            ]
+        ]
+    )
+
+
 async def _refresh_llmhub_panel(
     callback: CallbackQuery,
     session: AsyncSession,
@@ -90,9 +116,8 @@ async def cb_provider_detail(
 ) -> None:
     """查看单个供应商详情及旗下模型列表"""
     await state.clear()
-    try:
-        provider_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    provider_id = _parse_cb_entity_id(callback.data)
+    if provider_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
@@ -109,13 +134,9 @@ async def cb_provider_detail(
 @admin_router.callback_query(F.data.startswith("adm:provedit:"), SuperAdminFilter())
 async def cb_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
     """进入修改供应商名称 / API Base / API Key 的输入状态"""
-    parts = callback.data.split(":", 3)
-    if len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
-        await callback.answer("参数错误", show_alert=True)
-        return
-    try:
-        provider_id = int(parts[2])
-    except ValueError:
+    parts = (callback.data or "").split(":", 3)
+    provider_id = _parse_cb_entity_id(callback.data)
+    if provider_id is None or len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
         await callback.answer("参数错误", show_alert=True)
         return
     key = parts[3]
@@ -139,17 +160,49 @@ async def cb_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> 
 
 
 @admin_router.callback_query(F.data.startswith("adm:provdel:"), SuperAdminFilter())
+async def cb_provider_delete_confirm(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """弹出删除供应商二次确认提示"""
+    await state.clear()
+    provider_id = _parse_cb_entity_id(callback.data)
+    if provider_id is None:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    provider = await repo.get_provider(session, provider_id)
+    if not provider:
+        await callback.answer("供应商不存在", show_alert=True)
+        return
+    m_count = len(provider.models or [])
+    kb = _build_confirm_keyboard(
+        "⚠️ 确认删除供应商",
+        f"adm:provdelok:{provider_id}",
+        f"adm:prov:{provider_id}",
+    )
+    await _edit_panel(
+        callback,
+        f"⚠️ **确认删除供应商：{provider.name}？**\n\n"
+        f"此操作将级联删除旗下 `{m_count}` 个模型，且已绑定这些模型的全局/单群角色槽位将自动解绑。",
+        kb,
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:provdelok:"), SuperAdminFilter())
 async def cb_provider_delete(
     callback: CallbackQuery,
     state: FSMContext,
     session: AsyncSession,
     llm_repository: LLMRepository | None = None,
 ) -> None:
-    """删除供应商（级联清理旗下模型并自动解绑槽位）"""
+    """确认删除供应商（级联清理旗下模型并自动解绑槽位）"""
     await state.clear()
-    try:
-        provider_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    provider_id = _parse_cb_entity_id(callback.data)
+    if provider_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
@@ -163,9 +216,8 @@ async def cb_provider_delete(
 @admin_router.callback_query(F.data.startswith("adm:mdladd:"), SuperAdminFilter())
 async def cb_model_add_start(callback: CallbackQuery, state: FSMContext) -> None:
     """进入在某供应商下新增模型的输入状态"""
-    try:
-        provider_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    provider_id = _parse_cb_entity_id(callback.data)
+    if provider_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     label, hint = LLM_HUB_INPUT_FIELDS["add_model"]
@@ -196,9 +248,8 @@ async def cb_model_detail(
 ) -> None:
     """查看单个模型详情、能力开关与积分定价"""
     await state.clear()
-    try:
-        model_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
@@ -219,13 +270,9 @@ async def cb_model_toggle(
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """一键切换模型的多模态支持 (vision) 或思考档位支持 (reasoning)"""
-    parts = callback.data.split(":", 3)
-    if len(parts) < 4 or parts[3] not in ("vision", "reasoning"):
-        await callback.answer("参数错误", show_alert=True)
-        return
-    try:
-        model_id = int(parts[2])
-    except ValueError:
+    parts = (callback.data or "").split(":", 3)
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None or len(parts) < 4 or parts[3] not in ("vision", "reasoning"):
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
@@ -233,14 +280,8 @@ async def cb_model_toggle(
     if not model:
         await callback.answer("模型不存在", show_alert=True)
         return
-    if parts[3] == "vision":
-        await repo.update_model(
-            session, model_id, supports_vision=not model.supports_vision
-        )
-    else:
-        await repo.update_model(
-            session, model_id, supports_reasoning=not model.supports_reasoning
-        )
+    field = "supports_vision" if parts[3] == "vision" else "supports_reasoning"
+    await repo.update_model(session, model_id, **{field: not getattr(model, field)})
     await session.commit()
     updated = await repo.get_model(session, model_id)
     if updated:
@@ -253,13 +294,9 @@ async def cb_model_toggle(
 @admin_router.callback_query(F.data.startswith("adm:mdledit:"), SuperAdminFilter())
 async def cb_model_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
     """进入修改模型显示名称或三档积分单价的输入状态"""
-    parts = callback.data.split(":", 3)
-    if len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
-        await callback.answer("参数错误", show_alert=True)
-        return
-    try:
-        model_id = int(parts[2])
-    except ValueError:
+    parts = (callback.data or "").split(":", 3)
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None or len(parts) < 4 or parts[3] not in LLM_HUB_INPUT_FIELDS:
         await callback.answer("参数错误", show_alert=True)
         return
     key = parts[3]
@@ -289,9 +326,8 @@ async def cb_model_test(
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """发起 1 token ping 测试验证模型与供应商连通性"""
-    try:
-        model_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
@@ -314,17 +350,46 @@ async def cb_model_test(
 
 
 @admin_router.callback_query(F.data.startswith("adm:mdldel:"), SuperAdminFilter())
+async def cb_model_delete_confirm(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    llm_repository: LLMRepository | None = None,
+) -> None:
+    """弹出删除模型二次确认提示"""
+    await state.clear()
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    repo = llm_repository or default_llm_repo
+    model = await repo.get_model(session, model_id)
+    if not model:
+        await callback.answer("模型不存在", show_alert=True)
+        return
+    kb = _build_confirm_keyboard(
+        "⚠️ 确认删除模型", f"adm:mdldelok:{model_id}", f"adm:mdl:{model_id}"
+    )
+    await _edit_panel(
+        callback,
+        f"⚠️ **确认删除模型：{model.display_name} (`{model.model_key}`)？**\n\n"
+        "删除后已绑定该模型的全局/单群角色槽位将自动解绑并回退。",
+        kb,
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:mdldelok:"), SuperAdminFilter())
 async def cb_model_delete(
     callback: CallbackQuery,
     state: FSMContext,
     session: AsyncSession,
     llm_repository: LLMRepository | None = None,
 ) -> None:
-    """删除模型并返回所属供应商详情页"""
+    """确认删除模型并返回所属供应商详情页"""
     await state.clear()
-    try:
-        model_id = int(callback.data.split(":")[2])
-    except (IndexError, ValueError):
+    model_id = _parse_cb_entity_id(callback.data)
+    if model_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo

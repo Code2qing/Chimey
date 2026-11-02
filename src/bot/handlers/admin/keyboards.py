@@ -87,7 +87,7 @@ def _render_chat_menu_text(
     if flow_stats is not None:
         max_c = chat.agent_max_concurrency or DEFAULT_MAX_CONCURRENCY
         daily = chat.agent_daily_limit
-        if daily is None:
+        if not isinstance(daily, (int, float)):
             daily = DEFAULT_DAILY_LIMIT
         if daily <= 0:
             flow_line = f"并发 `{flow_stats['sem_in_use']}/{max_c}` / 今日问答：已禁用"
@@ -240,7 +240,7 @@ def _render_flowctl_text(chat) -> str:
     return (
         "🚦 **问答流控配置**\n\n"
         f"并发问答数：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
-        f"每日积分限额：`{daily_disp}`（按群时区每日 00:00 重置的积分上限）\n"
+        f"每日积分限额：`{daily_disp}`（按群时区每日 00:00 重置；准入预检拦截超额请求，临界点允许当前在途并发问答完成结算）\n"
         f"个人频次上限：`{count}`（单人时间窗口内最多提问次数）\n"
         f"个人时间窗口：`{window}` 秒（单人流控滑动时间窗口）\n\n"
         "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
