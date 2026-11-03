@@ -144,7 +144,7 @@ async def _handle_add_model_input(
         await message.bot.send_message(
             chat_id=message.chat.id,
             text=markdown_to_telegram_html(
-                f"✅ 模型 **{fresh.display_name}** 已创建！可继续切换能力或设置积分单价：\n\n"
+                f"✅ 模型 **{fresh.display_name}** 已创建！可继续切换能力或设置 Credits 单价：\n\n"
                 + _render_model_text(fresh)
             ),
             parse_mode="HTML",

@@ -8,7 +8,7 @@ GLOBAL_CONFIG_CHAT_ID = 0
 DEFAULT_DAILY_CREDITS_LIMIT = 1000.0
 
 _QUOTA_FOOTER_RE = re.compile(
-    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*积分(?:[（(]\s*`?[^`\r\n)）]+`?\s*[Tt]okens?[)）])?\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
+    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*(?:积分|Credits)(?:[（(]\s*`?[^`\r\n)）]+`?\s*[Tt]okens?[)）])?\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
 )
 
 
@@ -128,7 +128,7 @@ def format_quota_footer(
     limit_str = format_limit_amount(daily_limit)
     tok_str = f"{max(0, int(total_tokens or 0)):,}"
     return (
-        f"\n\n> ⚡ 本次消耗 `{cost_str}` 积分（`{tok_str}` Tokens）"
+        f"\n\n> ⚡ 本次消耗 `{cost_str}` Credits（`{tok_str}` Tokens）"
         f" ｜ 今日剩余 `{rem_str} / {limit_str}`"
     )
 

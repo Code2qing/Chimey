@@ -100,7 +100,7 @@ def _render_provider_text(provider: LLMProvider) -> str:
         f"- **旗下模型数**：`{len(models)}` 个\n",
     ]
     if models:
-        lines.append("📦 **模型列表**（点击下方模型按钮可配置能力与积分单价）：")
+        lines.append("📦 **模型列表**（点击下方模型按钮可配置能力与 Credits 单价）：")
         for m in models:
             v_tag = "👁️多模态" if m.supports_vision else "纯文本"
             r_tag = "🧠可思考" if m.supports_reasoning else "普通"
@@ -180,10 +180,10 @@ def _render_model_text(model: LLMModel) -> str:
         f"- **调用标识 (model_key)**：`{model.model_key}`\n"
         f"- **多模态看图**：{v_str}\n"
         f"- **思考档位调节**：{r_str}\n\n"
-        "💰 **Token 积分单价（每百万 Tokens）**：\n"
-        f"- **常规输入价**：`{in_p}` 积分 / 1M\n"
-        f"- **缓存命中输入价**：`{cache_p}` 积分 / 1M\n"
-        f"- **输出单价**：`{out_p}` 积分 / 1M"
+        "💰 **Token Credits 单价（每百万 Tokens）**：\n"
+        f"- **常规输入价**：`{in_p}` Credits / 1M\n"
+        f"- **缓存命中输入价**：`{cache_p}` Credits / 1M\n"
+        f"- **输出单价**：`{out_p}` Credits / 1M"
     )
 
 
