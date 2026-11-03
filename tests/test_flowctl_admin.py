@@ -93,7 +93,7 @@ async def test_cb_flowctl_input_enters_fsm():
         panel_chat_id=-1001234567890, config_key="daily_limit", config_scope="agent_flow"
     )
     text = cb.message.edit_text.call_args.args[0]
-    assert "每日积分限额" in text
+    assert "每日 Credits 限额" in text
     assert "60" in text  # 当前值
 
 
@@ -195,6 +195,6 @@ async def test_build_flowctl_keyboard_shows_current_values():
     kb = _build_flowctl_keyboard(chat, -1001234567890)
     texts = [b.text for row in kb.inline_keyboard for b in row]
     assert any("并发问答数：3" in t for t in texts)
-    assert any("每日积分限额：120" in t for t in texts)
+    assert any("每日 Credits 限额：120" in t for t in texts)
     assert any("个人频次上限：8" in t for t in texts)
     assert any("个人时间窗口(秒)：300" in t for t in texts)

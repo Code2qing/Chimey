@@ -120,7 +120,7 @@ async def test_agent_execution_guard_daily_limit(fake_redis):
         assert guard1.allowed is True
     async with guard2:
         assert guard2.allowed is False
-        assert "今日积分额度已用尽" in guard2.reject_reason
+        assert "今日 Credits 已用尽" in guard2.reject_reason
 
 
 @pytest.mark.asyncio

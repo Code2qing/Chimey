@@ -280,7 +280,7 @@ class AgentExecutionGuard:
             used_str = format_credit_amount(self.daily_used)
             limit_str = format_limit_amount(self.daily_limit)
             self.reject_reason = (
-                f"本群今日积分额度已用尽（已用 {used_str} / {limit_str} 积分，每日 00:00 重置），请明日再试。"
+                f"本群今日 Credits 已用尽（已用 {used_str} / {limit_str} Credits，每日 00:00 重置），请明日再试。"
             )
             return self
 

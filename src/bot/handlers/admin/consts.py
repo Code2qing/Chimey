@@ -85,16 +85,16 @@ LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
         "请输入新的模型显示名称（如 `DeepSeek-V3`）：",
     ),
     "edit_model_input_price": (
-        "常规输入单价 (积分/1M Tokens)",
-        "请输入常规输入每百万 Token 消耗的积分（非负数字，如 `2000`）：",
+        "常规输入单价 (Credits/1M Tokens)",
+        "请输入常规输入每百万 Token 消耗的 Credits（非负数字，如 `2000`）：",
     ),
     "edit_model_cache_price": (
-        "缓存命中输入单价 (积分/1M Tokens)",
-        "请输入缓存命中输入每百万 Token 消耗的积分（非负数字，如 `500`；发送 `-` 则与常规输入同价）：",
+        "缓存命中输入单价 (Credits/1M Tokens)",
+        "请输入缓存命中输入每百万 Token 消耗的 Credits（非负数字，如 `500`；发送 `-` 则与常规输入同价）：",
     ),
     "edit_model_output_price": (
-        "输出单价 (积分/1M Tokens)",
-        "请输入输出每百万 Token 消耗的积分（非负数字，如 `8000`）：",
+        "输出单价 (Credits/1M Tokens)",
+        "请输入输出每百万 Token 消耗的 Credits（非负数字，如 `8000`）：",
     ),
 }
 
@@ -107,8 +107,8 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     ),
     "daily_limit": (
         "agent_daily_limit",
-        "每日积分限额",
-        "请输入该群每日积分额度上限（非负数字，默认 1000，按群时区每日 00:00 重置；填 0 则禁用本群问答）",
+        "每日 Credits 限额",
+        "请输入该群每日 Credits 上限（非负数字，默认 1000，按群时区每日 00:00 重置；填 0 则禁用本群问答）",
     ),
     "daily_question_limit": (
         "agent_daily_question_limit",
