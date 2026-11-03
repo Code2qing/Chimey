@@ -193,7 +193,7 @@ def test_quota_footer_append_and_strip():
         body, cost=4.2, remaining=995.8, daily_limit=1000, total_tokens=1580
     )
     assert (
-        "<tg-spoiler>⚡ 本次消耗 4.20 Credits（1,580 Tokens） ｜ 今日剩余 995.80 / 1000</tg-spoiler>"
+        "<tg-spoiler>⚡ 本次消耗 `4.20` Credits（`1,580` Tokens） ｜ 今日剩余 `995.80 / 1000`</tg-spoiler>"
         in with_footer
     )
     assert strip_quota_footer(with_footer) == body
@@ -203,7 +203,7 @@ def test_quota_footer_append_and_strip():
     assert strip_quota_footer(rendered_text) == body
 
     # S4 回归：正文中间引用或介绍尾巴格式示例、后面仍有正文段落时，绝不能截断误删正文！
-    probe1 = "格式示例：\n<tg-spoiler>⚡ 本次消耗 3.00 Credits（1,200 Tokens） ｜ 今日剩余 97.00 / 100</tg-spoiler>\n\n上面是尾巴的样子，后面还有正文段落。"
+    probe1 = "格式示例：\n<tg-spoiler>⚡ 本次消耗 `3.00` Credits（`1,200` Tokens） ｜ 今日剩余 `97.00 / 100`</tg-spoiler>\n\n上面是尾巴的样子，后面还有正文段落。"
     assert strip_quota_footer(probe1) == probe1
 
     probe2 = "第一段\n\n⚡ 本次消耗统计口径说明：…积分 ｜ 今日剩余也会展示。\n\n第二段正文。"
@@ -429,8 +429,8 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
     # 2. 验证发给 Telegram 的文本带有积分消耗、总 Token 数与剩余额度尾巴
     sent_text = mock_send.call_args.kwargs["text"]
     assert "查询结果如下：一切正常。" in sent_text
-    assert "本次消耗 4.50 Credits（2,300 Tokens）" in sent_text
-    assert "今日剩余 985.50 / 1000" in sent_text
+    assert "本次消耗 `4.50` Credits（`2,300` Tokens）" in sent_text
+    assert "今日剩余 `985.50 / 1000`" in sent_text
 
     # 3. 验证推入 Redis Stream 落库的历史记忆已剥离积分尾巴！
     _, stream_data = fake_redis.streams["tg:stream:messages"][0]
@@ -823,7 +823,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
         mock_session.rollback.assert_called_once()
         sent_text = mock_send2.call_args.kwargs["text"]
         assert "正常生成的回复" in sent_text
-        assert "本次消耗 2.50 Credits" in sent_text
+        assert "本次消耗 `2.50` Credits" in sent_text
 
 
 @pytest.mark.asyncio
