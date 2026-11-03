@@ -125,17 +125,16 @@ def format_quota_footer(
     """生成追加在群聊被动回复末尾的 Credits 消耗尾巴（HTML 剧透形态，默认打码、点击展开；
 
     尾巴由代码拼装而非大模型生成，故可直接写 <tg-spoiler> 原始标签：
-    发送前经 markdown_to_telegram_html 转换时该标签在白名单内完好通过。
-    注意：剧透内数字绝不能带反引号/<code> 样式——Telegram 客户端不给 code
-    片段加剧透遮罩，数字会直接透出（2026-11-04 实测教训）。
+    发送前经 markdown_to_telegram_html 转换时该标签在白名单内完好通过，
+    内部反引号照常转为 <code>。
     """
     cost_str = format_credit_amount(cost)
     rem_str = format_credit_amount(max(0.0, remaining))
     limit_str = format_limit_amount(daily_limit)
     tok_str = f"{max(0, int(total_tokens or 0)):,}"
     return (
-        f"\n\n<tg-spoiler>⚡ 本次消耗 {cost_str} Credits（{tok_str} Tokens）"
-        f" ｜ 今日剩余 {rem_str} / {limit_str}</tg-spoiler>"
+        f"\n\n<tg-spoiler>⚡ 本次消耗 `{cost_str}` Credits（`{tok_str}` Tokens）"
+        f" ｜ 今日剩余 `{rem_str} / {limit_str}`</tg-spoiler>"
     )
 
 
