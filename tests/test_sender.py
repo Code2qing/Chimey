@@ -167,6 +167,35 @@ async def test_safe_send_message_reply_deleted_and_parse_error(mock_bot):
 
 
 @pytest.mark.asyncio
+async def test_safe_send_message_reply_deleted_then_parse_error(mock_bot):
+    # 反序双重故障：先撞原消息被删（摘 reply），重发又撞排版报错（降纯文本），最终发出
+    deleted_error = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: message to be replied not found",
+    )
+    parse_error = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: can't find end of the entity starting at byte offset 10",
+    )
+    success_msg = MagicMock(message_id=1002)
+    mock_bot.send_message.side_effect = [deleted_error, parse_error, success_msg]
+
+    messages = await safe_send_message(
+        bot=mock_bot,
+        chat_id=123,
+        text="Bad *markdown unclosed",
+        reply_to_message_id=456,
+        parse_mode="HTML",
+    )
+
+    assert len(messages) == 1
+    assert mock_bot.send_message.call_count == 3
+    last_call = mock_bot.send_message.call_args_list[2]
+    assert last_call.kwargs["reply_to_message_id"] is None
+    assert last_call.kwargs["parse_mode"] is None
+
+
+@pytest.mark.asyncio
 async def test_safe_send_message_markdown_fallback(mock_bot):
     # 第一遍报 can't find end of the entity，第二遍降级为纯文本重发成功
     error = TelegramBadRequest(

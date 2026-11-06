@@ -292,48 +292,30 @@ async def safe_send_message(
         # 若指定了 HTML 格式，先将 Markdown 转换为 Telegram 规范的 HTML
         formatted_text = markdown_to_telegram_html(chunk) if parse_mode == "HTML" else chunk
 
-        try:
-            msg = await bot.send_message(
-                chat_id=chat_id,
-                text=formatted_text,
-                reply_to_message_id=reply_id,
-                parse_mode=parse_mode,
-            )
-            sent_messages.append(msg)
-        except TelegramBadRequest as e:
-            err_str = str(e).lower()
-            if reply_id is not None and _is_reply_target_missing(err_str):
-                # 被回复的原消息已被删除：去掉 reply 关系、原格式重发，避免整条回复丢失
+        # 降级阶梯：每次失败只摘掉一个维度（reply 关系 / 排版格式），摘无可摘则抛错；
+        # 两个维度各摘一次必然收敛，单段最多尝试 3 次，不嵌套重试
+        text_to_send, pm, rid = formatted_text, parse_mode, reply_id
+        while True:
+            try:
                 msg = await bot.send_message(
                     chat_id=chat_id,
-                    text=formatted_text,
-                    reply_to_message_id=None,
-                    parse_mode=parse_mode,
+                    text=text_to_send,
+                    reply_to_message_id=rid,
+                    parse_mode=pm,
                 )
-                sent_messages.append(msg)
-                logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Reply target missing, resent without reply_to.")
-            # 只要是任何排版/标签解析报错（如实体未闭合、标签不规范等），立即降级为纯文本重新发送
-            elif any(kw in err_str for kw in ("parse", "entity", "tag", "end of", "matched")):
-                try:
-                    msg = await bot.send_message(
-                        chat_id=chat_id,
-                        text=chunk,  # 发送未经修饰的原始纯文本
-                        reply_to_message_id=reply_id,
-                        parse_mode=None,
-                    )
-                except TelegramBadRequest as e2:
-                    if reply_id is None or not _is_reply_target_missing(str(e2).lower()):
-                        raise
-                    # 纯文本重发又撞上原消息被删：再去掉 reply 关系发最后一次
-                    msg = await bot.send_message(
-                        chat_id=chat_id,
-                        text=chunk,
-                        reply_to_message_id=None,
-                        parse_mode=None,
-                    )
-                sent_messages.append(msg)
-                logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Downgraded to plain text.")
-            else:
-                raise
+                break
+            except TelegramBadRequest as e:
+                err_str = str(e).lower()
+                if rid is not None and _is_reply_target_missing(err_str):
+                    # 被回复的原消息已被删除：只去掉 reply 关系，格式不变
+                    rid = None
+                    logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Reply target missing, retry without reply_to.")
+                elif pm is not None and any(kw in err_str for kw in ("parse", "entity", "tag", "end of", "matched")):
+                    # 排版/标签解析报错（如实体未闭合、标签不规范等）：只降级为纯文本，reply 关系不变
+                    text_to_send, pm = chunk, None
+                    logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Downgraded to plain text.")
+                else:
+                    raise
+        sent_messages.append(msg)
 
     return sent_messages
