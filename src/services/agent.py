@@ -495,17 +495,20 @@ class AgentService:
                 )
 
         # 达到最大迭代轮次后，进行最终总结作答；
-        # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论
+        # 追加显式提示词，要求模型基于已收集的工具结果直接输出文本结论。
+        # 必须用 user 角色追加：尾部 system 消息经 LiteLLM 到 Claude/Gemini 会被抽出
+        # 拼进顶层 system 参数、丢失末尾"最后一句话"的位置（且改动 system 前缀伤缓存），
+        # 少数严格网关还会因 system 不在首位直接报错；user 尾消息全提供商原样保留在末尾。
         messages.append(
             {
-                "role": "system",
-                "content": "已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答"
+                "role": "user",
+                "content": "[系统提示] 已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答"
                 "（不要调用工具，直接输出文本；若信息不足请如实说明）。",
             }
         )
         # final 调用的全部参数必须与循环内一字不差（tools / tool_choice="auto"），
         # 否则 prompt 前缀缓存失效（实测 tool_choice="none" 会丢缓存）；
-        # 禁止再调工具靠上面追加的 system 指令约束，违抗时由空 content 兜底接住
+        # 禁止再调工具靠上面追加的 user 指令约束，违抗时由空 content 兜底接住
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
