@@ -264,6 +264,11 @@ def markdown_to_telegram_html(text: str) -> str:
     return close_unclosed_tags(rendered)
 
 
+# safe_send_message 单段发送的硬上限：初次发送 + reply/排版两个维度各摘一次；
+# 降级守卫本身已保证收敛，此上限仅作兜底，防止未知报错形态让重试失控
+_MAX_SEND_ATTEMPTS = 3
+
+
 def _is_reply_target_missing(err_str: str) -> bool:
     """被回复的原消息已被删除/不存在（提问者在机器人思考期间删掉提问等）"""
     return "replied" in err_str and "not found" in err_str
@@ -293,9 +298,9 @@ async def safe_send_message(
         formatted_text = markdown_to_telegram_html(chunk) if parse_mode == "HTML" else chunk
 
         # 降级阶梯：每次失败只摘掉一个维度（reply 关系 / 排版格式），摘无可摘则抛错；
-        # 两个维度各摘一次必然收敛，单段最多尝试 3 次，不嵌套重试
+        # 两维度各摘一次必然收敛，另有 _MAX_SEND_ATTEMPTS 硬上限兜底，不嵌套重试
         text_to_send, pm, rid = formatted_text, parse_mode, reply_id
-        while True:
+        for attempt in range(_MAX_SEND_ATTEMPTS):
             try:
                 msg = await bot.send_message(
                     chat_id=chat_id,
@@ -305,6 +310,8 @@ async def safe_send_message(
                 )
                 break
             except TelegramBadRequest as e:
+                if attempt == _MAX_SEND_ATTEMPTS - 1:
+                    raise
                 err_str = str(e).lower()
                 if rid is not None and _is_reply_target_missing(err_str):
                     # 被回复的原消息已被删除：只去掉 reply 关系，格式不变
