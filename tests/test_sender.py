@@ -113,6 +113,60 @@ async def test_safe_send_message_normal(mock_bot):
 
 
 @pytest.mark.asyncio
+async def test_safe_send_message_reply_target_deleted(mock_bot):
+    # 被回复的原消息在机器人思考期间被提问者删除：去掉 reply 关系原格式重发，回复不能丢
+    error = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: message to be replied not found",
+    )
+    success_msg = MagicMock(message_id=1000)
+    mock_bot.send_message.side_effect = [error, success_msg]
+
+    messages = await safe_send_message(
+        bot=mock_bot,
+        chat_id=123,
+        text="Answer text",
+        reply_to_message_id=456,
+        parse_mode="HTML",
+    )
+
+    assert len(messages) == 1
+    assert mock_bot.send_message.call_count == 2
+    last_call = mock_bot.send_message.call_args_list[1]
+    assert last_call.kwargs["reply_to_message_id"] is None
+    assert last_call.kwargs["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_safe_send_message_reply_deleted_and_parse_error(mock_bot):
+    # 双重故障：排版报错降级纯文本后，又撞上原消息被删，最终去掉 reply 关系发出
+    parse_error = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: can't find end of the entity starting at byte offset 10",
+    )
+    deleted_error = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: message to be replied not found",
+    )
+    success_msg = MagicMock(message_id=1001)
+    mock_bot.send_message.side_effect = [parse_error, deleted_error, success_msg]
+
+    messages = await safe_send_message(
+        bot=mock_bot,
+        chat_id=123,
+        text="Bad *markdown unclosed",
+        reply_to_message_id=456,
+        parse_mode="HTML",
+    )
+
+    assert len(messages) == 1
+    assert mock_bot.send_message.call_count == 3
+    last_call = mock_bot.send_message.call_args_list[2]
+    assert last_call.kwargs["reply_to_message_id"] is None
+    assert last_call.kwargs["parse_mode"] is None
+
+
+@pytest.mark.asyncio
 async def test_safe_send_message_markdown_fallback(mock_bot):
     # 第一遍报 can't find end of the entity，第二遍降级为纯文本重发成功
     error = TelegramBadRequest(
