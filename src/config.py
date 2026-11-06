@@ -196,3 +196,8 @@ settings = Settings()
 # 彻底消除高频向量切片与并发调用时产生的 "asyncio: Unclosed client session / Unclosed connector" 错误
 litellm.disable_aiohttp_transport = True
 os.environ["DISABLE_AIOHTTP_TRANSPORT"] = "True"
+
+# 自动剔除目标模型不支持的非兼容参数（如推理模型不支持的 temperature/top_p/max_tokens 等），
+# 避免不同厂商或思考模型因参数严格校验引发 UnsupportedParamsError
+litellm.drop_params = True
+os.environ["LITELLM_DROP_PARAMS"] = "True"
