@@ -105,6 +105,82 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         assert stream_data["text"] == "这是我的回答内容。"
 
 
+@pytest.mark.asyncio
+async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
+    # 长回复分段发送时，每条入库记录存发送前原文的对应段（Markdown 原文），
+    # 而不是 Telegram 渲染后的文本；仅首条挂 reply 链
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 1001
+    message.text = "@test_bot 帮我总结一下"
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_session = AsyncMock()
+    long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000  # 两段各 3000 字，合计超 4096 必被分段
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = long_reply
+
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    def _sent_msg(message_id, rendered_text, reply_to):
+        m = MagicMock()
+        m.chat.id = -100123456789
+        m.chat.title = "Test Group"
+        m.message_id = message_id
+        m.from_user = MagicMock(id=999, full_name="Test Bot", username="test_bot", is_bot=True)
+        m.text = rendered_text  # 故意写成与原文不同的渲染文本，验证入库不使用它
+        m.caption = None
+        m.photo = None
+        m.document = None
+        m.voice = None
+        m.sticker = None
+        m.video = None
+        m.forward_origin = None
+        m.reply_to_message = reply_to
+        m.date = datetime(2026, 9, 18, 12, 0, 0)
+        return m
+
+    sent_messages = [
+        _sent_msg(1002, "渲染后文本一", message),
+        _sent_msg(1003, "渲染后文本二", None),
+    ]
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)), \
+         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+        await handle_agent_chat(
+            message=message,
+            session=mock_session,
+            agent_service=mock_agent_svc,
+            memory_service=mock_mem_svc,
+            chat_repo=mock_chat_repo,
+            redis_client=fake_redis,
+        )
+
+    from src.bot.utils.sender import split_message_text
+
+    expected_chunks = split_message_text(long_reply)
+    assert len(expected_chunks) == 2
+
+    records = fake_redis.streams["tg:stream:messages"]
+    assert len(records) == 2
+    assert records[0][1]["text"] == expected_chunks[0]
+    assert records[1][1]["text"] == expected_chunks[1]
+    assert records[0][1]["reply_to_message_id"] == "1001"
+    assert records[1][1]["reply_to_message_id"] == ""
+
+
 def test_clean_query_text():
     from src.bot.handlers.chat import clean_query_text
 

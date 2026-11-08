@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 from src.bot.utils.chat_status import set_chat_proactive_config
 from src.bot.utils.media import extract_and_download_photo, extract_target_photo
-from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
+from src.bot.utils.sender import (
+    resolve_telegram_message_links,
+    safe_send_message,
+    split_message_text,
+)
 from src.bot.utils.throttler import rate_limit_and_lock
 from src.config import settings
 from src.db.redis import get_redis_client
@@ -37,7 +41,6 @@ from src.services.billing import (
     DEFAULT_DAILY_CREDITS_LIMIT,
     LLMCallUsage,
     append_quota_footer,
-    strip_quota_footer,
 )
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
@@ -576,25 +579,21 @@ async def handle_agent_chat(
             parse_mode="HTML",
         )
 
-        # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库，
-        # 直接传入拼接尾巴前的纯净文本，从源头杜绝积分尾巴污染历史记忆
+        # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库；
+        # 存入文本统一用发送前原文：clean_reply 用与发送相同的分段器切开、与发送段逐段对应，
+        # 保证无论回复长短存的都是 Markdown 原文（而非 Telegram 渲染后的纯文本），且不带积分尾巴。
+        # 分段器前向贪心、尾巴只挂在发送文本末尾：发送段要么与原文段一一对应，
+        # 要么尾巴自成一段多出一条——多出的段传 None，由 ingestion 层剥除尾巴后存空。
         if sent_messages:
             r = redis_client or get_redis_client()
-            total_sent = len(sent_messages)
+            source_chunks = split_message_text(clean_reply)
             for idx, sent_msg in enumerate(sent_messages):
-                fallback_reply_id = message.message_id if idx == 0 else None
-                if total_sent == 1:
-                    pure_text = clean_reply
-                elif idx == total_sent - 1:
-                    pure_text = strip_quota_footer(sent_msg.text or "")
-                else:
-                    pure_text = None
                 await push_message_to_stream(
                     redis_client=r,
                     message=sent_msg,
                     is_self=True,
-                    reply_to_message_id=fallback_reply_id,
-                    text_override=pure_text,
+                    reply_to_message_id=message.message_id if idx == 0 else None,
+                    text_override=source_chunks[idx] if idx < len(source_chunks) else None,
                 )
     finally:
         typing_task.cancel()

@@ -10,7 +10,11 @@ from aiogram import Bot
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.bot.utils.sender import resolve_telegram_message_links, safe_send_message
+from src.bot.utils.sender import (
+    resolve_telegram_message_links,
+    safe_send_message,
+    split_message_text,
+)
 from src.config import settings
 from src.db.models import Message
 from src.db.repositories import (
@@ -504,7 +508,10 @@ class ProactiveWorker:
 
         if sent_messages:
             sent_msg_ids = [m.message_id for m in sent_messages]
-            # 推入 Redis Stream 形成历史与引用链闭环
+            # 推入 Redis Stream 形成历史与引用链闭环；
+            # 存入文本与问答链路统一用发送前原文按段切分（reply_content 无尾巴，分段与发送段一一对应），
+            # 不存 Telegram 渲染后的纯文本
+            source_chunks = split_message_text(reply_content)
             for idx, s_msg in enumerate(sent_messages):
                 fallback_reply = target_reply_id if idx == 0 else None
                 await push_message_to_stream(
@@ -512,6 +519,7 @@ class ProactiveWorker:
                     message=s_msg,
                     is_self=True,
                     reply_to_message_id=fallback_reply,
+                    text_override=source_chunks[idx] if idx < len(source_chunks) else None,
                 )
 
             # 更新冷却与重置计数器 (绑定群本地时区)
