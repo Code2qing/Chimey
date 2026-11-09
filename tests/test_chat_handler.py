@@ -236,9 +236,8 @@ async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
 
 
 @pytest.mark.asyncio
-async def test_handle_agent_chat_footer_overflow_chunk_stores_empty(fake_redis):
-    # 尾巴自成一段多发一条时，多出的记录必须存空串——不能让整行尾巴进历史
-    # （传 None 走 ingestion 剥离行不通：独立尾巴没有前置换行，剥离正则不命中）
+async def test_handle_agent_chat_footer_overflow_chunk_ignored(fake_redis):
+    # 尾巴自成一段多发一条时，多出的气泡不入库，避免空记录污染历史
     long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000
     sent_messages = [
         _make_sent_msg(1002, "第一段", None),
@@ -252,10 +251,9 @@ async def test_handle_agent_chat_footer_overflow_chunk_stores_empty(fake_redis):
 
     expected_chunks = split_message_text(long_reply)
     assert len(expected_chunks) == 2
-    assert len(records) == 3
+    assert len(records) == 2
     assert records[0][1]["text"] == expected_chunks[0]
     assert records[1][1]["text"] == expected_chunks[1]
-    assert records[2][1]["text"] == ""
 
 
 @pytest.mark.asyncio

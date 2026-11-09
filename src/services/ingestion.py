@@ -6,7 +6,6 @@ from aiogram.types import Message as TgMessage
 from src.bot.utils.normalizer import extract_message_payload, serialize_stream_payload
 from src.config import settings
 from src.db.redis import get_redis_client
-from src.services.billing import strip_quota_footer
 from src.utils.stream import retention_minid
 
 logger = logging.getLogger("memoflow.services.ingestion")
@@ -43,8 +42,6 @@ class IngestionService:
         payload = extract_message_payload(message, is_self=is_self)
         if text_override is not None:
             payload["text"] = text_override
-        elif is_self and payload.get("text"):
-            payload["text"] = strip_quota_footer(str(payload["text"]))
         if reply_to_message_id is not None and not payload["reply_to_message_id"]:
             payload["reply_to_message_id"] = str(reply_to_message_id)
 
