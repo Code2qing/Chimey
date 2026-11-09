@@ -82,3 +82,40 @@ async def test_push_message_to_stream_helper_with_self():
     assert fields["is_self"] == "1"
     assert fields["is_bot"] == "1"
     assert stream_data["text"] == "Bot answer via helper"
+
+
+@pytest.mark.asyncio
+async def test_push_message_to_stream_helper_with_text_override():
+    mock_redis = AsyncMock()
+
+    event = MagicMock()
+    event.chat.id = -100987654
+    event.chat.title = "Service Test Group"
+    event.message_id = 557
+    event.from_user.id = 999
+    event.from_user.username = "memoflow_bot"
+    event.from_user.full_name = "Memoflow"
+    event.from_user.is_bot = True
+    event.reply_to_message = None
+    event.text = "Rendered Plain Text"
+    event.caption = None
+    event.photo = None
+    event.document = None
+    event.voice = None
+    event.sticker = None
+    event.video = None
+    event.forward_origin = None
+    event.date = datetime(2026, 9, 18, 15, 2, 0)
+
+    stream_data = await push_message_to_stream(
+        redis_client=mock_redis,
+        message=event,
+        stream_key="tg:custom:stream",
+        is_self=True,
+        text_override="**Markdown Original Text**",
+    )
+
+    mock_redis.xadd.assert_called_once()
+    _, fields = mock_redis.xadd.call_args[0]
+    assert fields["text"] == "**Markdown Original Text**"
+    assert stream_data["text"] == "**Markdown Original Text**"

@@ -536,13 +536,15 @@ class ProactiveWorker:
             # 不存 Telegram 渲染后的纯文本
             source_chunks = split_message_text(reply_content)
             for idx, s_msg in enumerate(sent_messages):
+                if idx >= len(source_chunks):
+                    break
                 fallback_reply = target_reply_id if idx == 0 else None
                 await push_message_to_stream(
                     redis_client=self.redis_client,
                     message=s_msg,
                     is_self=True,
                     reply_to_message_id=fallback_reply,
-                    text_override=source_chunks[idx] if idx < len(source_chunks) else None,
+                    text_override=source_chunks[idx],
                 )
 
             # 更新冷却与重置计数器 (绑定群本地时区)
