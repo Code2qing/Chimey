@@ -406,7 +406,8 @@ class ProactiveWorker:
                 return False
             except Exception as exc:
                 # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
-                logger.warning("群组 %s 实用模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc)
+                # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
+                logger.warning("群组 %s 实用模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
                 await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
@@ -480,7 +481,8 @@ class ProactiveWorker:
                 return False
             except Exception as exc:
                 # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
-                logger.warning("群组 %s 幽默模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc)
+                # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
+                logger.warning("群组 %s 幽默模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
                 await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
