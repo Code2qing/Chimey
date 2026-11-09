@@ -209,10 +209,11 @@ class ProactiveStateManager:
             )
             return False
 
-        # 3. 意图决策被拒退避冷静期检查 (防止热聊时不适合介入时频繁唤醒 LLM 空转)
+        # 3. 退避冷静期检查（意图决策被拒与主 LLM 生成失败共用同一键，在任务执行前拦截，
+        #    防止不适合介入或上游故障时频繁唤醒 LLM 空转；调度侧不读此键，任务照常入队、到期时在此拦下）
         rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
         if await self.redis.exists(rejection_key):
-            logger.info("群组 %s 轨道 %s 处于被拒冷静退避期 (key: %s)，跳过重复决策", chat_id, track, rejection_key)
+            logger.info("群组 %s 轨道 %s 处于退避冷静期 (key: %s)，跳过本轮处理", chat_id, track, rejection_key)
             return False
 
         # 4. 消息密度检查
@@ -309,6 +310,21 @@ class ProactiveStateManager:
         await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
         logger.info(
             "群组 %s 轨道 %s 意图决策未通过，已设置被拒退避冷静期 %ds (key: %s)",
+            chat_id, track, cooldown_seconds, rejection_key
+        )
+
+    async def set_llm_failure_cooldown(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int = 300,
+    ) -> None:
+        """主 LLM 生成异常后设置退避：与被拒退避共用同一拦截键（资格检查在任务执行前据此拦截），
+        避免上游故障/限流期间每次触发都空烧打分与生成调用"""
+        rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
+        logger.info(
+            "群组 %s 轨道 %s 主 LLM 生成失败，已设置失败退避冷静期 %ds (key: %s)",
             chat_id, track, cooldown_seconds, rejection_key
         )
 

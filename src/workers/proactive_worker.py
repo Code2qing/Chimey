@@ -83,6 +83,15 @@ class ProactiveWorker:
         self.poll_interval = poll_interval
         self.running = True
 
+    async def _set_generation_failure_backoff(self, chat_id: int, track: str) -> None:
+        """主 LLM 生成失败后让该群该轨道静默一段时间，避免上游故障期每次触发都空烧打分+生成调用"""
+        cooldown = getattr(settings, "PROACTIVE_GENERATION_FAILURE_COOLDOWN_SECONDS", 300)
+        await self.state.set_llm_failure_cooldown(
+            chat_id=chat_id,
+            track=track,
+            cooldown_seconds=cooldown,
+        )
+
     def _agent_service_for_cfg(self, cfg: ResolvedLLMConfig | None) -> AgentService:
         """按已解析的群 LLM 配置返回 AgentService。"""
         base = self.agent_service
@@ -395,8 +404,15 @@ class ProactiveWorker:
                     bot_name=bot_info.full_name or "Memoflow",
                 )
             except litellm.AuthenticationError as exc:
-                # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务
+                # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务；同时设置失败退避，避免坏配置下每次触发都空烧
                 logger.warning("群组 %s 实用模式主动交互跳过（LLM 配置异常）：%s", chat_id, exc)
+                await self._set_generation_failure_backoff(chat_id, track)
+                return False
+            except Exception as exc:
+                # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
+                # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
+                logger.warning("群组 %s 实用模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
+                await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
@@ -463,8 +479,15 @@ class ProactiveWorker:
                     bot_name=bot_info.full_name or "Memoflow",
                 )
             except litellm.AuthenticationError as exc:
-                # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务
+                # 按群配置损坏/key 失效：不回退全局，直接跳过本轮主动任务；同时设置失败退避，避免坏配置下每次触发都空烧
                 logger.warning("群组 %s 幽默模式主动交互跳过（LLM 配置异常）：%s", chat_id, exc)
+                await self._set_generation_failure_backoff(chat_id, track)
+                return False
+            except Exception as exc:
+                # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
+                # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
+                logger.warning("群组 %s 幽默模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
+                await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
             preview = (reply_content[:60] + "...") if len(reply_content) > 60 else reply_content
