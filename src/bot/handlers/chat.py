@@ -580,20 +580,22 @@ async def handle_agent_chat(
         )
 
         # 将机器人自身发送的消息推入统一的 Redis Stream 管道入库；
-        # 存入文本统一用发送前原文：clean_reply 用与发送相同的分段器切开、与发送段逐段对应，
+        # 存入文本统一用发送前原文：发送侧拼尾巴前会先 rstrip 正文（append_quota_footer），
+        # 故此处对 rstrip 后的正文用与发送相同的分段器切开、与发送段逐段对应，
         # 保证无论回复长短存的都是 Markdown 原文（而非 Telegram 渲染后的纯文本），且不带积分尾巴。
         # 分段器前向贪心、尾巴只挂在发送文本末尾：发送段要么与原文段一一对应，
-        # 要么尾巴自成一段多出一条——多出的段传 None，由 ingestion 层剥除尾巴后存空。
+        # 要么尾巴自成一段多出一条——多出的段显式存空串（不能传 None 走 ingestion 剥离：
+        # 独立成段的尾巴没有前置换行、剥离正则不命中，会把整行尾巴存进历史）。
         if sent_messages:
             r = redis_client or get_redis_client()
-            source_chunks = split_message_text(clean_reply)
+            source_chunks = split_message_text(clean_reply.rstrip())
             for idx, sent_msg in enumerate(sent_messages):
                 await push_message_to_stream(
                     redis_client=r,
                     message=sent_msg,
                     is_self=True,
                     reply_to_message_id=message.message_id if idx == 0 else None,
-                    text_override=source_chunks[idx] if idx < len(source_chunks) else None,
+                    text_override=source_chunks[idx] if idx < len(source_chunks) else "",
                 )
     finally:
         typing_task.cancel()

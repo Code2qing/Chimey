@@ -181,6 +181,97 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
     assert records[1][1]["reply_to_message_id"] == ""
 
 
+def _make_sent_msg(message_id, text, reply_to):
+    m = MagicMock()
+    m.chat.id = -100123456789
+    m.chat.title = "Test Group"
+    m.message_id = message_id
+    m.from_user = MagicMock(id=999, full_name="Test Bot", username="test_bot", is_bot=True)
+    m.text = text
+    m.caption = None
+    m.photo = None
+    m.document = None
+    m.voice = None
+    m.sticker = None
+    m.video = None
+    m.forward_origin = None
+    m.reply_to_message = reply_to
+    m.date = datetime(2026, 9, 18, 12, 0, 0)
+    return m
+
+
+async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 1001
+    message.text = "@test_bot 帮我总结一下"
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    mock_agent_svc = AsyncMock()
+    mock_agent_svc.chat.return_value = agent_reply
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)), \
+         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+        await handle_agent_chat(
+            message=message,
+            session=AsyncMock(),
+            agent_service=mock_agent_svc,
+            memory_service=mock_mem_svc,
+            chat_repo=mock_chat_repo,
+            redis_client=fake_redis,
+        )
+    return fake_redis.streams["tg:stream:messages"]
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_footer_overflow_chunk_stores_empty(fake_redis):
+    # 尾巴自成一段多发一条时，多出的记录必须存空串——不能让整行尾巴进历史
+    # （传 None 走 ingestion 剥离行不通：独立尾巴没有前置换行，剥离正则不命中）
+    long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000
+    sent_messages = [
+        _make_sent_msg(1002, "第一段", None),
+        _make_sent_msg(1003, "第二段", None),
+        _make_sent_msg(1004, "⚡ 本次消耗 1.00 Credits", None),  # 尾巴自成一段
+    ]
+
+    records = await _run_agent_chat(fake_redis, long_reply, sent_messages)
+
+    from src.bot.utils.sender import split_message_text
+
+    expected_chunks = split_message_text(long_reply)
+    assert len(expected_chunks) == 2
+    assert len(records) == 3
+    assert records[0][1]["text"] == expected_chunks[0]
+    assert records[1][1]["text"] == expected_chunks[1]
+    assert records[2][1]["text"] == ""
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_trailing_spaces_alignment(fake_redis):
+    # 正文带大量尾随空格且卡在分段边界：发送侧拼尾巴前 rstrip 后只发一段，
+    # 入库必须按 rstrip 后的正文对齐，整段正文（含末尾的 y 段）完整存入一条，不能丢段
+    reply = "x" * 3880 + "\n\n" + "y" * 40 + " " * 80
+    sent_messages = [_make_sent_msg(1002, "渲染文本", None)]
+
+    records = await _run_agent_chat(fake_redis, reply, sent_messages)
+
+    assert len(records) == 1
+    assert records[0][1]["text"] == reply.rstrip()
+    assert "y" * 40 in records[0][1]["text"]
+
+
 def test_clean_query_text():
     from src.bot.handlers.chat import clean_query_text
 
