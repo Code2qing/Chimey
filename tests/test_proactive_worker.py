@@ -504,3 +504,141 @@ async def test_worker_process_task_banter_hot_velocity_direct_speaking(mock_bot)
 
             # 校验直接发言时不回复任何单条消息 (reply_to_message_id=None)
             assert mock_send.call_args[1].get("reply_to_message_id") is None
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_bot):
+    # 主 LLM 生成异常（非鉴权）：跳过本轮，并给该群 utility 轨道设置失败退避，避免故障期反复空烧
+    chat_repo_mock = AsyncMock()
+    mock_chat = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    chat_repo_mock.get_chat.return_value = mock_chat
+
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="UTILITY",
+        confidence=0.92,
+        reason="群友求助无人应答",
+    )
+
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = []
+
+    agent_mock = AsyncMock()
+    agent_mock.chat.side_effect = RuntimeError("upstream 500")
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    session = AsyncMock()
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 60,
+        "user_id": 20,
+        "speaker": "Alice",
+        "text": "请问这个问题怎么解决？",
+        "reply_to_parent_id": None,
+        "track": "utility",
+        "sub_type": "question",
+        "trigger_time": time.time(),
+    }
+
+    with patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock) as mock_answered:
+        mock_answered.return_value = False
+        success = await worker.process_task(session, task_payload)
+
+    assert success is False
+    state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
+        chat_id=100, track="utility", cooldown_seconds=300
+    )
+    # 生成失败不发消息、也不设置成功介入冷却
+    assert not state_mock.set_intervention_cooldown.called
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
+    # 主 LLM 鉴权异常：维持"不回退全局、跳过本轮"口径，同时设置失败退避，避免坏 key 下每次触发都空烧
+    import litellm
+
+    chat_repo_mock = AsyncMock()
+    mock_chat = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    chat_repo_mock.get_chat.return_value = mock_chat
+
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="BANTER",
+        confidence=0.96,
+        reason="立Flag打脸",
+    )
+
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = []
+
+    agent_mock = AsyncMock()
+    agent_mock.chat.side_effect = litellm.AuthenticationError(
+        message="invalid api key", llm_provider="openai", model="gpt-test"
+    )
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=MagicMock(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    session = AsyncMock()
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 50,
+        "user_id": 10,
+        "speaker": "Bob",
+        "text": "我发誓不熬夜了",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "flag",
+        "trigger_time": time.time(),
+    }
+
+    success = await worker.process_task(session, task_payload)
+
+    assert success is False
+    state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
+        chat_id=100, track="banter", cooldown_seconds=300
+    )

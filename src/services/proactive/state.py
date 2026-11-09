@@ -312,6 +312,21 @@ class ProactiveStateManager:
             chat_id, track, cooldown_seconds, rejection_key
         )
 
+    async def set_llm_failure_cooldown(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int = 300,
+    ) -> None:
+        """主 LLM 生成异常后设置退避：与被拒退避共用同一拦截键（资格检查据此拦截新任务调度），
+        避免上游故障/限流期间每次触发都空烧打分与生成调用"""
+        rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
+        logger.info(
+            "群组 %s 轨道 %s 主 LLM 生成失败，已设置失败退避冷静期 %ds (key: %s)",
+            chat_id, track, cooldown_seconds, rejection_key
+        )
+
     async def schedule_delayed_task(
         self,
         task_id: str,

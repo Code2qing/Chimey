@@ -209,3 +209,14 @@ async def test_proactive_state_rejection_cooldown():
         "1",
         ex=300,
     )
+
+
+@pytest.mark.asyncio
+async def test_set_llm_failure_cooldown_writes_rejection_key():
+    # 生成失败退避与被拒退避共用同一拦截键：资格检查据此拦截新任务调度
+    redis_mock = AsyncMock()
+    state = ProactiveStateManager(redis_mock)
+
+    await state.set_llm_failure_cooldown(chat_id=100, track="utility", cooldown_seconds=300)
+
+    redis_mock.set.assert_awaited_once_with("tg:proactive:rejection:100:utility", "1", ex=300)
