@@ -115,10 +115,15 @@ async def cb_admin_bot_toggle(
     bot_acc = await b_repo.get_bot(session, int(bot_id_str))
     if not bot_acc:
         return
+    if bot_acc.is_default and bot_acc.is_active:
+        await callback.answer("⚠️ 默认主控机器人受保护，禁止停用！请先将其他机器人设为主控。", show_alert=True)
+        return
     new_active = not bot_acc.is_active
     await b_repo.set_bot_active(session, bot_acc.bot_id, is_active=new_active)
     await session.commit()
-    await callback.answer(f"已{'启用' if new_active else '停用'}该机器人")
+    bot_manager.set_bot_active(bot_acc.bot_id, is_active=new_active)
+    msg = "已启用该机器人" if new_active else "已在运行时停用该机器人（下次重启将彻底停止轮询）"
+    await callback.answer(msg)
     bots = await b_repo.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
 
@@ -136,6 +141,7 @@ async def cb_admin_bot_setdefault(
     b_repo = bot_repository or default_bot_repo
     await b_repo.set_default_bot(session, int(bot_id_str))
     await session.commit()
+    bot_manager.set_default_bot_id(int(bot_id_str))
     await callback.answer("已设为主控默认机器人")
     bots = await b_repo.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
@@ -164,6 +170,10 @@ async def msg_admin_bot_token_input(
 ) -> None:
     """接收并在线验活新 Bot Token，安全完成加密纳管"""
     token = (message.text or "").strip()
+    try:
+        await message.delete()
+    except Exception:
+        pass
     if not token or ":" not in token:
         await message.reply("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。")
         return
@@ -175,14 +185,13 @@ async def msg_admin_bot_token_input(
             f"- 用户名：@{acc.username}\n"
             f"- 昵称：{acc.display_name}\n"
             f"- Bot ID：`{acc.bot_id}`\n\n"
-            "该 Bot 现已完成命令菜单配置并在线纳管。"
+            "凭证已加密存入数据库并完成命令菜单配置。\n"
+            "⚠️ 提示：受 Telegram 长轮询机制限制，新机器人将在下一次服务重启时自动加载上线。"
         )
         await message.reply(reply_text)
     except Exception as e:
         logger.error("Failed to register new bot token: %s", e)
-        await message.reply(
-            f"❌ 机器人验证或入库失败：{e}\n\n请检查 Token 是否有效或网络是否畅通。"
-        )
+        await message.reply("❌ 机器人验证或入库失败，请检查 Token 是否有效或网络是否畅通。")
 
 
 @admin_router.callback_query(F.data.startswith("adm:cbot_menu:"), SuperAdminFilter())
@@ -224,6 +233,9 @@ async def cb_admin_chat_bot_set(
     """保存群组负责机器人的切换设置"""
     parts = (callback.data or "").split(":")
     if len(parts) < 4:
+        return
+    if not parts[2].lstrip("-").isdigit() or not parts[3].isdigit():
+        await callback.answer("参数错误", show_alert=True)
         return
     chat_id, bot_id = int(parts[2]), int(parts[3])
     c_repo = chat_repository or default_chat_repo

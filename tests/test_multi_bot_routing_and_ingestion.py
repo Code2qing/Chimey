@@ -1,5 +1,6 @@
+import asyncio
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram.types import Chat as TgChat
@@ -7,7 +8,9 @@ from aiogram.types import Message as TgMessage
 from aiogram.types import User as TgUser
 
 from src.bot.filters.invocation import BotInvocationFilter
+from src.bot.manager import bot_manager
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
+from src.bot.utils.chat_status import _persist_chat_bot_id, get_or_elect_chat_bot
 from src.workers.ingestion_worker import StreamIngestionWorker
 
 
@@ -41,7 +44,7 @@ def make_tg_message(chat_id: int, text: str, user_id: int = 10001, is_bot: bool 
 
 @pytest.mark.asyncio
 async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
-    """验证中间件顶层竞选与防重流：首个 Bot 竞选为主负责 Bot 并推流，次要 Bot 跳过推流但放行 handler"""
+    """验证中间件顶层竞选与防重流：两个 Bot 并发到达，原子竞选决出一人推流，另一人跳过但放行 handler"""
     middleware = RedisStreamIngestionMiddleware(redis_client=fake_redis)
     chat_id = -100555
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
@@ -54,25 +57,78 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
     bot_b.id = 1002
     bot_b.get_me = AsyncMock(return_value=MagicMock(id=1002, username="bot_b"))
 
+    bot_manager.register_bot_instance(bot_a, 1001, "bot_a")
+    bot_manager.register_bot_instance(bot_b, 1002, "bot_b")
+
     msg = make_tg_message(chat_id, "Hello everyone in new group")
     handler_mock = AsyncMock(return_value="handler_result")
+    mock_session = AsyncMock()
 
-    # 1. Bot A 首先到达：原子竞选胜出，将消息推入 Redis Stream
-    res_a = await middleware(handler_mock, msg, {"bot": bot_a, "session": None})
+    # 使用 asyncio.gather 模拟 Bot A 与 Bot B 真正并发到达
+    with (
+        patch("src.bot.utils.chat_status._persist_chat_bot_id", new_callable=AsyncMock),
+        patch(
+            "src.bot.utils.chat_status.default_chat_repo.get_chat",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "src.bot.middlewares.ingestion.is_chat_proactive_enabled",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+    ):
+        res_a, res_b = await asyncio.gather(
+            middleware(handler_mock, msg, {"bot": bot_a, "session": mock_session}),
+            middleware(handler_mock, msg, {"bot": bot_b, "session": mock_session}),
+        )
+
     assert res_a == "handler_result"
+    assert res_b == "handler_result"
+
+    # Stream 中确保证明只有 1 条记录，绝无 2 倍重复推流！
     stream_entries = fake_redis.streams.get(middleware.stream_key, [])
     assert len(stream_entries) == 1
-    assert stream_entries[0][1]["bot_id"] == "1001"
+    assert stream_entries[0][1]["bot_id"] in ("1001", "1002")
 
-    # 验证 Redis 缓存中确立 Bot A
-    cached_bot = await fake_redis.get(f"tg:chat:{chat_id}:bot_id")
-    assert cached_bot in (b"1001", "1001")
 
-    # 2. Bot B 并发到达处理同一事件：识别出负责 Bot 是 Bot A，跳过推流，但依然放行 handler
-    res_b = await middleware(handler_mock, msg, {"bot": bot_b, "session": None})
-    assert res_b == "handler_result"
-    # Stream 中依然只有 1 条记录，绝无 2 倍重复推流！
-    assert len(fake_redis.streams.get(middleware.stream_key, [])) == 1
+@pytest.mark.asyncio
+async def test_persist_chat_bot_id_rolls_back_on_error():
+    """验证 _persist_chat_bot_id 在发生异常时会显式调用 session.rollback 避免毒化事务"""
+    mock_session = AsyncMock()
+    with patch(
+        "src.bot.utils.chat_status.default_chat_repo.update_bot_id",
+        side_effect=Exception("DB Foreign Key constraint error"),
+    ):
+        await _persist_chat_bot_id(chat_id=-100123, bot_id=1001, session=mock_session)
+
+    mock_session.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_or_elect_chat_bot_self_heals_when_assigned_bot_inactive(fake_redis):
+    """验证当旧归属 Bot 失效/停用时，get_or_elect_chat_bot 自动清理过期缓存并由当前活跃 Bot 重新竞选接管"""
+    chat_id = -100888
+    # 模拟 Redis 缓存了失效的旧 Bot 999
+    await fake_redis.set(f"tg:chat:{chat_id}:bot_id", "999")
+
+    # 定义活跃判定：仅 1002 为当前活跃 Bot，999 已失效
+    is_active = lambda bid: bid == 1002  # noqa: E731
+
+    with patch("src.bot.utils.chat_status._persist_chat_bot_id", new_callable=AsyncMock) as mock_p:
+        winner = await get_or_elect_chat_bot(
+            redis_client=fake_redis,
+            chat_id=chat_id,
+            current_bot_id=1002,
+            is_active_fn=is_active,
+        )
+
+    # 验证旧缓存 999 被清退，新活跃 Bot 1002 成功胜出并写透持久化
+    assert winner == 1002
+    mock_p.assert_awaited_once()
+    cached = await fake_redis.get(f"tg:chat:{chat_id}:bot_id")
+    val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+    assert val == "1002"
 
 
 @pytest.mark.asyncio

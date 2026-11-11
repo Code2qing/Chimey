@@ -12,6 +12,7 @@ from src.bot.handlers.admin.bots import (
     cb_admin_chat_bot_set,
     msg_admin_bot_token_input,
 )
+from src.bot.manager import bot_manager
 from src.bot.states import AdminBotInputState
 from src.db.models import BotAccount
 
@@ -75,9 +76,33 @@ async def test_admin_bot_toggle():
     b_repo.set_bot_active = AsyncMock()
     b_repo.list_all_bots = AsyncMock(return_value=[make_bot_account(1001, is_active=False)])
 
+    dummy_bot = MagicMock()
+    bot_manager.register_bot_instance(dummy_bot, 1001, "test_bot")
+
+    try:
+        await cb_admin_bot_toggle(cb, session, bot_repository=b_repo)
+        b_repo.set_bot_active.assert_awaited_once_with(session, 1001, is_active=False)
+        session.commit.assert_awaited_once()
+        assert bot_manager.is_bot_active(1001) is False
+    finally:
+        bot_manager.set_bot_active(1001, is_active=True)
+        bot_manager._bots.pop(1001, None)
+
+
+@pytest.mark.asyncio
+async def test_admin_bot_toggle_default_protected():
+    """验证默认主控机器人受保护，禁止被管理员停用"""
+    cb = make_callback("adm:bot:toggle:1001")
+    session = AsyncMock()
+    b_repo = AsyncMock()
+    b_repo.get_bot = AsyncMock(return_value=make_bot_account(1001, is_active=True, is_default=True))
+    b_repo.set_bot_active = AsyncMock()
+
     await cb_admin_bot_toggle(cb, session, bot_repository=b_repo)
-    b_repo.set_bot_active.assert_awaited_once_with(session, 1001, is_active=False)
-    session.commit.assert_awaited_once()
+    b_repo.set_bot_active.assert_not_called()
+    session.commit.assert_not_called()
+    cb.answer.assert_awaited_once()
+    assert "受保护，禁止停用" in cb.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio
@@ -91,6 +116,7 @@ async def test_admin_bot_setdefault():
     await cb_admin_bot_setdefault(cb, session, bot_repository=b_repo)
     b_repo.set_default_bot.assert_awaited_once_with(session, 1002)
     session.commit.assert_awaited_once()
+    assert bot_manager._default_bot_id == 1002
 
 
 @pytest.mark.asyncio
@@ -103,6 +129,7 @@ async def test_admin_bot_add_and_input():
     msg = MagicMock()
     msg.text = "123456789:ABC_def_valid_token"
     msg.reply = AsyncMock()
+    msg.delete = AsyncMock()
     session = AsyncMock()
 
     mock_account = make_bot_account(123456789, username="new_bot")
@@ -111,9 +138,11 @@ async def test_admin_bot_add_and_input():
         new=AsyncMock(return_value=mock_account),
     ):
         await msg_admin_bot_token_input(msg, state, session)
+        msg.delete.assert_awaited_once()
         state.clear.assert_awaited_once()
         msg.reply.assert_awaited_once()
         assert "新机器人添加成功" in msg.reply.call_args[0][0]
+        assert "重启后生效" in msg.reply.call_args[0][0] or "重启" in msg.reply.call_args[0][0]
 
 
 @pytest.mark.asyncio

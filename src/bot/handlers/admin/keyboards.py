@@ -310,10 +310,20 @@ def _build_bot_detail_keyboard(
     bot_id: int, is_active: bool, is_default: bool
 ) -> InlineKeyboardMarkup:
     """构建机器人详情操作键盘"""
-    toggle_text = "🔴 停用机器人" if is_active else "🟢 启用机器人"
-    rows = [
-        [InlineKeyboardButton(text=toggle_text, callback_data=f"adm:bot:toggle:{bot_id}")],
-    ]
+    rows = []
+    if not is_default:
+        toggle_text = "🔴 停用机器人" if is_active else "🟢 启用机器人"
+        rows.append(
+            [InlineKeyboardButton(text=toggle_text, callback_data=f"adm:bot:toggle:{bot_id}")]
+        )
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🔒 主控默认机器人（受保护）", callback_data=f"adm:bot:view:{bot_id}"
+                )
+            ]
+        )
     if not is_default and is_active:
         rows.append(
             [
@@ -345,6 +355,4 @@ def _build_assign_bot_keyboard(
     buttons.append(
         [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")]
     )
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-    buttons.append([InlineKeyboardButton(text="❌ 取消", callback_data="proxy_cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)

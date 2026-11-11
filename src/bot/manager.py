@@ -34,6 +34,7 @@ class BotManager:
         self.repo = repository or default_bot_repo
         self._bots: dict[int, Bot] = {}
         self._identities: dict[int, str] = {}
+        self._inactive_bot_ids: set[int] = set()
         self._default_bot_id: int | None = None
         self._lock = asyncio.Lock()
 
@@ -43,20 +44,44 @@ class BotManager:
         return Bot(token=token.strip(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
     def get_bot(self, bot_id: int | None = None) -> Bot | None:
-        """根据 bot_id 获取 Bot 实例；缺省时返回默认主控 Bot 或首个可用 Bot"""
-        if bot_id and bot_id in self._bots:
+        """根据 bot_id 获取 Bot 实例；缺省时返回默认主控 Bot 或首个可用活跃 Bot"""
+        if bot_id and bot_id in self._bots and bot_id not in self._inactive_bot_ids:
             return self._bots[bot_id]
-        if self._default_bot_id and self._default_bot_id in self._bots:
+        if (
+            self._default_bot_id
+            and self._default_bot_id in self._bots
+            and self._default_bot_id not in self._inactive_bot_ids
+        ):
             return self._bots[self._default_bot_id]
-        return next(iter(self._bots.values())) if self._bots else None
+        active_bots = [b for bid, b in self._bots.items() if bid not in self._inactive_bot_ids]
+        return active_bots[0] if active_bots else None
 
     def get_all_bots(self) -> list[Bot]:
         """获取当前内存中所有已挂载的 Bot 客户端实例"""
         return list(self._bots.values())
 
     def get_active_bot_ids(self) -> list[int]:
-        """获取所有在线 Bot 的 ID 列表"""
-        return list(self._bots.keys())
+        """获取所有在线活跃 Bot 的 ID 列表"""
+        return [bid for bid in self._bots if bid not in self._inactive_bot_ids]
+
+    def set_bot_active(self, bot_id: int, is_active: bool) -> None:
+        """动态更新机器人的内存激活调度状态"""
+        if is_active:
+            self._inactive_bot_ids.discard(bot_id)
+        else:
+            self._inactive_bot_ids.add(bot_id)
+
+    def is_bot_active(self, bot_id: int) -> bool:
+        """判定指定 bot_id 是否处于已挂载且未被停用的运行状态"""
+        if bot_id in self._inactive_bot_ids:
+            return False
+        if not self._bots:
+            return True
+        return bot_id in self._bots
+
+    def set_default_bot_id(self, bot_id: int) -> None:
+        """同步更新内存全局默认主控 Bot ID"""
+        self._default_bot_id = bot_id
 
     def get_bot_username(self, bot_id: int) -> str:
         """获取指定 Bot 的小写 username (不带 @)"""
@@ -72,6 +97,7 @@ class BotManager:
         """将校验通过的 Bot 实例注册到内存字典中"""
         self._bots[bot_id] = bot
         self._identities[bot_id] = (username or "").lower()
+        self._inactive_bot_ids.discard(bot_id)
         if is_default or self._default_bot_id is None:
             self._default_bot_id = bot_id
 
@@ -80,8 +106,11 @@ class BotManager:
         accounts = await self.repo.list_all_bots(session)
         known_ids: set[int] = set()
         for acc in accounts:
+            if not acc.token_enc:
+                continue
             known_ids.add(acc.bot_id)
             if not acc.is_active:
+                self._inactive_bot_ids.add(acc.bot_id)
                 continue
             try:
                 token = decrypt_api_key(acc.token_enc)
@@ -126,6 +155,9 @@ class BotManager:
             return
         try:
             token_enc = encrypt_api_key(token)
+        except (LLMConfigValidationError, LLMConfigError):
+            token_enc = ""
+        try:
             async with session_factory() as session:
                 existing = await self.repo.get_bot(session, bot_id)
                 if existing is not None:
@@ -141,8 +173,6 @@ class BotManager:
                     is_default=is_first,
                 )
                 await session.commit()
-        except (LLMConfigValidationError, LLMConfigError):
-            pass
         except Exception as e:
             logger.warning("Could not persist fallback bot %s to database: %s", bot_id, e)
 
@@ -175,7 +205,22 @@ class BotManager:
     ) -> BotAccount:
         """超管后台在线录入新 Bot：验活、加密持久化并挂载到当前内存池"""
         bot = self.create_bot(token)
-        me = await bot.get_me()
+        try:
+            me = await bot.get_me()
+        except Exception:
+            try:
+                await bot.session.close()
+            except Exception:
+                pass
+            raise
+
+        if me.id in self._bots:
+            try:
+                await bot.session.close()
+            except Exception:
+                pass
+            raise ValueError(f"机器人 @{me.username} (ID: {me.id}) 已经在管理列表中，请勿重复添加。")
+
         token_enc = encrypt_api_key(token)
         clean_user = (me.username or "").lower()
         disp_name = me.full_name or me.username or f"Bot_{me.id}"
@@ -215,6 +260,7 @@ class BotManager:
                 await asyncio.gather(*tasks, return_exceptions=True)
             self._bots.clear()
             self._identities.clear()
+            self._inactive_bot_ids.clear()
             self._default_bot_id = None
             logger.info("All Bot sessions have been closed.")
 
