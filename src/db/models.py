@@ -24,16 +24,17 @@ class Base(DeclarativeBase):
 
 class User(Base):
     """全局用户档案与历史别名池（基于不可变 user_id 解决频繁更名问题）"""
+
     __tablename__ = "users"
 
-    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram 全局唯一且不可变 ID
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True
+    )  # Telegram 全局唯一且不可变 ID
     current_full_name: Mapped[str] = mapped_column(String(128), nullable=False)
     current_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     historical_names: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     historical_usernames: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -46,11 +47,41 @@ class User(Base):
     )
 
 
+class BotAccount(Base):
+    """Telegram 机器人账号资产与凭据表"""
+
+    __tablename__ = "bot_accounts"
+
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram Bot 唯一不可变 ID
+    token_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 对称加密的 Bot Token
+    username: Mapped[str] = mapped_column(String(64), nullable=False)  # 机器人用户名 (小写，不带 @)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)  # 机器人昵称
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)  # 是否启用调度
+    is_default: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )  # 是否为主控/默认 Bot
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    chats: Mapped[list["Chat"]] = relationship(back_populates="bot_account")
+
+    __table_args__ = (
+        Index("idx_bot_accounts_username", "username"),
+        Index("idx_bot_accounts_active", "is_active"),
+    )
+
+
 class Chat(Base):
     """群组配置与元数据表"""
+
     __tablename__ = "chats"
 
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram 群组 ID
+    bot_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("bot_accounts.bot_id", ondelete="SET NULL"), nullable=True
+    )  # 归属的主服务 Bot ID
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
@@ -71,21 +102,26 @@ class Chat(Base):
     proactive_cooldown_banter: Mapped[int] = mapped_column(Integer, default=7200, nullable=False)
     proactive_min_message_gap: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     proactive_max_daily_banter: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
-    proactive_quiet_hours: Mapped[str | None] = mapped_column(String(32), default="01:00-08:00", nullable=True)
-    proactive_negative_feedback_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+    proactive_quiet_hours: Mapped[str | None] = mapped_column(
+        String(32), default="01:00-08:00", nullable=True
     )
+    proactive_negative_feedback_count: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+    bot_account: Mapped["BotAccount | None"] = relationship(back_populates="chats")
     messages: Mapped[list["Message"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"
     )
     chunks: Mapped[list["DialogueChunk"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"
     )
+
+    __table_args__ = (Index("idx_chats_bot_id", "bot_id"),)
 
 
 class LLMProvider(Base):
@@ -97,9 +133,7 @@ class LLMProvider(Base):
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     api_base: Mapped[str] = mapped_column(String(256), nullable=False)
     api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 对称加密存储
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -125,9 +159,7 @@ class LLMModel(Base):
     input_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     cached_input_price_per_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -156,9 +188,7 @@ class ChatLLMConfig(Base):
     vision_model_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -201,6 +231,7 @@ class LLMUsageLog(Base):
 
 class Message(Base):
     """原始消息事实表（支持富媒体多模态元数据与 Reply 引用树）"""
+
     __tablename__ = "messages"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -245,6 +276,7 @@ class Message(Base):
 
 class DialogueChunk(Base):
     """会话分块长期记忆表（无 summary 字段，纯规则聚合 raw_content 并整块单次 Embedding）"""
+
     __tablename__ = "dialogue_chunks"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -265,9 +297,7 @@ class DialogueChunk(Base):
     participant_user_ids: Mapped[list[int]] = mapped_column(
         ARRAY(BigInteger), default=list, nullable=False
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     chat: Mapped["Chat"] = relationship(back_populates="chunks")
 

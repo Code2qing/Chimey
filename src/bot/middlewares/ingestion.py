@@ -8,8 +8,10 @@ from aiogram import BaseMiddleware, Bot
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import (
     get_chat_proactive_mode,
+    get_or_elect_chat_bot,
     is_chat_active,
     is_chat_proactive_enabled,
 )
@@ -34,16 +36,17 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         self.stream_key = stream_key
         self.state_manager = state_manager or ProactiveStateManager(redis_client)
         self.radar = radar or ProactiveRadar(self.state_manager)
-        # bot 身份缓存：避免每条消息多一次 get_me() HTTPS 调用
-        self._bot_id: int | None = None
-        self._bot_username: str = ""
+        # bot 身份缓存字典：映射 bot_id -> (bot_id, username_lower)，避免单例冲突与重复网络调用
+        self._bot_identities: dict[int, tuple[int, str]] = {}
 
     async def _bot_identity(self, bot: Bot) -> tuple[int, str]:
-        if self._bot_id is None:
+        username = bot_manager.get_bot_username(bot.id)
+        if username:
+            return bot.id, username
+        if bot.id not in self._bot_identities:
             me = await bot.get_me()
-            self._bot_id = me.id
-            self._bot_username = (me.username or "").lower()
-        return self._bot_id, self._bot_username
+            self._bot_identities[bot.id] = (me.id, (me.username or "").lower())
+        return self._bot_identities[bot.id]
 
     async def _handle_proactive_evaluation(
         self,
@@ -63,9 +66,7 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         if bot is not None:
             bot_id, bot_username = await self._bot_identity(bot)
             is_invocation = is_bot_invoked_by_identity(event, bot_id, bot_username)
-        if not self.radar.is_eligible_message(
-            raw_text, is_bot=is_bot, is_invocation=is_invocation
-        ):
+        if not self.radar.is_eligible_message(raw_text, is_bot=is_bot, is_invocation=is_invocation):
             return
 
         user_id = event.from_user.id if event.from_user else 0
@@ -87,11 +88,10 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
             else "群友"
         )
         # 记录触发消息自身引用的父级消息 ID (如果有)，便于后续准确向上溯源工作记忆
-        reply_to_parent_id = (
-            event.reply_to_message.message_id if event.reply_to_message else None
-        )
+        reply_to_parent_id = event.reply_to_message.message_id if event.reply_to_message else None
         task_id = f"{chat_id}:{event.message_id}:{scan_res.track}"
         payload = {
+            "bot_id": bot.id if bot else None,
             "chat_id": chat_id,
             "message_id": event.message_id,
             "user_id": user_id,
@@ -107,6 +107,28 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
             payload=payload,
             delay_seconds=scan_res.delay_seconds,
         )
+
+    async def _record_radar_and_evaluate(
+        self,
+        event: Message,
+        chat_id: int,
+        session: AsyncSession | None,
+        bot: Bot | None,
+    ) -> None:
+        """旁路：记录热度流水与评估是否触发 AI 自助讨论 (严格过滤机器人发言)"""
+        try:
+            is_bot = bool(event.from_user and event.from_user.is_bot)
+            if not is_bot:
+                user_id = event.from_user.id if event.from_user else 0
+                await self.state_manager.record_incoming_message(
+                    chat_id=chat_id,
+                    message_id=event.message_id,
+                    user_id=user_id,
+                    is_bot=False,
+                )
+                await self._handle_proactive_evaluation(event, chat_id, session, bot)
+        except Exception as e:
+            logger.warning("主动交互旁路雷达处理异常 (chat_id: %s): %s", chat_id, e)
 
     async def __call__(
         self,
@@ -127,29 +149,21 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
             if source in (b"userbot", "userbot"):
                 return await handler(event, data)
 
-            # 3. 极速推入 Redis Stream (<1ms)，依赖 Redis AOF 磁盘持久化保障
-            await push_message_to_stream(
-                redis_client=self.redis,
-                message=event,
-                stream_key=self.stream_key,
-                is_self=False,
+            # 3. 顶层原子竞选负责 Bot：仅中选的主负责 Bot 享有推流与雷达触发权限，杜绝重复做工
+            current_bot = data.get("bot") or getattr(event, "bot", None)
+            current_bot_id = current_bot.id if current_bot else 0
+            title = event.chat.title or "Telegram Group"
+            assigned_bot_id = await get_or_elect_chat_bot(
+                self.redis, chat_id, current_bot_id, session=session, title=title
             )
-
-            # 4. 旁路：记录热度流水与评估是否触发 AI 自助讨论 (严格过滤机器人发言)
-            try:
-                is_bot = bool(event.from_user and event.from_user.is_bot)
-                if not is_bot:
-                    user_id = event.from_user.id if event.from_user else 0
-                    await self.state_manager.record_incoming_message(
-                        chat_id=chat_id,
-                        message_id=event.message_id,
-                        user_id=user_id,
-                        is_bot=False,
-                    )
-                    await self._handle_proactive_evaluation(
-                        event, chat_id, session, data.get("bot")
-                    )
-            except Exception as e:
-                logger.warning("主动交互旁路雷达处理异常 (chat_id: %s): %s", chat_id, e)
+            if assigned_bot_id == current_bot_id:
+                await push_message_to_stream(
+                    redis_client=self.redis,
+                    message=event,
+                    stream_key=self.stream_key,
+                    is_self=False,
+                    bot_id=current_bot.id if current_bot else None,
+                )
+                await self._record_radar_and_evaluate(event, chat_id, session, current_bot)
 
         return await handler(event, data)

@@ -64,9 +64,13 @@ class ChatRepository(BaseRepository[Chat]):
         if not chat_values:
             return
         stmt = insert(Chat).values(chat_values)
+        has_bot_id = any("bot_id" in v for v in chat_values)
+        set_dict: dict[str, Any] = {"title": stmt.excluded.title}
+        if has_bot_id:
+            set_dict["bot_id"] = func.coalesce(Chat.bot_id, stmt.excluded.bot_id)
         stmt = stmt.on_conflict_do_update(
             index_elements=["chat_id"],
-            set_={"title": stmt.excluded.title},
+            set_=set_dict,
         )
         await session.execute(stmt)
 
@@ -225,9 +229,7 @@ class ChatRepository(BaseRepository[Chat]):
         counts = await self.get_chat_message_counts(session, chat_id)
         return {"chat": chat, **counts}
 
-    async def get_llm_config(
-        self, session: AsyncSession, chat_id: int
-    ) -> ChatLLMConfig | None:
+    async def get_llm_config(self, session: AsyncSession, chat_id: int) -> ChatLLMConfig | None:
         """获取按群 LLM 配置（预加载关联模型与供应商）"""
         stmt = (
             select(ChatLLMConfig)
@@ -261,3 +263,19 @@ class ChatRepository(BaseRepository[Chat]):
             return False
         await session.delete(cfg)
         return True
+
+    async def update_bot_id(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        bot_id: int | None,
+        title: str | None = None,
+    ) -> None:
+        """更新群组归属的主服务 Bot ID"""
+        await self.upsert_chat(session, chat_id=chat_id, title=title, bot_id=bot_id)
+
+    async def list_chats_by_bot(self, session: AsyncSession, bot_id: int) -> list[Chat]:
+        """查询指定 Bot 负责托管的所有群组"""
+        stmt = select(Chat).where(Chat.bot_id == bot_id).order_by(Chat.created_at.asc())
+        res = await session.execute(stmt)
+        return list(res.scalars().all())

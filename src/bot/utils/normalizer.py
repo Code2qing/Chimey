@@ -5,7 +5,7 @@ from aiogram.types import Message as TgMessage
 
 
 def extract_message_payload(
-    event: TgMessage, is_self: bool = False
+    event: TgMessage, is_self: bool = False, bot_id: int | None = None
 ) -> dict[str, Any]:
     """提取 Telegram 消息并标准化为持久化字典格式，支持富媒体与转发多模态元数据提取"""
     media_type = "text"
@@ -73,6 +73,7 @@ def extract_message_payload(
         "created_at": event.date.isoformat(),
         "is_bot": "1" if (from_user and from_user.is_bot) or is_self else "0",
         "is_self": "1" if is_self else "0",
+        "bot_id": str(bot_id) if bot_id else "",
     }
 
 

@@ -10,6 +10,7 @@ from aiogram import Bot
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from src.bot.manager import BotManager
 from src.bot.utils.sender import (
     resolve_telegram_message_links,
     safe_send_message,
@@ -54,9 +55,10 @@ class ProactiveWorker:
 
     def __init__(
         self,
-        bot: Bot,
-        session_factory: async_sessionmaker,
-        redis_client: aioredis.Redis,
+        bot: Bot | None = None,
+        session_factory: async_sessionmaker | None = None,
+        redis_client: aioredis.Redis | None = None,
+        bot_manager: BotManager | None = None,
         state_manager: ProactiveStateManager | None = None,
         radar: ProactiveRadar | None = None,
         scorer: ProactiveScorer | None = None,
@@ -68,6 +70,7 @@ class ProactiveWorker:
         poll_interval: float = 2.0,
     ):
         self.bot = bot
+        self.bot_manager = bot_manager
         self.session_factory = session_factory
         self.redis_client = redis_client
         self.state = state_manager or ProactiveStateManager(redis_client)
@@ -82,6 +85,15 @@ class ProactiveWorker:
         self.llm_repo = llm_repo or default_llm_repo
         self.poll_interval = poll_interval
         self.running = True
+
+    def _resolve_sender_bot(
+        self, task: dict[str, Any], chat_bot_id: int | None = None
+    ) -> Bot | None:
+        """根据任务 Payload 与群组归属动态解析负责发信的 Bot 客户端实例"""
+        target_bot_id = task.get("bot_id") or chat_bot_id
+        if self.bot_manager:
+            return self.bot_manager.get_bot(target_bot_id)
+        return self.bot
 
     async def _set_generation_failure_backoff(self, chat_id: int, track: str) -> None:
         """主 LLM 生成失败后让该群该轨道静默一段时间，避免上游故障期每次触发都空烧打分+生成调用"""
@@ -305,7 +317,11 @@ class ProactiveWorker:
                 return False
 
         # 3. 组装上下文与 Stage 3 Fast LLM 决策
-        bot_info = await self.bot.get_me()
+        sender_bot = self._resolve_sender_bot(task, getattr(chat, "bot_id", None))
+        if not sender_bot:
+            logger.warning("No sender bot available for chat_id %s, skip proactive task.", chat_id)
+            return False
+        bot_info = await sender_bot.get_me()
         # 传递触发消息自身回复的父级消息 ID 进行工作记忆向上溯源；绝不生硬截断，完整保留上下文
         reply_to_parent_id = task.get("reply_to_parent_id")
         raw_context_msgs = await self.memory_service.build_working_memory(
@@ -326,9 +342,7 @@ class ProactiveWorker:
         try:
             llm_cfg = await resolve_chat_llm_config(session, chat_id, self.chat_repo)
         except LLMConfigError as exc:
-            if not (self._custom_scorer and self._custom_agent) or "非法类型" not in str(
-                exc
-            ):
+            if not (self._custom_scorer and self._custom_agent) or "非法类型" not in str(exc):
                 logger.warning("群组 %s 主动交互跳过（LLM 配置损坏）：%s", chat_id, exc)
                 return False
         decision = await self._scorer_for_cfg(llm_cfg).evaluate(
@@ -411,7 +425,12 @@ class ProactiveWorker:
             except Exception as exc:
                 # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
                 # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
-                logger.warning("群组 %s 实用模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
+                logger.warning(
+                    "群组 %s 实用模式 Agent 生成异常，跳过本轮并退避：%s",
+                    chat_id,
+                    exc,
+                    exc_info=True,
+                )
                 await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
@@ -486,7 +505,12 @@ class ProactiveWorker:
             except Exception as exc:
                 # 主 LLM 生成异常（限流/超时/上游故障等）：跳过本轮并设置失败退避，避免故障期每次触发都空烧打分+生成调用
                 # 带 exc_info 记录堆栈：编程错误也会落到这里，不能只剩一行异常字符串无从定位
-                logger.warning("群组 %s 幽默模式 Agent 生成异常，跳过本轮并退避：%s", chat_id, exc, exc_info=True)
+                logger.warning(
+                    "群组 %s 幽默模式 Agent 生成异常，跳过本轮并退避：%s",
+                    chat_id,
+                    exc,
+                    exc_info=True,
+                )
                 await self._set_generation_failure_backoff(chat_id, track)
                 return False
             elapsed = time.perf_counter() - start_t
@@ -522,7 +546,7 @@ class ProactiveWorker:
 
         # 安全发送
         sent_messages = await safe_send_message(
-            bot=self.bot,
+            bot=sender_bot,
             chat_id=chat_id,
             text=reply_content,
             reply_to_message_id=target_reply_id,
@@ -545,6 +569,7 @@ class ProactiveWorker:
                     is_self=True,
                     reply_to_message_id=fallback_reply,
                     text_override=source_chunks[idx],
+                    bot_id=sender_bot.id,
                 )
 
             # 更新冷却与重置计数器 (绑定群本地时区)

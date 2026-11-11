@@ -4,9 +4,55 @@ from aiogram.filters import Filter
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.bot.utils.chat_status import is_chat_active
-from src.bot.utils.invocation import is_bot_invoked  # noqa: F401  re-export 供旧引用兼容
+from src.bot.utils.chat_status import (
+    get_or_elect_chat_bot,
+    is_chat_active,
+)
+from src.bot.utils.invocation import (
+    is_bare_ask_command,
+    is_bot_invoked,  # noqa: F401  re-export 供旧引用兼容
+    is_explicitly_invoked,
+)
 from src.db.redis import get_redis_client
+
+
+async def _check_assigned_bot(
+    r: aioredis.Redis, message: Message, bot: Bot, session: AsyncSession | None
+) -> bool:
+    """检查当前 Bot 是否为该群负责 Bot"""
+    assigned = await get_or_elect_chat_bot(
+        r,
+        message.chat.id,
+        bot.id,
+        session=session,
+        title=message.chat.title or "Telegram Group",
+    )
+    return assigned == bot.id
+
+
+async def _is_target_bot_invoked(
+    message: Message,
+    bot: Bot,
+    session: AsyncSession | None,
+    redis_client: aioredis.Redis | None,
+) -> bool:
+    """高效判定当前 Bot 是否被呼叫（优先显式指名，裸 /ask 由群主bot负责 Bot 响应）"""
+    if not message or not message.from_user or message.from_user.is_bot:
+        return False
+    if message.chat.type not in ("group", "supergroup"):
+        return False
+
+    bot_info = await bot.get_me()
+    bot_username = (bot_info.username or "").lower()
+
+    if is_explicitly_invoked(message, bot_info.id, bot_username):
+        return True
+
+    if is_bare_ask_command(message):
+        r = redis_client or get_redis_client()
+        return await _check_assigned_bot(r, message, bot, session)
+
+    return False
 
 
 class BotInvocationFilter(Filter):
@@ -19,10 +65,9 @@ class BotInvocationFilter(Filter):
         session: AsyncSession | None = None,
         redis_client: aioredis.Redis | None = None,
     ) -> bool:
-        if not await is_bot_invoked(message, bot):
+        if not await _is_target_bot_invoked(message, bot, session, redis_client):
             return False
 
-        # 仅当群组处于激活状态 (is_active == True) 时才放行触发问答
         r = redis_client or get_redis_client()
         return await is_chat_active(r, message.chat.id, session=session)
 
@@ -37,7 +82,7 @@ class BotInvokedInactiveFilter(Filter):
         session: AsyncSession | None = None,
         redis_client: aioredis.Redis | None = None,
     ) -> bool:
-        if not await is_bot_invoked(message, bot):
+        if not await _is_target_bot_invoked(message, bot, session, redis_client):
             return False
 
         r = redis_client or get_redis_client()

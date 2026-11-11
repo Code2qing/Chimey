@@ -61,9 +61,7 @@ class StreamIngestionWorker:
     async def setup_group(self) -> None:
         """初始化消费者组（幂等创建）"""
         try:
-            await self.redis.xgroup_create(
-                self.stream_key, self.group_name, id="0", mkstream=True
-            )
+            await self.redis.xgroup_create(self.stream_key, self.group_name, id="0", mkstream=True)
         except aioredis.ResponseError as e:
             if "BUSYGROUP" not in str(e):
                 raise
@@ -126,31 +124,35 @@ class StreamIngestionWorker:
                 full_name = fields.get("full_name", "Unknown")
                 username = fields.get("username") or None
 
-                user_records.append({
-                    "user_id": uid,
-                    "full_name": full_name,
-                    "username": username,
-                })
+                user_records.append(
+                    {
+                        "user_id": uid,
+                        "full_name": full_name,
+                        "username": username,
+                    }
+                )
 
                 reply_to_id = fields.get("reply_to_message_id")
-                db_records.append({
-                    "chat_id": cid,
-                    "message_id": int(fields["message_id"]),
-                    "user_id": uid,
-                    "username": username,
-                    "full_name": full_name,
-                    "reply_to_message_id": int(reply_to_id) if reply_to_id else None,
-                    "text": fields.get("text", ""),
-                    "media_type": fields.get("media_type", "text"),
-                    "media_meta": media_meta,
-                    "created_at": datetime.fromisoformat(fields["created_at"]),
-                    "is_bot": (
-                        fields.get("is_bot") in ("1", "True", True)
-                        or fields.get("is_bot_reply") in ("1", "True", True)
-                    ),
-                    "is_self": fields.get("is_self") in ("1", "True", True),
-                    "chunked": False,
-                })
+                db_records.append(
+                    {
+                        "chat_id": cid,
+                        "message_id": int(fields["message_id"]),
+                        "user_id": uid,
+                        "username": username,
+                        "full_name": full_name,
+                        "reply_to_message_id": int(reply_to_id) if reply_to_id else None,
+                        "text": fields.get("text", ""),
+                        "media_type": fields.get("media_type", "text"),
+                        "media_meta": media_meta,
+                        "created_at": datetime.fromisoformat(fields["created_at"]),
+                        "is_bot": (
+                            fields.get("is_bot") in ("1", "True", True)
+                            or fields.get("is_bot_reply") in ("1", "True", True)
+                        ),
+                        "is_self": fields.get("is_self") in ("1", "True", True),
+                        "chunked": False,
+                    }
+                )
 
             if not db_records:
                 continue
@@ -205,7 +207,9 @@ class StreamIngestionWorker:
         try:
             recovered = await self.drain_pending()
             if recovered:
-                logger.info("🔄 [Pending Recovered] %d pending messages replayed on startup", recovered)
+                logger.info(
+                    "🔄 [Pending Recovered] %d pending messages replayed on startup", recovered
+                )
         except asyncio.CancelledError:
             return
         except Exception as e:

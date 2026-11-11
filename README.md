@@ -23,6 +23,7 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 | **多时区时间不对齐** | LLM 漏传时区偏移导致 SQL 偏移 8 小时，或把 UTC 时间当本地时间导致作息颠倒 | **强制时区防呆守护 (Timezone Guard)**：解析参数时强制绑定群时区并转 UTC 检索；所有向 LLM 吐出和写入分块的时间戳均转为群本地时区（如 `Asia/Shanghai`），100% 对齐群员现实体验。 |
 | **并发拥堵与刷屏滥用** | 多个群员并发提问或刷屏导致 API 配额迅速耗尽与服务崩溃 | **多级流控守卫与互斥锁 (Flow Control)**：群级并发信号量 + 24h 额度限制（填 0 禁用群问答）；单用户滑动窗口频控 + In-flight 互斥锁防御连击；空提问短路机制 0 消耗直接返回用法指引。 |
 | **多群异构需求与密钥安全** | 不同群需要不同人设、专属模型甚至不同供应商的 API Key | **按群独立 LLM 配置与对称强加密**：超级管理员可在私聊面板为每个群单独定制主模型、视觉模型与打分模型；API Key 采用 **Fernet (AES-128-CBC + HMAC)** 强加密落库，私聊发送后自动焚毁。 |
+| **单 Bot 限流与多 Bot 互踩** | 单个 Bot 易撞官方 30 msgs/s 限制；同群多 Bot 竞争导致刷屏与重复入库 | **多 Bot 统一纳管与顶层原子竞选 (Multi-Bot Management)**：支持静态多 Token 与控制台热挂载；群组首条消息由顶层中间件通过 Redis `SETNX` 在首毫秒决出主负责 Bot 并强一致写透 DB；仅主负责 Bot 享有推流与主动搭话权限，从源头消灭重复流与竞争冲突。 |
 | **其他 Bot 消息盲区** | 官方 Bot API 底层禁止机器人接收其他机器人的发言 | **可选 Telethon Userbot 旁路监听**：支持 MTProto 用户账号旁路监听，群管理员可通过管理面板实时无缝切换消息抓取来源。 |
 
 ---
@@ -108,27 +109,30 @@ memoflow/
 │       ├── 2026-09-19-initial-system-design-spec.md
 │       ├── 2026-09-23-message-id-anchor-spec.md
 │       ├── 2026-09-23-proactive-chat-engagement-spec.md
-│       └── 2026-10-08-multimodal-vision-phase-1-spec.md
+│       ├── 2026-10-08-multimodal-vision-phase-1-spec.md
+│       └── 2026-11-11-multi-bot-management-spec.md
 ├── scripts/                       # 运维与数据维护工具
 │   ├── import_history_json.py     # Telegram 导出的 JSON 聊天记录全量落库/切片工具 (支持断点续传)
 │   └── refresh_chunks_raw_content.py # 存量会话分块格式轻量就地刷新脚本 (免重跑 Embedding)
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                  # pydantic-settings 强类型环境配置与校验
-│   ├── main.py                    # 主程序入口 (Worker 常驻守护、信号处理与 Dispatcher 启动)
+│   ├── main.py                    # 主程序入口 (BotManager 多实例加载、Worker 守护与 Dispatcher 多 Bot 轮询)
 │   │
 │   ├── bot/                       # Telegram 交互接入层
+│   │   ├── manager.py             # BotManager 多 Bot 账号生命周期、动态热挂载与身份缓存
 │   │   ├── commands.py            # Telegram 快捷命令菜单动态注册 (/ask, /start 等)
 │   │   ├── dispatcher.py          # aiogram Dispatcher 构建与路由装配
-│   │   ├── states.py              # FSM 状态机 (代理对话、参数输入)
+│   │   ├── states.py              # FSM 状态机 (代理对话、参数输入、Bot Token 录入)
 │   │   ├── filters/               # 消息过滤器
 │   │   │   ├── admin.py           # 超管权限过滤 (SuperAdminFilter)
-│   │   │   └── invocation.py      # 唤醒过滤 (@机器人 / 回复 / /ask / 未激活提示)
+│   │   │   └── invocation.py      # 唤醒过滤 (@机器人 / 回复 / /ask / 负责 Bot 路由决策)
 │   │   ├── handlers/              # 业务路由
 │   │   │   ├── chat.py            # 核心问答处理、空消息短路、负反馈检测与视觉派发
 │   │   │   └── admin/             # 超级管理员内联控制台模块
 │   │   │       ├── entry.py       # 命令入口 (/start, /activate, /chat, /cancel, /exit)
 │   │   │       ├── panel.py       # 面板导航与页面路由
+│   │   │       ├── bots.py        # 多 Bot 资产管理、动态热挂载与群组归属切换
 │   │   │       ├── keyboards.py   # 内联键盘构建与视图渲染
 │   │   │       ├── flowctl.py     # 问答流控配置回调处理
 │   │   │       ├── llmconfig.py   # 按群专属 LLM/视觉/打分模型配置与验证
@@ -143,18 +147,19 @@ memoflow/
 │   │   │   ├── ingestion.py       # 消息快轨追加中间件 (写入 Redis Stream)
 │   │   │   └── logging.py         # Update 上下文追踪日志中间件
 │   │   └── utils/                 # Bot 业务辅助工具
-│   │       ├── chat_status.py     # 群激活状态与主动搭话配置快速变更
+│   │       ├── chat_status.py     # 群激活状态、负责 Bot 顶层原子选举与主动搭话配置
 │   │       ├── media.py           # 图片提取、下载与长边缩放
 │   │       ├── normalizer.py      # Telegram Update 归一化提取
 │   │       ├── sender.py          # 消息链接解析、Markdown/HTML 安全渲染与长文本切分
 │   │       └── throttler.py       # 群级并发/日额度、个人频控与 In-flight 互斥锁
 │   │
 │   ├── db/                        # 数据持久层
-│   │   ├── models.py              # SQLAlchemy 声明式模型 (User, Chat, ChatLLMConfig, Message, DialogueChunk)
+│   │   ├── models.py              # SQLAlchemy 声明式模型 (User, Chat, BotAccount, ChatLLMConfig, Message, DialogueChunk)
 │   │   ├── session.py             # 异步数据库引擎、会话工厂与连接池释放
 │   │   ├── redis.py               # Redis 连接池管理
 │   │   └── repositories/          # 数据访问仓储层 (DAL)
 │   │       ├── base.py            # 泛型基础仓储
+│   │       ├── bot.py             # BotRepository (Bot 资产 CRUD、加密 Token 与状态维护)
 │   │       ├── user.py            # UserRepository (实体消歧与历史别名池)
 │   │       ├── chat.py            # ChatRepository (群组配置、LLM 配置与统计)
 │   │       ├── message.py         # MessageRepository (批量落库、Reply 树 CTE 回溯、游标分页)
@@ -240,8 +245,10 @@ cp .env.example .env
 
 主要环境变量说明：
 ```dotenv
-# Telegram Bot Token (向 @BotFather 申请)
+# Telegram Bot Token (向 @BotFather 申请；单 Bot 配置 TELEGRAM_BOT_TOKEN，多 Bot 可配置逗号分隔的 TELEGRAM_BOT_TOKENS)
 TELEGRAM_BOT_TOKEN=1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ
+# 多 Bot 静态配置 (可选，优先级高于 TELEGRAM_BOT_TOKEN):
+# TELEGRAM_BOT_TOKENS=1234567890:token1,9876543210:token2
 
 # 超级管理员 Telegram User ID (必填，多个以逗号分隔；用于访问控制台与激活群组)
 SUPER_ADMIN_IDS=12345678,87654321
@@ -382,7 +389,15 @@ uv run python -m src.main
   - 可配置专属**视觉模型**与视觉工作模式（`auto` / `direct` / `adapter`）；
   - 可配置专属**打分模型**（Proactive Scorer）；
   - **安全性保证**：在私聊中输入 API Key 后，机器人会自动立即删除包含密钥的原消息，并使用 Fernet 强加密持久化入库，面板仅显示安全掩码。
+- 🤖 **负责机器人切换**：直观查看当前群绑定的主负责 Bot，超管可随时切换分配群组归属。
 - 📈 **实时数据与记忆统计**：直观展示已记录消息条数、长期分块数、流控实时并发/日已用额度及主动讨论统计。
+
+#### 机器人资产管理面板 (Multi-Bot Console)
+
+在超管私聊中发送 `/start` ➔ 点击 **🤖 机器人管理**，即可进入多 Bot 资产管理控制台：
+- 📋 **查看纳管账号**：列表展示已挂载的所有机器人账号信息（用户名、Bot ID、启用状态、默认主控标记、纳管群组数量）；
+- ➕ **在线热挂载新 Bot**：直接在私聊中输入新 Bot Token，系统自动验活 `get_me`，通过 Fernet 强加密持久化存储，无需重启即刻动态上线并启动轮询；
+- ⚙️ **状态与主控切换**：一键切换特定 Bot 的启用/停用状态，支持指定任意 Bot 为全局默认主控。
 
 ---
 

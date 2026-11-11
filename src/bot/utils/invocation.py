@@ -10,60 +10,66 @@ from aiogram import Bot
 from aiogram.types import Message
 
 
-def is_bot_invoked_by_identity(message: Message, bot_id: int, bot_username: str) -> bool:
-    """判断消息是否在呼叫机器人（与群组激活状态无关），纯同步判定。
-
-    呼叫条件（/ask 命令、@机器人 或 回复机器人的发言）：
-    1. 只有群组与超级群消息才能触发（私聊一律不触发智能问答）
-    """
-    if not message or not message.from_user:
+def is_explicitly_invoked(message: Message, bot_id: int, bot_username: str) -> bool:
+    """判断消息是否明确指定呼叫当前机器人（@机器人、/ask@bot_username 或 回复该机器人的消息）"""
+    if not message or not message.from_user or message.from_user.is_bot:
         return False
-
-    # 忽略来自机器人自身的发言
-    if message.from_user.is_bot:
-        return False
-
-    # 私聊一律不触发智能问答，仅限群组与超级群
     if message.chat.type not in ("group", "supergroup"):
         return False
 
-    raw_text = (message.text or message.caption or "").strip()
-
-    # 1. 检查是否以 /ask 命令开头（支持 /ask 与 /ask@bot_username）
-    ask_pattern = (
-        rf"^/ask(?:@{re.escape(bot_username)})?(?:\s+|$)"
-        if bot_username
-        else r"^/ask(?:\s+|$)"
-    )
-    if re.match(ask_pattern, raw_text, flags=re.IGNORECASE):
-        return True
+    # 1. 回复了当前机器人的发言
     if (
         message.reply_to_message
         and message.reply_to_message.from_user
         and message.reply_to_message.from_user.id == bot_id
     ):
         return True
-    if bot_username and f"@{bot_username}" in (message.text or message.caption or "").lower():
+
+    raw_text = (message.text or message.caption or "").strip()
+    clean_user = (bot_username or "").lower()
+
+    # 2. 显式带有 @bot_username 的 /ask 命令
+    if clean_user and re.match(
+        rf"^/ask@{re.escape(clean_user)}(?:\s+|$)", raw_text, flags=re.IGNORECASE
+    ):
         return True
 
-    entities = message.entities or message.caption_entities or []
-    for entity in entities:
-        if entity.type == "mention" and bot_username:
-            mention_text = raw_text[entity.offset : entity.offset + entity.length]
-            if mention_text.lower() == f"@{bot_username}":
-                return True
-        elif entity.type == "text_mention" and entity.user and entity.user.id == bot_id:
+    # 3. 文本或实体中包含 @bot_username
+    if clean_user and f"@{clean_user}" in raw_text.lower():
+        return True
+
+    for entity in message.entities or message.caption_entities or []:
+        if entity.type == "text_mention" and entity.user and entity.user.id == bot_id:
             return True
 
     return False
 
 
-async def is_bot_invoked(message: Message, bot: Bot) -> bool:
-    """判断消息是否在呼叫机器人（与群组激活状态无关）。
+def is_bare_ask_command(message: Message) -> bool:
+    """检查是否为未携带任何 @ 目标后缀的纯 /ask 斜杠命令"""
+    if not message or not message.from_user or message.from_user.is_bot:
+        return False
+    if message.chat.type not in ("group", "supergroup"):
+        return False
+    raw_text = (message.text or message.caption or "").strip()
+    return bool(re.match(r"^/ask(?:\s+|$)", raw_text, flags=re.IGNORECASE))
 
-    每次调用会请求一次 get_me()；高频路径请自行缓存 bot 身份后改用
-    is_bot_invoked_by_identity。
-    """
+
+def is_bot_invoked_by_identity(
+    message: Message, bot_id: int, bot_username: str, is_assigned_bot: bool = True
+) -> bool:
+    """判断消息是否在呼叫机器人（显式呼叫直接放行，纯 /ask 仅负责该群的主服务 Bot 放行）"""
+    if is_explicitly_invoked(message, bot_id, bot_username):
+        return True
+    if is_assigned_bot and is_bare_ask_command(message):
+        return True
+    return False
+
+
+async def is_bot_invoked(message: Message, bot: Bot, is_assigned_bot: bool = True) -> bool:
+    """判断消息是否在呼叫机器人（与群组激活状态无关）。"""
     bot_info = await bot.get_me()
     bot_username = bot_info.username.lower() if bot_info.username else ""
-    return is_bot_invoked_by_identity(message, bot_info.id, bot_username)
+    return is_bot_invoked_by_identity(
+        message, bot_info.id, bot_username, is_assigned_bot=is_assigned_bot
+    )
