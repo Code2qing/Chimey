@@ -154,7 +154,7 @@ async def cb_admin_bot_add(callback: CallbackQuery, state: FSMContext) -> None:
     text = (
         "➕ **添加新 Telegram 机器人**\n\n"
         "请向本对话发送待纳管的机器人 **Bot Token**（格式如 `123456789:ABCdef...`）。\n\n"
-        "系统将在线验证有效性、加密存储凭据并自动挂载上线。\n"
+        "系统将在线验证有效性、加密存储凭据并配置命令菜单（重启服务后正式上线接入）。\n"
         "如需取消，请发送 /cancel。"
     )
     kb = InlineKeyboardMarkup(
@@ -175,7 +175,7 @@ async def msg_admin_bot_token_input(
     except Exception:
         pass
     if not token or ":" not in token:
-        await message.reply("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。")
+        await message.answer("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。")
         return
     try:
         acc = await bot_manager.register_new_bot(session=session, token=token)
@@ -188,10 +188,10 @@ async def msg_admin_bot_token_input(
             "凭证已加密存入数据库并完成命令菜单配置。\n"
             "⚠️ 提示：受 Telegram 长轮询机制限制，新机器人将在下一次服务重启时自动加载上线。"
         )
-        await message.reply(reply_text)
+        await message.answer(reply_text)
     except Exception as e:
         logger.error("Failed to register new bot token: %s", e)
-        await message.reply("❌ 机器人验证或入库失败，请检查 Token 是否有效或网络是否畅通。")
+        await message.answer("❌ 机器人验证或入库失败，请检查 Token 是否有效或网络是否畅通。")
 
 
 @admin_router.callback_query(F.data.startswith("adm:cbot_menu:"), SuperAdminFilter())

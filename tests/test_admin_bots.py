@@ -128,7 +128,7 @@ async def test_admin_bot_add_and_input():
 
     msg = MagicMock()
     msg.text = "123456789:ABC_def_valid_token"
-    msg.reply = AsyncMock()
+    msg.answer = AsyncMock()
     msg.delete = AsyncMock()
     session = AsyncMock()
 
@@ -140,9 +140,9 @@ async def test_admin_bot_add_and_input():
         await msg_admin_bot_token_input(msg, state, session)
         msg.delete.assert_awaited_once()
         state.clear.assert_awaited_once()
-        msg.reply.assert_awaited_once()
-        assert "新机器人添加成功" in msg.reply.call_args[0][0]
-        assert "重启后生效" in msg.reply.call_args[0][0] or "重启" in msg.reply.call_args[0][0]
+        msg.answer.assert_awaited_once()
+        assert "新机器人添加成功" in msg.answer.call_args[0][0]
+        assert "重启后生效" in msg.answer.call_args[0][0] or "重启" in msg.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio
