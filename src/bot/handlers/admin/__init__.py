@@ -20,6 +20,7 @@ admin_router = Router(name="admin_router")
 from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     entry,
     panel,
+    bots,
     proactive,
     flowctl,
     providers,

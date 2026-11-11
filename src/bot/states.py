@@ -18,3 +18,9 @@ class AdminPanelInputState(StatesGroup):
     waiting_prompt = State()
     waiting_tz_custom = State()
     waiting_config_value = State()
+
+
+class AdminBotInputState(StatesGroup):
+    """管理员添加新 Bot 时的 Token 输入状态"""
+
+    waiting_token = State()

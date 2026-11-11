@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -5,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import async_session_factory
+
+logger = logging.getLogger("memoflow.chat_status")
 
 
 async def is_chat_active(
@@ -154,9 +157,7 @@ async def set_chat_proactive_config(
 ) -> None:
     """更新群组主动交互配置并同步刷新 Redis 缓存"""
     repo = chat_repo or default_chat_repo
-    await repo.update_proactive_config(
-        session, chat_id=chat_id, title=title, **kwargs
-    )
+    await repo.update_proactive_config(session, chat_id=chat_id, title=title, **kwargs)
     pipe = redis_client.pipeline()
     if "proactive_enabled" in kwargs:
         pipe.set(
@@ -167,3 +168,95 @@ async def set_chat_proactive_config(
         pipe.set(f"tg:chat:{chat_id}:proactive_mode", str(kwargs["proactive_mode"]))
     await pipe.execute()
 
+
+async def _query_chat_bot_id_from_db(
+    chat_id: int, session: AsyncSession | None = None
+) -> int | None:
+    """从数据库查询指定群组绑定的 bot_id"""
+    try:
+        if session is not None:
+            chat = await default_chat_repo.get_chat(session, chat_id)
+            return chat.bot_id if chat else None
+        async with async_session_factory() as local_session:
+            chat = await default_chat_repo.get_chat(local_session, chat_id)
+            return chat.bot_id if chat else None
+    except Exception:
+        return None
+
+
+async def _persist_chat_bot_id(
+    chat_id: int,
+    bot_id: int,
+    title: str = "Telegram Group",
+    session: AsyncSession | None = None,
+) -> None:
+    """持久化群组绑定关系至数据库"""
+    try:
+        if session is not None:
+            await default_chat_repo.update_bot_id(session, chat_id, bot_id, title=title)
+            await session.commit()
+            return
+        async with async_session_factory() as local_session:
+            await default_chat_repo.update_bot_id(local_session, chat_id, bot_id, title=title)
+            await local_session.commit()
+    except Exception as e:
+        logger.warning("持久化群组绑定关系失败 (chat_id: %s, bot_id: %s): %s", chat_id, bot_id, e)
+
+
+async def get_or_elect_chat_bot(
+    redis_client: aioredis.Redis,
+    chat_id: int,
+    current_bot_id: int,
+    session: AsyncSession | None = None,
+    title: str = "Telegram Group",
+) -> int:
+    """获取负责该群的 Bot ID；若尚未分配，通过 SETNX 原子竞选并写透 DB"""
+    cache_key = f"tg:chat:{chat_id}:bot_id"
+    try:
+        cached = await redis_client.get(cache_key)
+        if cached is not None:
+            val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+            if val.isdigit():
+                return int(val)
+    except Exception:
+        pass
+
+    db_bot_id = await _query_chat_bot_id_from_db(chat_id, session)
+    if db_bot_id is not None:
+        try:
+            await redis_client.set(cache_key, str(db_bot_id))
+        except Exception:
+            pass
+        return db_bot_id
+
+    # 全新群组：通过 SETNX 原子竞选确立主负责 Bot，杜绝双 Bot 争抢
+    try:
+        won = await redis_client.set(cache_key, str(current_bot_id), nx=True)
+        if won:
+            await _persist_chat_bot_id(chat_id, current_bot_id, title, session)
+            return current_bot_id
+        winner = await redis_client.get(cache_key)
+        if winner is not None:
+            val = winner.decode("utf-8") if isinstance(winner, bytes) else str(winner)
+            if val.isdigit():
+                return int(val)
+    except Exception:
+        pass
+
+    return current_bot_id
+
+
+async def set_chat_assigned_bot_id(
+    redis_client: aioredis.Redis,
+    session: AsyncSession,
+    chat_id: int,
+    bot_id: int | None,
+    title: str = "Telegram Group",
+) -> None:
+    """设置群组绑定的 Bot ID 并刷新 Redis 缓存"""
+    await default_chat_repo.update_bot_id(session, chat_id=chat_id, bot_id=bot_id, title=title)
+    cache_key = f"tg:chat:{chat_id}:bot_id"
+    if bot_id is not None:
+        await redis_client.set(cache_key, str(bot_id))
+    else:
+        await redis_client.delete(cache_key)

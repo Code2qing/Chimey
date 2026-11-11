@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     # Telegram 配置
     TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_BOT_TOKENS: list[str] | str = []
     SUPER_ADMIN_IDS: list[int] | str = []
     # 非激活群组友好提示中展示的管理员联系方式（用户名，可带或不带 @；留空则只显示通用提示）
     INACTIVE_PROMPT_ADMIN_USERNAME: str | None = None
@@ -55,8 +56,12 @@ class Settings(BaseSettings):
     PROACTIVE_BANTER_DELAY_SECONDS: float = 10.0
     PROACTIVE_DEFAULT_MIN_MESSAGE_GAP: int = 20
     PROACTIVE_DEFAULT_MAX_DAILY_BANTER: int = 3
-    PROACTIVE_REJECTION_COOLDOWN_SECONDS: int = 300  # 意图决策被拒绝或保持沉默后的短时退避冷静期 (秒)，防止热聊时频繁调用 LLM 空转
-    PROACTIVE_GENERATION_FAILURE_COOLDOWN_SECONDS: int = 300  # 主 LLM 生成异常后的退避冷静期 (秒)，防止上游故障期间每次触发都空烧打分+生成调用
+    PROACTIVE_REJECTION_COOLDOWN_SECONDS: int = (
+        300  # 意图决策被拒绝或保持沉默后的短时退避冷静期 (秒)，防止热聊时频繁调用 LLM 空转
+    )
+    PROACTIVE_GENERATION_FAILURE_COOLDOWN_SECONDS: int = (
+        300  # 主 LLM 生成异常后的退避冷静期 (秒)，防止上游故障期间每次触发都空烧打分+生成调用
+    )
 
     # 主动交互意图判定正则覆盖（留空则采用系统内置精准正则）
     PROACTIVE_MEMORY_KEYWORDS_REGEX: str | None = None
@@ -108,6 +113,42 @@ class Settings(BaseSettings):
     # 留空则无法保存按群 API Key；生成方式：
     # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     LLM_CONFIG_ENCRYPTION_KEY: str | None = None
+
+    def get_bot_tokens(self) -> list[str]:
+        """合并并去重 TELEGRAM_BOT_TOKEN 与 TELEGRAM_BOT_TOKENS 中的所有有效 Token"""
+        tokens: list[str] = []
+        if self.TELEGRAM_BOT_TOKEN and self.TELEGRAM_BOT_TOKEN.strip():
+            tokens.append(self.TELEGRAM_BOT_TOKEN.strip())
+        if isinstance(self.TELEGRAM_BOT_TOKENS, list):
+            for t in self.TELEGRAM_BOT_TOKENS:
+                clean_t = str(t).strip()
+                if clean_t and clean_t not in tokens:
+                    tokens.append(clean_t)
+        return tokens
+
+    @field_validator(
+        "TELEGRAM_BOT_TOKENS",
+        mode="before",
+    )
+    @classmethod
+    def parse_bot_tokens(cls, v: Any) -> list[str]:
+        if not v:
+            return []
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                return []
+            import json
+
+            if v.startswith("[") and v.endswith("]"):
+                try:
+                    return [str(x).strip() for x in json.loads(v) if str(x).strip()]
+                except Exception:
+                    pass
+            return [x.strip() for x in v.split(",") if x.strip()]
+        if isinstance(v, (list, set, tuple)):
+            return [str(x).strip() for x in v if str(x).strip()]
+        return []
 
     @field_validator(
         "SUPER_ADMIN_IDS",

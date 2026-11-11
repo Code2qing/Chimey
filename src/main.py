@@ -3,12 +3,9 @@ import logging
 import sys
 
 import litellm
-from aiogram import Bot
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
 
-from src.bot.commands import setup_bot_commands
 from src.bot.dispatcher import create_dispatcher
+from src.bot.manager import bot_manager
 from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
 from src.db.redis import close_redis_client, get_redis_client
@@ -28,10 +25,7 @@ logger = logging.getLogger("memoflow")
 
 
 async def main() -> None:
-    if not settings.TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN is not set. Please configure .env file.")
-        sys.exit(1)
-
+    tokens = settings.get_bot_tokens()
     logger.info("Starting Memoflow system...")
 
     # 按群 LLM 的 API Key 加密密钥预检：缺失/非法只告警，不影响正常问答
@@ -44,11 +38,24 @@ async def main() -> None:
         await init_db()
         logger.info("Database schema & extensions verified.")
     except Exception as e:
-        logger.warning(f"Could not auto-initialize database (run Alembic migrations if in production): {e}")
+        logger.warning(
+            f"Could not auto-initialize database (run Alembic migrations if in production): {e}"
+        )
 
     redis_client = get_redis_client()
 
-    # 2. 启动后台 IngestionWorker (快轨入库消费)
+    # 2. 统一初始化并加载所有 Telegram Bot 实例
+    await bot_manager.load_all(
+        session_factory=async_session_factory,
+        fallback_tokens=tokens,
+    )
+    active_bots = bot_manager.get_all_bots()
+    if not active_bots:
+        logger.error("No active Telegram bots configured. Please configure .env or DB.")
+        sys.exit(1)
+    logger.info("Loaded %d active Telegram bots.", len(active_bots))
+
+    # 3. 启动后台 IngestionWorker (快轨入库消费)
     ingestion_worker = StreamIngestionWorker(
         redis_client=redis_client,
         session_factory=async_session_factory,
@@ -57,14 +64,14 @@ async def main() -> None:
     ingest_task = asyncio.create_task(ingestion_worker.run())
     logger.info("StreamIngestionWorker background task started.")
 
-    # 3. 启动后台 ChunkerWorker (纯规则分块与单次向量化)
+    # 4. 启动后台 ChunkerWorker (纯规则分块与单次向量化)
     chunker_worker = ChunkerWorker(
         session_factory=async_session_factory,
     )
     chunker_task = asyncio.create_task(chunker_worker.run())
     logger.info("ChunkerWorker background task started.")
 
-    # 4. 可选启动 Telethon MTProto Userbot 旁路全量监听
+    # 5. 可选启动 Telethon MTProto Userbot 旁路全量监听
     userbot_listener = None
     if settings.TELETHON_ENABLED:
         try:
@@ -74,35 +81,27 @@ async def main() -> None:
         except Exception as e:
             logger.error(f"Failed to start Telethon Userbot listener: {e}")
 
-    # 5. 初始化 Bot 客户端与 Dispatcher
-    bot = Bot(
-        token=settings.TELEGRAM_BOT_TOKEN,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    # 6. 初始化 Dispatcher 与 ProactiveWorker
     dp = create_dispatcher(
         session_factory=async_session_factory,
         redis_client=redis_client,
     )
-
-    # 6. 启动后台 ProactiveWorker (AI 自助加入群聊讨论守护进程)
     proactive_worker = ProactiveWorker(
-        bot=bot,
+        bot_manager=bot_manager,
         session_factory=async_session_factory,
         redis_client=redis_client,
     )
     proactive_task = asyncio.create_task(proactive_worker.start())
     logger.info("ProactiveWorker background task started.")
 
-    # 7. 自动注册 Telegram 快捷命令菜单 (/ask 等)
-    await setup_bot_commands(bot)
+    # 7. 自动注册所有 Bot 的 Telegram 快捷命令菜单
+    await bot_manager.setup_all_commands()
 
     try:
-        logger.info("Starting aiogram polling loop...")
-        # 由 aiogram 原生接管 SIGINT/SIGTERM 信号 (handle_signals=True)，在收到停机信号时优雅收敛当前所有 in-flight updates
-        await dp.start_polling(bot, handle_signals=True, close_bot_session=False)
+        logger.info("Starting aiogram polling loop for %d bots...", len(active_bots))
+        await dp.start_polling(*active_bots, handle_signals=True, close_bot_session=False)
     finally:
         logger.info("Initiating graceful shutdown for background workers...")
-        # 1. 软停止通知：通知各个 Worker 不再拉取新批次
         ingestion_worker.stop()
         chunker_worker.stop()
         proactive_worker.stop()
@@ -114,7 +113,6 @@ async def main() -> None:
             except Exception as e:
                 logger.warning("Error stopping userbot listener: %s", e)
 
-        # 2. 优雅等待后台任务完成当前正在处理的批次（最多等待 8 秒）
         try:
             await asyncio.wait_for(
                 asyncio.gather(*worker_tasks, return_exceptions=True),
@@ -128,8 +126,7 @@ async def main() -> None:
                     t.cancel()
             await asyncio.gather(*worker_tasks, return_exceptions=True)
 
-        # 3. 任务彻底停稳后，按顺序优雅释放网络会话、持久层连接池与大模型客户端
-        await bot.session.close()
+        await bot_manager.close_all()
         await close_redis_client()
         await close_db_engine()
         await litellm.close_litellm_async_clients()

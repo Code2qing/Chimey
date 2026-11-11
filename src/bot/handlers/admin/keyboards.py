@@ -27,6 +27,7 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📋 群组管理", callback_data="adm:groups")],
+            [InlineKeyboardButton(text="🤖 机器人管理", callback_data="adm:bots")],
             [InlineKeyboardButton(text="🌐 模型与供应商", callback_data="adm:llmhub")],
             [InlineKeyboardButton(text="💬 代理对话", callback_data="adm:proxy")],
         ]
@@ -36,8 +37,9 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
 def _render_root_text() -> str:
     return (
         "👑 **超级管理员控制台 (Memoflow)**\n\n"
-        "欢迎回来，所有群组与大模型配置均可通过下方按钮完成，无需手打命令。\n\n"
+        "欢迎回来，所有群组、机器人与大模型配置均可通过下方按钮完成，无需手打命令。\n\n"
         "📋 **群组管理**：查看群组列表并进入设置面板\n"
+        "🤖 **机器人管理**：纳管多个 Bot 实例、查看状态与在线添加\n"
         "🌐 **模型与供应商**：管理多供应商、模型能力/单价与全局默认绑定\n"
         "💬 **代理对话**：选择群组，在私聊中代入其记忆问答\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
@@ -49,9 +51,7 @@ def _build_groups_keyboard(chats: list) -> InlineKeyboardMarkup:
     for c in chats:
         status_icon = "🟢" if c.is_active else "🔴"
         btn_text = f"{status_icon} {c.title or f'Chat {c.chat_id}'}"
-        buttons.append(
-            [InlineKeyboardButton(text=btn_text, callback_data=f"adm:menu:{c.chat_id}")]
-        )
+        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"adm:menu:{c.chat_id}")])
     buttons.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -76,6 +76,7 @@ def _render_chat_menu_text(
         f"- 运行状态：{active_tag}",
         f"- 时区：`{chat.timezone}`",
         f"- 导入源：`{chat.ingestion_source}`",
+        f"- 负责 Bot：`{getattr(chat, 'bot_id', None) or '未指定(首个自动绑定)'}`",
         f"- 人设：{prompt_tag}",
         f"- 主动讨论：{proactive_tag}",
     ]
@@ -179,6 +180,7 @@ def _build_chat_menu_keyboard(chat) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🔧 高级配置", callback_data=f"adm:cfgmenu:{cid}")],
             [InlineKeyboardButton(text="🚦 问答流控", callback_data=f"adm:flowmenu:{cid}")],
             [InlineKeyboardButton(text="🤖 LLM 配置", callback_data=f"adm:llmmenu:{cid}")],
+            [InlineKeyboardButton(text="🤖 切换负责 Bot", callback_data=f"adm:cbot_menu:{cid}")],
             [
                 InlineKeyboardButton(text="📈 主动统计", callback_data=f"adm:pstats:{cid}"),
             ],
@@ -281,5 +283,68 @@ def _build_proxy_chat_keyboard(chats: list) -> InlineKeyboardMarkup:
         buttons.append(
             [InlineKeyboardButton(text=btn_text, callback_data=f"proxy_chat:{c.chat_id}")]
         )
+    buttons.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _build_bots_keyboard(bots: list) -> InlineKeyboardMarkup:
+    """构建机器人资产列表键盘"""
+    buttons = []
+    for b in bots:
+        icon = "🟢" if b.is_active else "🔴"
+        default_tag = " [主控]" if b.is_default else ""
+        btn_text = f"{icon} @{b.username}{default_tag} ({b.display_name})"
+        buttons.append(
+            [InlineKeyboardButton(text=btn_text, callback_data=f"adm:bot:view:{b.bot_id}")]
+        )
+    buttons.append(
+        [
+            InlineKeyboardButton(text="➕ 添加新机器人", callback_data="adm:bot:add"),
+            InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _build_bot_detail_keyboard(
+    bot_id: int, is_active: bool, is_default: bool
+) -> InlineKeyboardMarkup:
+    """构建机器人详情操作键盘"""
+    toggle_text = "🔴 停用机器人" if is_active else "🟢 启用机器人"
+    rows = [
+        [InlineKeyboardButton(text=toggle_text, callback_data=f"adm:bot:toggle:{bot_id}")],
+    ]
+    if not is_default and is_active:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="⭐ 设为主控默认", callback_data=f"adm:bot:setdefault:{bot_id}"
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton(text="🔙 返回机器人列表", callback_data="adm:bots")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _build_assign_bot_keyboard(
+    chat_id: int, bots: list, current_bot_id: int | None
+) -> InlineKeyboardMarkup:
+    """构建群组负责机器人切换键盘"""
+    buttons = []
+    for b in bots:
+        is_current = b.bot_id == current_bot_id
+        check_mark = "✅ " if is_current else ""
+        btn_text = f"{check_mark}@{b.username} ({b.display_name})"
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=btn_text, callback_data=f"adm:cbot_set:{chat_id}:{b.bot_id}"
+                )
+            ]
+        )
+    buttons.append(
+        [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
     buttons.append([InlineKeyboardButton(text="❌ 取消", callback_data="proxy_cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)

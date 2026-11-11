@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -206,6 +206,12 @@ def _make_invoke_msg(chat_id):
     return msg
 
 
+def _make_normal_msg(chat_id):
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "Just chatting"
+    return msg
+
+
 @pytest.mark.asyncio
 async def test_inactive_filter_invoked_but_inactive(mock_bot, fake_redis):
     """被呼叫 + 未激活 → 命中友好提示 filter"""
@@ -232,8 +238,41 @@ async def test_inactive_filter_not_invoked(mock_bot, fake_redis):
     filt = BotInvokedInactiveFilter()
     chat_id = -100999
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+    assert await filt(_make_normal_msg(chat_id), mock_bot, redis_client=fake_redis) is False
 
-    msg = _make_invoke_msg(chat_id)
-    msg.text = "Just chatting with others"
 
-    assert await filt(msg, mock_bot, redis_client=fake_redis) is False
+@pytest.mark.asyncio
+async def test_multi_bot_bare_ask_command_routing(fake_redis):
+    """验证多 Bot 同群时：裸 /ask 仅群主服务 Bot 命中，非主服务 Bot 拒绝"""
+    filt = BotInvocationFilter()
+    chat_id = -100777
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+    # 模拟群组已绑定 Bot A (ID: 1001)
+    await fake_redis.set(f"tg:chat:{chat_id}:bot_id", "1001")
+
+    bot_a = MagicMock()
+    bot_a.id = 1001
+    bot_a.get_me = AsyncMock(return_value=MagicMock(id=1001, username="bot_a"))
+
+    bot_b = MagicMock()
+    bot_b.id = 1002
+    bot_b.get_me = AsyncMock(return_value=MagicMock(id=1002, username="bot_b"))
+
+    msg = MagicMock()
+    msg.chat.id = chat_id
+    msg.from_user.is_bot = False
+    msg.chat.type = "supergroup"
+    msg.caption = None
+    msg.reply_to_message = None
+    msg.entities = None
+    msg.caption_entities = None
+
+    # 1. 发送裸 /ask 命令：Bot A (负责 Bot) 命中，Bot B (非负责 Bot) 拒绝
+    msg.text = "/ask 帮我总结一下"
+    assert await filt(msg, bot_a, redis_client=fake_redis) is True
+    assert await filt(msg, bot_b, redis_client=fake_redis) is False
+
+    # 2. 发送显式 /ask@bot_b 命令：Bot B 命中，Bot A 拒绝
+    msg.text = "/ask@bot_b 帮我总结一下"
+    assert await filt(msg, bot_a, redis_client=fake_redis) is False
+    assert await filt(msg, bot_b, redis_client=fake_redis) is True
