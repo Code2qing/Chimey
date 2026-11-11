@@ -62,7 +62,31 @@ async def test_bot_manager_close_all(mock_bot):
 async def test_bot_manager_fallback_load(mock_bot):
     mgr = BotManager()
     with patch.object(BotManager, "create_bot", return_value=mock_bot):
-        await mgr.load_all(session_factory=None, fallback_tokens=["dummy_token:123"])
+        await mgr.load_all(session_factory=None, fallback_tokens=["12345:dummy_token"])
 
     assert mgr.is_known_bot(12345) is True
     assert mgr.get_bot(12345) == mock_bot
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_respects_deactivated_db_bot():
+    """验证当数据库中已存在被停用的 Bot 时，配置文件同 ID 的 Token 不会发网络请求、不会挂载上线且不会覆盖 DB"""
+    mock_repo = MagicMock()
+    deactivated_acc = MagicMock()
+    deactivated_acc.bot_id = 99999
+    deactivated_acc.is_active = False
+    mock_repo.list_all_bots = AsyncMock(return_value=[deactivated_acc])
+
+    session_mock = AsyncMock()
+    session_factory = MagicMock(return_value=session_mock)
+    session_mock.__aenter__.return_value = session_mock
+
+    mgr = BotManager(repository=mock_repo)
+    with patch.object(BotManager, "create_bot") as mock_create:
+        await mgr.load_all(session_factory=session_factory, fallback_tokens=["99999:some_token"])
+        # 不应创建任何 Bot 对象或发起网络请求
+        mock_create.assert_not_called()
+
+    # 验证内存中绝未挂载被停用的机器人
+    assert mgr.is_known_bot(99999) is False
+    assert mgr.get_all_bots() == []

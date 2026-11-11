@@ -21,6 +21,12 @@ from src.services.llm_config import (
 logger = logging.getLogger("memoflow.bot.manager")
 
 
+def extract_bot_id_from_token(token: str) -> int | None:
+    """从 Telegram Bot Token 中快速解析 bot_id (Token 规范为 <bot_id>:<secret>)"""
+    parts = token.strip().split(":", 1)
+    return int(parts[0]) if parts[0].isdigit() else None
+
+
 class BotManager:
     """管理系统内所有 Telegram Bot 实例的生命周期、注册与反查中心"""
 
@@ -69,10 +75,14 @@ class BotManager:
         if is_default or self._default_bot_id is None:
             self._default_bot_id = bot_id
 
-    async def _load_from_db(self, session: AsyncSession) -> None:
-        """从数据库读取所有激活状态的 Bot 并注册"""
-        accounts = await self.repo.list_active_bots(session)
+    async def _load_from_db(self, session: AsyncSession) -> set[int]:
+        """从数据库读取所有已登记的 Bot，仅挂载激活状态的 Bot 并返回已知 ID 集合"""
+        accounts = await self.repo.list_all_bots(session)
+        known_ids: set[int] = set()
         for acc in accounts:
+            known_ids.add(acc.bot_id)
+            if not acc.is_active:
+                continue
             try:
                 token = decrypt_api_key(acc.token_enc)
                 bot = self.create_bot(token)
@@ -80,15 +90,17 @@ class BotManager:
                 self.register_bot_instance(bot, me.id, me.username or "", acc.is_default)
             except Exception as e:
                 logger.error("Failed to mount bot account %s (%s): %s", acc.bot_id, acc.username, e)
+        return known_ids
 
     async def _sync_fallback_token(
         self, token: str, session_factory: async_sessionmaker | None
     ) -> None:
         """校验并注册单个环境变量回退 Token，必要时同步至数据库"""
+        bot = self.create_bot(token)
         try:
-            bot = self.create_bot(token)
             me = await bot.get_me()
             if me.id in self._bots:
+                await bot.session.close()
                 return
             self.register_bot_instance(bot, me.id, me.username or "")
             await self._persist_token_if_possible(
@@ -96,6 +108,10 @@ class BotManager:
             )
         except Exception as e:
             logger.error("Failed to initialize fallback bot token: %s", e)
+            try:
+                await bot.session.close()
+            except Exception:
+                pass
 
     async def _persist_token_if_possible(
         self,
@@ -111,6 +127,9 @@ class BotManager:
         try:
             token_enc = encrypt_api_key(token)
             async with session_factory() as session:
+                existing = await self.repo.get_bot(session, bot_id)
+                if existing is not None:
+                    return
                 is_first = len(self._bots) == 1
                 await self.repo.upsert_bot(
                     session=session,
@@ -134,14 +153,18 @@ class BotManager:
     ) -> None:
         """从数据库与环境变量双源加载并注册所有 Bot 实例"""
         async with self._lock:
+            known_db_bot_ids: set[int] = set()
             if session_factory:
                 try:
                     async with session_factory() as session:
-                        await self._load_from_db(session)
+                        known_db_bot_ids = await self._load_from_db(session)
                 except Exception as e:
                     logger.warning("Could not load bots from database: %s", e)
 
             for token in fallback_tokens or []:
+                bid = extract_bot_id_from_token(token)
+                if bid is not None and (bid in known_db_bot_ids or bid in self._bots):
+                    continue
                 await self._sync_fallback_token(token, session_factory)
 
     async def register_new_bot(
