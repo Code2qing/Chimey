@@ -90,3 +90,52 @@ async def test_bot_manager_respects_deactivated_db_bot():
     # 验证内存中绝未挂载被停用的机器人
     assert mgr.is_known_bot(99999) is False
     assert mgr.get_all_bots() == []
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_register_duplicate_rejected(mock_bot):
+    """验证重复添加已挂载的机器人时被拦截，且正确关闭连接会话"""
+    mgr = BotManager()
+    mgr.register_bot_instance(mock_bot, 12345, "test_bot")
+
+    new_bot = MagicMock()
+    new_bot.get_me = AsyncMock(return_value=MagicMock(id=12345, username="test_bot"))
+    new_bot.session = MagicMock()
+    new_bot.session.close = AsyncMock()
+
+    session = AsyncMock()
+    with patch.object(BotManager, "create_bot", return_value=new_bot):
+        with pytest.raises(ValueError, match="已经在管理列表中"):
+            await mgr.register_new_bot(session, "12345:new_token")
+
+    new_bot.session.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_persist_placeholder_without_encryption_key(mock_bot):
+    """验证未配置加密密钥时，fallback bot 仍落库 token_enc='' 占位账号以满足外键约束"""
+    from src.services.llm_config import LLMConfigValidationError
+
+    mock_repo = MagicMock()
+    mock_repo.get_bot = AsyncMock(return_value=None)
+    mock_repo.upsert_bot = AsyncMock()
+
+    session_mock = AsyncMock()
+    session_factory = MagicMock(return_value=session_mock)
+    session_mock.__aenter__.return_value = session_mock
+
+    mgr = BotManager(repository=mock_repo)
+    with patch("src.bot.manager.encrypt_api_key", side_effect=LLMConfigValidationError("No key")):
+        await mgr._persist_token_if_possible(
+            bot_id=12345,
+            token="12345:dummy",
+            username="bot12345",
+            display_name="Bot 12345",
+            session_factory=session_factory,
+        )
+
+    mock_repo.upsert_bot.assert_awaited_once()
+    call_kwargs = mock_repo.upsert_bot.call_args.kwargs
+    assert call_kwargs["token_enc"] == ""
+    assert call_kwargs["bot_id"] == 12345
+    session_mock.commit.assert_awaited_once()

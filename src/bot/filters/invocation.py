@@ -4,6 +4,7 @@ from aiogram.filters import Filter
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import (
     get_or_elect_chat_bot,
     is_chat_active,
@@ -20,12 +21,15 @@ async def _check_assigned_bot(
     r: aioredis.Redis, message: Message, bot: Bot, session: AsyncSession | None
 ) -> bool:
     """检查当前 Bot 是否为该群负责 Bot"""
+    if not bot_manager.is_bot_active(bot.id):
+        return False
     assigned = await get_or_elect_chat_bot(
         r,
         message.chat.id,
         bot.id,
         session=session,
         title=message.chat.title or "Telegram Group",
+        is_active_fn=bot_manager.is_bot_active,
     )
     return assigned == bot.id
 

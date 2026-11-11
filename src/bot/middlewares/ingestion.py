@@ -136,6 +136,12 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         event: Any,
         data: dict[str, Any],
     ) -> Any:
+        current_bot = data.get("bot") or getattr(event, "bot", None)
+        current_bot_id = current_bot.id if current_bot else 0
+        if current_bot_id and not bot_manager.is_bot_active(current_bot_id):
+            logger.debug("Bot %s is deactivated, dropping update", current_bot_id)
+            return None
+
         if isinstance(event, Message) and event.chat.type in ("group", "supergroup"):
             chat_id = event.chat.id
             session = data.get("session")
@@ -150,11 +156,24 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
                 return await handler(event, data)
 
             # 3. 顶层原子竞选负责 Bot：仅中选的主负责 Bot 享有推流与雷达触发权限，杜绝重复做工
-            current_bot = data.get("bot") or getattr(event, "bot", None)
-            current_bot_id = current_bot.id if current_bot else 0
+            if not current_bot_id:
+                await push_message_to_stream(
+                    redis_client=self.redis,
+                    message=event,
+                    stream_key=self.stream_key,
+                    is_self=False,
+                    bot_id=None,
+                )
+                return await handler(event, data)
+
             title = event.chat.title or "Telegram Group"
             assigned_bot_id = await get_or_elect_chat_bot(
-                self.redis, chat_id, current_bot_id, session=session, title=title
+                self.redis,
+                chat_id,
+                current_bot_id,
+                session=session,
+                title=title,
+                is_active_fn=bot_manager.is_bot_active,
             )
             if assigned_bot_id == current_bot_id:
                 await push_message_to_stream(

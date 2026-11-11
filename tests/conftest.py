@@ -174,3 +174,19 @@ def mock_bot():
     bot.send_message = AsyncMock(return_value=MagicMock(message_id=999))
     bot.send_chat_action = AsyncMock(return_value=True)
     return bot
+
+
+@pytest.fixture(autouse=True)
+def reset_global_bot_manager():
+    """每个测试前后重置全局 bot_manager 单例状态，防止状态泄露污染跨模块测试"""
+    from src.bot.manager import bot_manager
+
+    bot_manager._bots.clear()
+    bot_manager._identities.clear()
+    bot_manager._inactive_bot_ids.clear()
+    bot_manager._default_bot_id = None
+    yield
+    bot_manager._bots.clear()
+    bot_manager._identities.clear()
+    bot_manager._inactive_bot_ids.clear()
+    bot_manager._default_bot_id = None

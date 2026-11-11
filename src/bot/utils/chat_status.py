@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -190,7 +191,7 @@ async def _persist_chat_bot_id(
     title: str = "Telegram Group",
     session: AsyncSession | None = None,
 ) -> None:
-    """持久化群组绑定关系至数据库"""
+    """持久化群组绑定关系至数据库，失败时安全回滚当前 Session"""
     try:
         if session is not None:
             await default_chat_repo.update_bot_id(session, chat_id, bot_id, title=title)
@@ -201,6 +202,11 @@ async def _persist_chat_bot_id(
             await local_session.commit()
     except Exception as e:
         logger.warning("持久化群组绑定关系失败 (chat_id: %s, bot_id: %s): %s", chat_id, bot_id, e)
+        if session is not None:
+            try:
+                await session.rollback()
+            except Exception:
+                pass
 
 
 async def get_or_elect_chat_bot(
@@ -209,27 +215,32 @@ async def get_or_elect_chat_bot(
     current_bot_id: int,
     session: AsyncSession | None = None,
     title: str = "Telegram Group",
+    is_active_fn: Callable[[int], bool] | None = None,
 ) -> int:
-    """获取负责该群的 Bot ID；若尚未分配，通过 SETNX 原子竞选并写透 DB"""
+    """获取负责该群的 Bot ID；若尚未分配或已分配 Bot 失效，通过 SETNX 原子竞选并写透 DB"""
     cache_key = f"tg:chat:{chat_id}:bot_id"
     try:
         cached = await redis_client.get(cache_key)
         if cached is not None:
             val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
             if val.isdigit():
-                return int(val)
+                bid = int(val)
+                if is_active_fn is None or is_active_fn(bid):
+                    return bid
+                await redis_client.delete(cache_key)
     except Exception:
         pass
 
     db_bot_id = await _query_chat_bot_id_from_db(chat_id, session)
     if db_bot_id is not None:
-        try:
-            await redis_client.set(cache_key, str(db_bot_id))
-        except Exception:
-            pass
-        return db_bot_id
+        if is_active_fn is None or is_active_fn(db_bot_id):
+            try:
+                await redis_client.set(cache_key, str(db_bot_id))
+            except Exception:
+                pass
+            return db_bot_id
 
-    # 全新群组：通过 SETNX 原子竞选确立主负责 Bot，杜绝双 Bot 争抢
+    # 全新群组或失效重选：通过 SETNX 原子竞选确立主负责 Bot，杜绝双 Bot 争抢
     try:
         won = await redis_client.set(cache_key, str(current_bot_id), nx=True)
         if won:
@@ -239,7 +250,9 @@ async def get_or_elect_chat_bot(
         if winner is not None:
             val = winner.decode("utf-8") if isinstance(winner, bytes) else str(winner)
             if val.isdigit():
-                return int(val)
+                bid = int(val)
+                if is_active_fn is None or is_active_fn(bid):
+                    return bid
     except Exception:
         pass
 
