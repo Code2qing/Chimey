@@ -5,12 +5,13 @@ from collections.abc import Sequence
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.bot.commands import setup_bot_commands
 from src.db.models import BotAccount
 from src.db.repositories.bot import BotRepository
 from src.db.repositories.bot import bot_repo as default_bot_repo
+from src.db.session import SessionFactory
 from src.services.llm_config import (
     LLMConfigError,
     LLMConfigValidationError,
@@ -101,9 +102,15 @@ class BotManager:
         if is_default or self._default_bot_id is None:
             self._default_bot_id = bot_id
 
-    async def _load_from_db(self, session: AsyncSession) -> set[int]:
-        """从数据库读取所有已登记的 Bot，仅挂载激活状态的 Bot 并返回已知 ID 集合"""
-        accounts = await self.repo.list_all_bots(session)
+    async def _fetch_db_accounts(
+        self, session_factory: SessionFactory | async_sessionmaker
+    ) -> list[BotAccount]:
+        """在短只读会话内拉取数据库中所有纳管的 Bot 账号"""
+        async with session_factory() as session:
+            return await self.repo.list_all_bots(session)
+
+    async def _mount_db_accounts(self, accounts: Sequence[BotAccount]) -> set[int]:
+        """在无 DB 事务状态下校验并挂载数据库中的 Bot 实例"""
         known_ids: set[int] = set()
         for acc in accounts:
             if not acc.token_enc:
@@ -112,17 +119,20 @@ class BotManager:
             if not acc.is_active:
                 self._inactive_bot_ids.add(acc.bot_id)
                 continue
+            bot: Bot | None = None
             try:
                 token = decrypt_api_key(acc.token_enc)
                 bot = self.create_bot(token)
                 me = await bot.get_me()
                 self.register_bot_instance(bot, me.id, me.username or "", acc.is_default)
             except Exception as e:
+                if bot is not None:
+                    await self._safe_close_bot(bot)
                 logger.error("Failed to mount bot account %s (%s): %s", acc.bot_id, acc.username, e)
         return known_ids
 
     async def _sync_fallback_token(
-        self, token: str, session_factory: async_sessionmaker | None
+        self, token: str, session_factory: SessionFactory | async_sessionmaker | None
     ) -> None:
         """校验并注册单个环境变量回退 Token，必要时同步至数据库"""
         bot = self.create_bot(token)
@@ -148,9 +158,9 @@ class BotManager:
         token: str,
         username: str | None,
         display_name: str | None,
-        session_factory: async_sessionmaker | None,
+        session_factory: SessionFactory | async_sessionmaker | None,
     ) -> None:
-        """当加密配置就绪且 DB 会话可用时，持久化 fallback bot 至数据库"""
+        """当 DB 会话可用时，先只读检查再以独立写事务持久化 fallback bot"""
         if not session_factory:
             return
         try:
@@ -159,10 +169,10 @@ class BotManager:
             token_enc = ""
         try:
             async with session_factory() as session:
-                existing = await self.repo.get_bot(session, bot_id)
-                if existing is not None:
+                if await self.repo.get_bot(session, bot_id) is not None:
                     return
-                is_first = len(self._bots) == 1
+            is_first = len(self._bots) == 1
+            async with session_factory.begin() as session:
                 await self.repo.upsert_bot(
                     session=session,
                     bot_id=bot_id,
@@ -172,13 +182,12 @@ class BotManager:
                     is_active=True,
                     is_default=is_first,
                 )
-                await session.commit()
         except Exception as e:
             logger.warning("Could not persist fallback bot %s to database: %s", bot_id, e)
 
     async def load_all(
         self,
-        session_factory: async_sessionmaker | None = None,
+        session_factory: SessionFactory | async_sessionmaker | None = None,
         fallback_tokens: Sequence[str] | None = None,
     ) -> None:
         """从数据库与环境变量双源加载并注册所有 Bot 实例"""
@@ -186,8 +195,8 @@ class BotManager:
             known_db_bot_ids: set[int] = set()
             if session_factory:
                 try:
-                    async with session_factory() as session:
-                        known_db_bot_ids = await self._load_from_db(session)
+                    accounts = await self._fetch_db_accounts(session_factory)
+                    known_db_bot_ids = await self._mount_db_accounts(accounts)
                 except Exception as e:
                     logger.warning("Could not load bots from database: %s", e)
 
@@ -197,51 +206,80 @@ class BotManager:
                     continue
                 await self._sync_fallback_token(token, session_factory)
 
-    async def register_new_bot(
-        self,
-        session: AsyncSession,
-        token: str,
-        is_default: bool = False,
-    ) -> BotAccount:
-        """超管后台在线录入新 Bot：验活、加密持久化并挂载到当前内存池"""
+    async def _verify_new_bot(self, token: str) -> tuple[Bot, object]:
+        """验活新 Bot Token 并拦截重复添加"""
         bot = self.create_bot(token)
         try:
             me = await bot.get_me()
         except Exception:
-            try:
-                await bot.session.close()
-            except Exception:
-                pass
+            await self._safe_close_bot(bot)
             raise
-
         if me.id in self._bots:
-            try:
-                await bot.session.close()
-            except Exception:
-                pass
+            await self._safe_close_bot(bot)
             raise ValueError(f"机器人 @{me.username} (ID: {me.id}) 已经在管理列表中，请勿重复添加。")
+        return bot, me
 
+    @staticmethod
+    async def _safe_close_bot(bot: Bot) -> None:
+        try:
+            await bot.session.close()
+        except Exception:
+            pass
+
+    async def _save_new_bot_account(
+        self,
+        session_factory: SessionFactory | async_sessionmaker,
+        bot_id: int,
+        token: str,
+        username: str,
+        display_name: str,
+        is_default: bool,
+    ) -> BotAccount:
+        """以独立短写事务落库并回读新 Bot 账号"""
         token_enc = encrypt_api_key(token)
-        clean_user = (me.username or "").lower()
-        disp_name = me.full_name or me.username or f"Bot_{me.id}"
-
-        async with self._lock:
+        async with session_factory.begin() as session:
             await self.repo.upsert_bot(
                 session=session,
-                bot_id=me.id,
+                bot_id=bot_id,
                 token_enc=token_enc,
-                username=clean_user,
-                display_name=disp_name,
+                username=username,
+                display_name=display_name,
                 is_active=True,
                 is_default=is_default,
             )
-            await session.commit()
-            self.register_bot_instance(bot, me.id, clean_user, is_default)
-            await setup_bot_commands(bot)
-
-        acc = await self.repo.get_bot(session, me.id)
+            acc = await self.repo.get_bot(session, bot_id)
         if acc is None:
-            raise RuntimeError(f"Bot {me.id} registered but failed to reload from DB")
+            raise RuntimeError(f"Bot {bot_id} registered but failed to reload from DB")
+        return acc
+
+    async def register_new_bot(
+        self,
+        session_factory: SessionFactory | async_sessionmaker,
+        token: str,
+        is_default: bool = False,
+    ) -> BotAccount:
+        """超管后台在线录入新 Bot：验活、事务持久化、挂载内存池并配置菜单"""
+        bot, me = await self._verify_new_bot(token)
+        clean_user = (me.username or "").lower()
+        disp_name = me.full_name or me.username or f"Bot_{me.id}"
+        try:
+            acc = await self._save_new_bot_account(
+                session_factory, me.id, token, clean_user, disp_name, is_default
+            )
+        except Exception:
+            await self._safe_close_bot(bot)
+            raise
+        async with self._lock:
+            if me.id in self._bots:
+                await self._safe_close_bot(bot)
+                raise ValueError(
+                    f"机器人 @{me.username} (ID: {me.id}) 已经在管理列表中，请勿重复添加。"
+                )
+            self.register_bot_instance(bot, me.id, clean_user, is_default)
+        try:
+            await setup_bot_commands(bot)
+        except Exception as e:
+            logger.warning("Registered bot %s but setup_bot_commands failed: %s", me.id, e)
         return acc
 
     async def setup_all_commands(self) -> None:

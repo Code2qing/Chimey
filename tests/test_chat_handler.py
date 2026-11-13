@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.bot.handlers.chat import handle_agent_chat, handle_inactive_group_prompt
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -26,6 +27,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
     # 构造 Session 与 Service mocks
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "这是我的回答内容。"
 
@@ -57,7 +59,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -69,7 +71,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
         # 验证透传了 current_message_id=1001 与 target_reply_info 给 agent_service.chat
         mock_agent_svc.chat.assert_called_once_with(
-            session=mock_session,
+            session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
@@ -124,6 +126,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000  # 两段各 3000 字，合计超 4096 必被分段
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = long_reply
@@ -161,7 +164,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
          patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -226,7 +229,7 @@ async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
          patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -313,6 +316,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "找到了相关链接..."
 
@@ -342,7 +346,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -381,6 +385,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "挺不错的！"
 
@@ -405,7 +410,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -508,7 +513,7 @@ async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
     with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -548,7 +553,7 @@ async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
     with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
         await handle_agent_chat(
             message=_make_empty_query_message(1001),
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -556,7 +561,7 @@ async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
         )
         await handle_agent_chat(
             message=_make_empty_query_message(1002),
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -589,6 +594,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "识别结果如下"
     mock_mem_svc = AsyncMock()
@@ -606,7 +612,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
     ):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -615,7 +621,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
 
         mock_send.assert_called_once()
         mock_agent_svc.chat.assert_called_once_with(
-            session=mock_session,
+            session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
@@ -657,7 +663,7 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
     ):
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),

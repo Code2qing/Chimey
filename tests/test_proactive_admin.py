@@ -13,6 +13,7 @@ from src.bot.handlers.admin.proactive import (
 )
 from src.bot.handlers.admin.stats import cb_proactive_stats
 from src.bot.states import AdminPanelInputState
+from tests.conftest import FakeSessionFactory
 
 
 def make_proactive_chat(**overrides):
@@ -52,11 +53,12 @@ async def test_cb_proactive_toggle_enable_resets_penalty(fake_redis):
     chat = make_proactive_chat(proactive_enabled=False)
     cb = make_callback("adm:pro_toggle:-1001234567890")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_proactive_toggle(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_proactive_toggle(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     # 开启时重置负反馈并解除惩罚
     mock_repo.reset_negative_feedback.assert_called_once_with(mock_session, -1001234567890)
@@ -65,7 +67,7 @@ async def test_cb_proactive_toggle_enable_resets_penalty(fake_redis):
     kwargs = mock_repo.update_proactive_config.call_args.kwargs
     assert kwargs["proactive_enabled"] is True
     assert kwargs["proactive_mode"] == "all"
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     cb.answer.assert_called_with("🟢 主动讨论已开启")
     # 面板被原地刷新
     assert "群组设置" in cb.message.edit_text.call_args.args[0]
@@ -76,15 +78,17 @@ async def test_cb_proactive_toggle_disable(fake_redis):
     chat = make_proactive_chat(proactive_enabled=True)
     cb = make_callback("adm:pro_toggle:-1001234567890")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_proactive_toggle(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_proactive_toggle(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     mock_repo.reset_negative_feedback.assert_not_called()
     kwargs = mock_repo.update_proactive_config.call_args.kwargs
     assert kwargs["proactive_enabled"] is False
+    assert fake_factory.commit_count == 1
     cb.answer.assert_called_with("🔴 主动讨论已关闭")
 
 
@@ -93,15 +97,16 @@ async def test_cb_proactive_mode(fake_redis):
     chat = make_proactive_chat(proactive_enabled=True, proactive_mode="all")
     cb = make_callback("adm:pmode:-1001234567890:utility_only")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_proactive_mode(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_proactive_mode(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     kwargs = mock_repo.update_proactive_config.call_args.kwargs
     assert kwargs["proactive_mode"] == "utility_only"
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     assert "仅实用" in cb.answer.call_args.args[0]
 
 
@@ -110,7 +115,7 @@ async def test_cb_proactive_mode_invalid():
     cb = make_callback("adm:pmode:-1001234567890:nonsense")
     mock_repo = AsyncMock()
 
-    await cb_proactive_mode(cb, AsyncMock(), chat_repo=mock_repo)
+    await cb_proactive_mode(cb, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_repo.update_proactive_config.assert_not_called()
     cb.answer.assert_called_with("参数解析失败", show_alert=True)
@@ -124,7 +129,7 @@ async def test_cb_advanced_config_menu():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_advanced_config_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_advanced_config_menu(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
@@ -145,7 +150,7 @@ async def test_cb_advanced_config_input_enters_fsm():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_advanced_config_input(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_advanced_config_input(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.clear.assert_called_once()  # 先清理残留状态
     mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_config_value)
@@ -162,14 +167,14 @@ async def test_cb_reset_negative_feedback(fake_redis):
     chat = make_proactive_chat()
     cb = make_callback("adm:reset_neg:-1001234567890")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_reset_negative_feedback(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_reset_negative_feedback(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     mock_repo.reset_negative_feedback.assert_called_once_with(mock_session, -1001234567890)
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     assert "重置" in cb.answer.call_args.args[0]
 
 
@@ -182,6 +187,7 @@ async def test_cb_proactive_stats():
     )
     cb = make_callback("adm:pstats:-1001234567890")
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     redis_mock = AsyncMock()
     redis_mock.get.return_value = "10"
     mock_repo = AsyncMock()
@@ -207,7 +213,7 @@ async def test_cb_proactive_stats():
             (True, 350),  # utility 冷却中
             (False, 0),  # banter 就绪
         ]
-        await cb_proactive_stats(cb, mock_session, chat_repo=mock_repo, redis_client=redis_mock)
+        await cb_proactive_stats(cb, fake_factory, chat_repo=mock_repo, redis_client=redis_mock)
 
     text = cb.message.edit_text.call_args.args[0]
     assert "主动讨论状态报告" in text

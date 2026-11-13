@@ -2,10 +2,10 @@
 
 import logging
 
+import redis.asyncio as aioredis
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
@@ -23,6 +23,7 @@ from src.db.repositories import (
 from src.db.repositories import (
     chat_repo as default_chat_repo,
 )
+from src.db.session import SessionFactory
 
 from .keyboards import (
     _build_assign_bot_keyboard,
@@ -47,17 +48,33 @@ def _render_bots_overview_text(bots: list) -> str:
     )
 
 
+def _render_bot_detail_text(bot_acc, chat_count: int) -> str:
+    """渲染单个 Bot 的详情面板文本。"""
+    status_tag = "🟢 在线运行中" if bot_acc.is_active else "🔴 已停用"
+    role_tag = "⭐ 主控默认机器人" if bot_acc.is_default else "普通成员机器人"
+    return (
+        f"🤖 **机器人详情：@{bot_acc.username}**\n\n"
+        f"- ID：`{bot_acc.bot_id}`\n"
+        f"- 昵称：{bot_acc.display_name}\n"
+        f"- 调度状态：{status_tag}\n"
+        f"- 角色地位：{role_tag}\n"
+        f"- 管辖群组：`{chat_count}` 个群\n\n"
+        "可在此停用/启用调度，或设为主控默认机器。"
+    )
+
+
 @admin_router.callback_query(F.data == "adm:bots", SuperAdminFilter())
 async def cb_admin_bots_root(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     bot_repository: BotRepository | None = None,
 ) -> None:
     """机器人管理首页：列出系统内所有纳管的机器人"""
     await state.clear()
     repo = bot_repository or default_bot_repo
-    bots = await repo.list_all_bots(session)
+    async with session_factory() as session:
+        bots = await repo.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
     await callback.answer()
 
@@ -66,7 +83,7 @@ async def cb_admin_bots_root(
 async def cb_admin_bot_view(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     bot_repository: BotRepository | None = None,
     chat_repository: ChatRepository | None = None,
 ) -> None:
@@ -79,32 +96,22 @@ async def cb_admin_bot_view(
 
     b_repo = bot_repository or default_bot_repo
     c_repo = chat_repository or default_chat_repo
-    bot_acc = await b_repo.get_bot(session, int(bot_id_str))
+    async with session_factory() as session:
+        bot_acc = await b_repo.get_bot(session, int(bot_id_str))
+        chats = await c_repo.list_chats_by_bot(session, bot_acc.bot_id) if bot_acc else []
     if not bot_acc:
         await callback.answer("机器人记录不存在", show_alert=True)
         return
 
-    chats = await c_repo.list_chats_by_bot(session, bot_acc.bot_id)
-    status_tag = "🟢 在线运行中" if bot_acc.is_active else "🔴 已停用"
-    role_tag = "⭐ 主控默认机器人" if bot_acc.is_default else "普通成员机器人"
-    text = (
-        f"🤖 **机器人详情：@{bot_acc.username}**\n\n"
-        f"- ID：`{bot_acc.bot_id}`\n"
-        f"- 昵称：{bot_acc.display_name}\n"
-        f"- 调度状态：{status_tag}\n"
-        f"- 角色地位：{role_tag}\n"
-        f"- 管辖群组：`{len(chats)}` 个群\n\n"
-        "可在此停用/启用调度，或设为主控默认机器。"
-    )
     kb = _build_bot_detail_keyboard(bot_acc.bot_id, bot_acc.is_active, bot_acc.is_default)
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, _render_bot_detail_text(bot_acc, len(chats)), kb)
     await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:bot:toggle:"), SuperAdminFilter())
 async def cb_admin_bot_toggle(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     bot_repository: BotRepository | None = None,
 ) -> None:
     """切换指定机器人的激活调度状态"""
@@ -112,26 +119,28 @@ async def cb_admin_bot_toggle(
     if not bot_id_str.isdigit():
         return
     b_repo = bot_repository or default_bot_repo
-    bot_acc = await b_repo.get_bot(session, int(bot_id_str))
+    async with session_factory() as session:
+        bot_acc = await b_repo.get_bot(session, int(bot_id_str))
     if not bot_acc:
         return
     if bot_acc.is_default and bot_acc.is_active:
         await callback.answer("⚠️ 默认主控机器人受保护，禁止停用！请先将其他机器人设为主控。", show_alert=True)
         return
     new_active = not bot_acc.is_active
-    await b_repo.set_bot_active(session, bot_acc.bot_id, is_active=new_active)
-    await session.commit()
+    async with session_factory.begin() as session:
+        await b_repo.set_bot_active(session, bot_acc.bot_id, is_active=new_active)
     bot_manager.set_bot_active(bot_acc.bot_id, is_active=new_active)
     msg = "已启用该机器人" if new_active else "已在运行时停用该机器人（下次重启将彻底停止轮询）"
     await callback.answer(msg)
-    bots = await b_repo.list_all_bots(session)
+    async with session_factory() as session:
+        bots = await b_repo.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
 
 
 @admin_router.callback_query(F.data.startswith("adm:bot:setdefault:"), SuperAdminFilter())
 async def cb_admin_bot_setdefault(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     bot_repository: BotRepository | None = None,
 ) -> None:
     """将指定机器人设为主控默认机器人"""
@@ -139,11 +148,13 @@ async def cb_admin_bot_setdefault(
     if not bot_id_str.isdigit():
         return
     b_repo = bot_repository or default_bot_repo
-    await b_repo.set_default_bot(session, int(bot_id_str))
-    await session.commit()
-    bot_manager.set_default_bot_id(int(bot_id_str))
+    bot_id = int(bot_id_str)
+    async with session_factory.begin() as session:
+        await b_repo.set_default_bot(session, bot_id)
+    bot_manager.set_default_bot_id(bot_id)
     await callback.answer("已设为主控默认机器人")
-    bots = await b_repo.list_all_bots(session)
+    async with session_factory() as session:
+        bots = await b_repo.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
 
 
@@ -166,7 +177,7 @@ async def cb_admin_bot_add(callback: CallbackQuery, state: FSMContext) -> None:
 
 @admin_router.message(AdminBotInputState.waiting_token, SuperAdminFilter())
 async def msg_admin_bot_token_input(
-    message: Message, state: FSMContext, session: AsyncSession
+    message: Message, state: FSMContext, session_factory: SessionFactory
 ) -> None:
     """接收并在线验活新 Bot Token，安全完成加密纳管"""
     token = (message.text or "").strip()
@@ -178,7 +189,7 @@ async def msg_admin_bot_token_input(
         await message.answer("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。")
         return
     try:
-        acc = await bot_manager.register_new_bot(session=session, token=token)
+        acc = await bot_manager.register_new_bot(session_factory=session_factory, token=token)
         await state.clear()
         reply_text = (
             f"✅ **新机器人添加成功！**\n\n"
@@ -197,7 +208,7 @@ async def msg_admin_bot_token_input(
 @admin_router.callback_query(F.data.startswith("adm:cbot_menu:"), SuperAdminFilter())
 async def cb_admin_chat_bot_menu(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repository: ChatRepository | None = None,
     bot_repository: BotRepository | None = None,
 ) -> None:
@@ -208,11 +219,12 @@ async def cb_admin_chat_bot_menu(
         return
     c_repo = chat_repository or default_chat_repo
     b_repo = bot_repository or default_bot_repo
-    chat = await c_repo.get_chat(session, chat_id)
+    async with session_factory() as session:
+        chat = await c_repo.get_chat(session, chat_id)
+        bots = await b_repo.list_active_bots(session) if chat else []
     if not chat:
         await callback.answer("群组不存在", show_alert=True)
         return
-    bots = await b_repo.list_active_bots(session)
     text = (
         f"🤖 **群组负责 Bot 切换**\n\n"
         f"目标群组：**{chat.title}** (`{chat.chat_id}`)\n"
@@ -227,8 +239,9 @@ async def cb_admin_chat_bot_menu(
 @admin_router.callback_query(F.data.startswith("adm:cbot_set:"), SuperAdminFilter())
 async def cb_admin_chat_bot_set(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repository: ChatRepository | None = None,
+    redis_client: aioredis.Redis | None = None,
 ) -> None:
     """保存群组负责机器人的切换设置"""
     parts = (callback.data or "").split(":")
@@ -239,8 +252,7 @@ async def cb_admin_chat_bot_set(
         return
     chat_id, bot_id = int(parts[2]), int(parts[3])
     c_repo = chat_repository or default_chat_repo
-    r = get_redis_client()
-    await set_chat_assigned_bot_id(r, session, chat_id, bot_id)
-    await session.commit()
+    r = redis_client or get_redis_client()
+    await set_chat_assigned_bot_id(r, session_factory, chat_id, bot_id, chat_repo=c_repo)
     await callback.answer("负责 Bot 切换成功")
-    await _refresh_chat_menu(callback, session, chat_id, c_repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, c_repo, r)

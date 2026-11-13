@@ -15,6 +15,7 @@ from src.bot.handlers.admin.bots import (
 from src.bot.manager import bot_manager
 from src.bot.states import AdminBotInputState
 from src.db.models import BotAccount
+from tests.conftest import FakeSessionFactory
 
 
 def make_bot_account(bot_id=1001, username="test_bot", is_active=True, is_default=False):
@@ -42,11 +43,10 @@ def make_callback(data: str):
 async def test_admin_bots_root():
     cb = make_callback("adm:bots")
     state = AsyncMock()
-    session = AsyncMock()
     repo = AsyncMock()
     repo.list_all_bots = AsyncMock(return_value=[make_bot_account(1001), make_bot_account(1002)])
 
-    await cb_admin_bots_root(cb, state, session, bot_repository=repo)
+    await cb_admin_bots_root(cb, state, FakeSessionFactory(), bot_repository=repo)
     cb.message.edit_text.assert_awaited_once()
     assert "Telegram 机器人管理" in cb.message.edit_text.call_args[0][0]
 
@@ -55,13 +55,12 @@ async def test_admin_bots_root():
 async def test_admin_bot_view():
     cb = make_callback("adm:bot:view:1001")
     state = AsyncMock()
-    session = AsyncMock()
     b_repo = AsyncMock()
     b_repo.get_bot = AsyncMock(return_value=make_bot_account(1001))
     c_repo = AsyncMock()
     c_repo.list_chats_by_bot = AsyncMock(return_value=[MagicMock(), MagicMock()])
 
-    await cb_admin_bot_view(cb, state, session, bot_repository=b_repo, chat_repository=c_repo)
+    await cb_admin_bot_view(cb, state, FakeSessionFactory(), bot_repository=b_repo, chat_repository=c_repo)
     cb.message.edit_text.assert_awaited_once()
     assert "@test_bot" in cb.message.edit_text.call_args[0][0]
     assert "2" in cb.message.edit_text.call_args[0][0]
@@ -71,6 +70,7 @@ async def test_admin_bot_view():
 async def test_admin_bot_toggle():
     cb = make_callback("adm:bot:toggle:1001")
     session = AsyncMock()
+    fake_factory = FakeSessionFactory(session)
     b_repo = AsyncMock()
     b_repo.get_bot = AsyncMock(return_value=make_bot_account(1001, is_active=True))
     b_repo.set_bot_active = AsyncMock()
@@ -80,9 +80,9 @@ async def test_admin_bot_toggle():
     bot_manager.register_bot_instance(dummy_bot, 1001, "test_bot")
 
     try:
-        await cb_admin_bot_toggle(cb, session, bot_repository=b_repo)
+        await cb_admin_bot_toggle(cb, fake_factory, bot_repository=b_repo)
         b_repo.set_bot_active.assert_awaited_once_with(session, 1001, is_active=False)
-        session.commit.assert_awaited_once()
+        assert fake_factory.commit_count == 1
         assert bot_manager.is_bot_active(1001) is False
     finally:
         bot_manager.set_bot_active(1001, is_active=True)
@@ -93,14 +93,14 @@ async def test_admin_bot_toggle():
 async def test_admin_bot_toggle_default_protected():
     """验证默认主控机器人受保护，禁止被管理员停用"""
     cb = make_callback("adm:bot:toggle:1001")
-    session = AsyncMock()
+    fake_factory = FakeSessionFactory()
     b_repo = AsyncMock()
     b_repo.get_bot = AsyncMock(return_value=make_bot_account(1001, is_active=True, is_default=True))
     b_repo.set_bot_active = AsyncMock()
 
-    await cb_admin_bot_toggle(cb, session, bot_repository=b_repo)
+    await cb_admin_bot_toggle(cb, fake_factory, bot_repository=b_repo)
     b_repo.set_bot_active.assert_not_called()
-    session.commit.assert_not_called()
+    assert fake_factory.commit_count == 0
     cb.answer.assert_awaited_once()
     assert "受保护，禁止停用" in cb.answer.call_args[0][0]
 
@@ -109,13 +109,14 @@ async def test_admin_bot_toggle_default_protected():
 async def test_admin_bot_setdefault():
     cb = make_callback("adm:bot:setdefault:1002")
     session = AsyncMock()
+    fake_factory = FakeSessionFactory(session)
     b_repo = AsyncMock()
     b_repo.set_default_bot = AsyncMock()
     b_repo.list_all_bots = AsyncMock(return_value=[make_bot_account(1002, is_default=True)])
 
-    await cb_admin_bot_setdefault(cb, session, bot_repository=b_repo)
+    await cb_admin_bot_setdefault(cb, fake_factory, bot_repository=b_repo)
     b_repo.set_default_bot.assert_awaited_once_with(session, 1002)
-    session.commit.assert_awaited_once()
+    assert fake_factory.commit_count == 1
     assert bot_manager._default_bot_id == 1002
 
 
@@ -130,14 +131,17 @@ async def test_admin_bot_add_and_input():
     msg.text = "123456789:ABC_def_valid_token"
     msg.answer = AsyncMock()
     msg.delete = AsyncMock()
-    session = AsyncMock()
+    session_factory = MagicMock()
 
     mock_account = make_bot_account(123456789, username="new_bot")
     with patch(
         "src.bot.handlers.admin.bots.bot_manager.register_new_bot",
         new=AsyncMock(return_value=mock_account),
-    ):
-        await msg_admin_bot_token_input(msg, state, session)
+    ) as mock_register:
+        await msg_admin_bot_token_input(msg, state, session_factory)
+        mock_register.assert_awaited_once_with(
+            session_factory=session_factory, token="123456789:ABC_def_valid_token"
+        )
         msg.delete.assert_awaited_once()
         state.clear.assert_awaited_once()
         msg.answer.assert_awaited_once()
@@ -146,9 +150,9 @@ async def test_admin_bot_add_and_input():
 
 
 @pytest.mark.asyncio
-async def test_admin_chat_bot_menu_and_set():
+async def test_admin_chat_bot_menu_and_set(fake_redis):
     cb = make_callback("adm:cbot_menu:-1001234")
-    session = AsyncMock()
+    fake_factory = FakeSessionFactory()
     c_repo = AsyncMock()
     c_repo.get_chat = AsyncMock(
         return_value=MagicMock(chat_id=-1001234, title="Test Group", bot_id=1001)
@@ -158,7 +162,7 @@ async def test_admin_chat_bot_menu_and_set():
         return_value=[make_bot_account(1001), make_bot_account(1002)]
     )
 
-    await cb_admin_chat_bot_menu(cb, session, chat_repository=c_repo, bot_repository=b_repo)
+    await cb_admin_chat_bot_menu(cb, fake_factory, chat_repository=c_repo, bot_repository=b_repo)
     cb.message.edit_text.assert_awaited_once()
 
     cb_set = make_callback("adm:cbot_set:-1001234:1002")
@@ -166,7 +170,10 @@ async def test_admin_chat_bot_menu_and_set():
         with patch(
             "src.bot.handlers.admin.bots._refresh_chat_menu", new=AsyncMock()
         ) as mock_refresh:
-            await cb_admin_chat_bot_set(cb_set, session, chat_repository=c_repo)
+            await cb_admin_chat_bot_set(
+                cb_set, fake_factory, chat_repository=c_repo, redis_client=fake_redis
+            )
             mock_set.assert_awaited_once()
-            session.commit.assert_awaited_once()
+            assert mock_set.call_args.args[0] is fake_redis
+            assert mock_set.call_args.args[1] is fake_factory
             mock_refresh.assert_awaited_once()

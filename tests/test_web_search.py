@@ -174,7 +174,7 @@ async def test_dispatch_tool_call_web_search():
 
     # 1. 成功调用
     res = await dispatch_tool_call(
-        session=AsyncMock(),
+        session_factory=None,
         chat_id=123,
         func_name="web_search",
         args={"query": "deepseek v3", "max_results": 3},
@@ -185,7 +185,7 @@ async def test_dispatch_tool_call_web_search():
 
     # 2. 空 query 防呆
     empty_res = await dispatch_tool_call(
-        session=AsyncMock(),
+        session_factory=None,
         chat_id=123,
         func_name="web_search",
         args={"query": "   "},
@@ -239,7 +239,7 @@ async def test_agent_with_web_search_flow():
 
     with patch("litellm.acompletion", side_effect=[first_resp, second_resp]) as mock_acompletion:
         reply = await agent.chat(
-            session=AsyncMock(),
+            session_factory=MagicMock(),
             chat_id=-100123456,
             chat_title="测试技术群",
             timezone_str="Asia/Shanghai",

@@ -1,0 +1,131 @@
+"""验证测试期间 Redis 全局离线隔离及管理面板 Handler 对 redis_client 的全链路透传。"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import redis.asyncio as aioredis
+
+import src.db.redis as db_redis
+from src.bot.handlers.admin.bots import cb_admin_chat_bot_set
+from src.bot.handlers.admin.panel import cb_chat_menu, cb_toggle_active, cb_toggle_source
+from src.bot.handlers.admin.proactive import cb_proactive_mode, cb_proactive_toggle
+from src.bot.handlers.admin.prompt import cb_prompt_clear, handle_prompt_input
+from src.bot.handlers.admin.timezone import cb_set_timezone, handle_custom_timezone_input
+from tests.conftest import FakeSessionFactory
+
+
+def _make_chat():
+    return SimpleNamespace(
+        chat_id=-100456, title="隔离测试群", is_active=True, timezone="Asia/Shanghai",
+        ingestion_source="bot", system_prompt=None, proactive_enabled=False,
+        proactive_mode="all", proactive_cooldown_utility=600, proactive_cooldown_banter=1800,
+        proactive_min_message_gap=5, proactive_max_daily_banter=5, proactive_quiet_hours=None,
+        proactive_negative_feedback_count=0, agent_max_concurrency=2, agent_daily_limit=60.0,
+        agent_daily_question_limit=0, agent_user_rate_limit_count=5,
+        agent_user_rate_limit_window=60, bot_id=1001,
+    )
+
+
+def _make_cb(data: str):
+    cb = MagicMock()
+    cb.data = data
+    cb.answer = AsyncMock()
+    cb.message = MagicMock()
+    cb.message.edit_text = AsyncMock()
+    cb.bot = AsyncMock()
+    return cb
+
+
+def _make_msg(mock_bot, text: str):
+    msg = MagicMock()
+    msg.bot = mock_bot
+    msg.chat.id = 123
+    msg.message_id = 10
+    msg.text = text
+    return msg
+
+
+def _make_repo():
+    repo = AsyncMock()
+    repo.get_chat.return_value = _make_chat()
+    repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_conftest_blocks_real_redis_connect_and_provides_fakes(fake_redis):
+    r1 = db_redis.get_redis_client()
+    r2 = db_redis.create_redis_client()
+    assert isinstance(r1, type(fake_redis))
+    assert isinstance(r2, type(fake_redis))
+    assert r1 is db_redis.get_redis_client()
+    assert r1 is not r2
+    client = aioredis.from_url("redis://localhost:6379/0")
+    try:
+        with pytest.raises(AssertionError, match="禁止连接真实 Redis"):
+            await client.ping()
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "cb_data"),
+    [
+        ("menu", "adm:menu:-100456"),
+        ("toggle_active", "adm:toggle_active:-100456"),
+        ("toggle_source", "adm:toggle_source:-100456"),
+        ("pro_toggle", "adm:pro_toggle:-100456"),
+        ("pmode", "adm:pmode:-100456:utility_only"),
+        ("settz", "adm:settz:-100456:UTC"),
+        ("prompt_clear", "adm:prompt_clear:-100456"),
+    ],
+)
+async def test_callback_handlers_forward_redis_client_to_menu_stats(
+    monkeypatch, fake_redis, handler_name, cb_data
+):
+    seen_clients = []
+
+    async def spy_stats(redis_client, chat_id, **kwargs):
+        seen_clients.append(redis_client)
+        return {"sem_in_use": 0, "daily_used": 0.0, "daily_question_count": 0}
+
+    monkeypatch.setattr("src.bot.handlers.admin.keyboards.get_flow_control_stats", spy_stats)
+    cb, factory, repo = _make_cb(cb_data), FakeSessionFactory(), _make_repo()
+    dispatch = {
+        "menu": lambda: cb_chat_menu(cb, AsyncMock(), factory, chat_repo=repo, redis_client=fake_redis),
+        "toggle_active": lambda: cb_toggle_active(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "toggle_source": lambda: cb_toggle_source(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "pro_toggle": lambda: cb_proactive_toggle(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "pmode": lambda: cb_proactive_mode(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "settz": lambda: cb_set_timezone(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "prompt_clear": lambda: cb_prompt_clear(cb, factory, chat_repo=repo, redis_client=fake_redis),
+    }
+    await dispatch[handler_name]()
+    assert seen_clients == [fake_redis]
+
+
+@pytest.mark.asyncio
+async def test_input_and_bot_set_handlers_forward_redis_client(
+    monkeypatch, mock_bot, fake_redis
+):
+    seen_clients = []
+
+    async def spy_stats(redis_client, chat_id, **kwargs):
+        seen_clients.append(redis_client)
+        return {"sem_in_use": 0, "daily_used": 0.0, "daily_question_count": 0}
+
+    monkeypatch.setattr("src.bot.handlers.admin.keyboards.get_flow_control_stats", spy_stats)
+    factory, repo, state = FakeSessionFactory(), _make_repo(), AsyncMock()
+    state.get_data.return_value = {"panel_chat_id": -100456}
+    await handle_custom_timezone_input(
+        _make_msg(mock_bot, "UTC"), state, factory, chat_repo=repo, redis_client=fake_redis
+    )
+    await handle_prompt_input(
+        _make_msg(mock_bot, "新人设"), state, factory, chat_repo=repo, redis_client=fake_redis
+    )
+    await cb_admin_chat_bot_set(
+        _make_cb("adm:cbot_set:-100456:1002"), factory, chat_repository=repo, redis_client=fake_redis
+    )
+    assert seen_clients == [fake_redis, fake_redis, fake_redis]

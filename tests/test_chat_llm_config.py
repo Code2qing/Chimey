@@ -48,6 +48,7 @@ from src.services.llm_config import (
     resolve_chat_llm_config,
 )
 from src.utils.timezone import get_chat_today_start
+from tests.conftest import FakeSessionFactory
 
 TEST_KEY = Fernet.generate_key().decode()
 
@@ -347,6 +348,7 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     usage_item = LLMCallUsage(
         provider_name="DeepSeek",
         model_key="deepseek-chat",
@@ -414,7 +416,7 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
     ):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -467,10 +469,11 @@ async def test_admin_llm_hub_and_provider_crud(enc_key):
 
     state = AsyncMock()
     session = AsyncMock()
+    fake_factory = FakeSessionFactory(session)
 
     # 1. 打开 🌐 模型与供应商总览
     cb1 = _make_cb("adm:llmhub")
-    await cb_llm_hub(cb1, state, session, llm_repository=repo)
+    await cb_llm_hub(cb1, state, fake_factory, llm_repository=repo)
     rendered_hub = cb1.message.edit_text.call_args.args[0]
     hub_kb = cb1.message.edit_text.call_args.kwargs["reply_markup"]
     hub_btn_texts = [b.text for row in hub_kb.inline_keyboard for b in row]
@@ -479,22 +482,23 @@ async def test_admin_llm_hub_and_provider_crud(enc_key):
 
     # 2. 查看供应商详情
     cb2 = _make_cb("adm:prov:1")
-    await cb_provider_detail(cb2, state, session, llm_repository=repo)
+    await cb_provider_detail(cb2, state, fake_factory, llm_repository=repo)
     rendered_prov = cb2.message.edit_text.call_args.args[0]
     assert "DeepSeek-V3" in rendered_prov
     assert "sk-test-main-key" not in rendered_prov  # Key 已掩码
 
     # 3. 查看模型详情与切换多模态开关
     cb3 = _make_cb("adm:mdl:10")
-    await cb_model_detail(cb3, state, session, llm_repository=repo)
+    await cb_model_detail(cb3, state, fake_factory, llm_repository=repo)
     rendered_mdl = cb3.message.edit_text.call_args.args[0]
     assert "2000" in rendered_mdl
     assert "500" in rendered_mdl
     assert "8000" in rendered_mdl
 
     cb4 = _make_cb("adm:mdltog:10:vision")
-    await cb_model_toggle(cb4, session, llm_repository=repo)
+    await cb_model_toggle(cb4, fake_factory, llm_repository=repo)
     repo.update_model.assert_called_once_with(session, 10, supports_vision=True)
+    assert fake_factory.commit_count == 1
 
 
 @pytest.mark.asyncio
@@ -517,10 +521,12 @@ async def test_admin_add_provider_input_deletes_key_message(enc_key):
     msg.delete = AsyncMock()
     msg.bot = AsyncMock()
 
-    await handle_llm_hub_input(msg, state, AsyncMock(), llm_repository=repo)
+    fake_factory = FakeSessionFactory()
+    await handle_llm_hub_input(msg, state, fake_factory, llm_repository=repo)
 
     msg.delete.assert_called_once()
     repo.create_provider.assert_called_once()
+    assert fake_factory.commit_count == 1
     state.clear.assert_called_once()
 
 
@@ -541,10 +547,11 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
 
     state = AsyncMock()
     session = AsyncMock()
+    fake_factory = FakeSessionFactory(session)
 
     # 1. 打开模型点选列表
     cb_slot = _make_cb("adm:llmslot:-100123:main")
-    await cb_llm_slot_picker(cb_slot, state, session, llm_repository=l_repo)
+    await cb_llm_slot_picker(cb_slot, state, fake_factory, llm_repository=l_repo)
     kb = cb_slot.message.edit_text.call_args.kwargs["reply_markup"]
     cb_datas = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "adm:llmbind:-100123:main:10" in cb_datas
@@ -552,14 +559,14 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     # 2. 绑定模型
     cb_bind = _make_cb("adm:llmbind:-100123:main:10")
     await cb_llm_bind_model(
-        cb_bind, state, session, chat_repo=c_repo, llm_repository=l_repo
+        cb_bind, state, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
     l_repo.upsert_binding.assert_called_with(session, -100123, main_model_id=10)
 
     # 3. 切换思考档位 (None -> low)，并验证刷新后的面板正文与弹窗提示一致显示为 low
     cb_eff = _make_cb("adm:llmeff:-100123:main")
     await cb_llm_cycle_effort(
-        cb_eff, session, chat_repo=c_repo, llm_repository=l_repo
+        cb_eff, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
     l_repo.upsert_binding.assert_called_with(
         session, -100123, main_reasoning_effort="low"
@@ -572,9 +579,10 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     cb_rst = _make_cb("adm:llmreset:-100123")
     l_repo.delete_binding.return_value = True
     await cb_llm_reset(
-        cb_rst, state, session, chat_repo=c_repo, llm_repository=l_repo
+        cb_rst, state, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
     l_repo.delete_binding.assert_called_once_with(session, -100123)
+    assert fake_factory.commit_count == 3
 
 
 @pytest.mark.asyncio
@@ -595,14 +603,16 @@ async def test_admin_model_edit_price_and_connectivity_test(enc_key):
     msg.chat.id = 12345
     msg.bot = AsyncMock()
 
-    await handle_llm_hub_input(msg, state, AsyncMock(), llm_repository=repo)
+    fake_factory = FakeSessionFactory()
+    await handle_llm_hub_input(msg, state, fake_factory, llm_repository=repo)
     repo.update_model.assert_called_once()
     assert repo.update_model.call_args.kwargs["cached_input_price_per_m"] == 250.5
+    assert fake_factory.commit_count == 1
 
     # 测试连通性测试按钮
     cb_test = _make_cb("adm:mdltest:10")
     with patch("litellm.acompletion", new=AsyncMock()):
-        await cb_model_test(cb_test, AsyncMock(), llm_repository=repo)
+        await cb_model_test(cb_test, FakeSessionFactory(), llm_repository=repo)
     last_text = cb_test.message.edit_text.call_args.args[0]
     assert "连通性测试通过" in last_text
 
@@ -779,7 +789,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     ):
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=auth_err_agent,
             memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
             chat_repo=mock_chat_repo,
@@ -808,6 +818,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     failing_llm_repo.record_usage.side_effect = RuntimeError("DB connection lost")
     failing_llm_repo.get_daily_quota_used.side_effect = RuntimeError("DB down")
     mock_session = AsyncMock()
+    fake_factory2 = FakeSessionFactory(mock_session)
 
     with (
         patch(
@@ -817,14 +828,14 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     ):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory2,
             agent_service=ok_agent,
             memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
             chat_repo=mock_chat_repo,
             llm_repo=failing_llm_repo,
             redis_client=fake_redis,
         )
-        mock_session.rollback.assert_called_once()
+        assert fake_factory2.rollback_count == 1
         sent_text = mock_send2.call_args.kwargs["text"]
         assert "正常生成的回复" in sent_text
         assert "本次消耗 `2.50` Credits" in sent_text
@@ -847,10 +858,11 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
 
     state = AsyncMock()
     session = AsyncMock()
+    fake_factory = FakeSessionFactory(session)
 
     # 1. 点击 adm:provdel:1 只弹确认框，不删库
     cb_confirm_p = _make_cb("adm:provdel:1")
-    await cb_provider_delete_confirm(cb_confirm_p, state, session, llm_repository=repo)
+    await cb_provider_delete_confirm(cb_confirm_p, state, fake_factory, llm_repository=repo)
     repo.delete_provider.assert_not_called()
     kb_p = cb_confirm_p.message.edit_text.call_args.kwargs["reply_markup"]
     cb_p_datas = [b.callback_data for row in kb_p.inline_keyboard for b in row]
@@ -858,12 +870,12 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
 
     # 点击 adm:provdelok:1 才真正执行删除
     cb_del_p = _make_cb("adm:provdelok:1")
-    await cb_provider_delete(cb_del_p, state, session, llm_repository=repo)
+    await cb_provider_delete(cb_del_p, state, fake_factory, llm_repository=repo)
     repo.delete_provider.assert_called_once_with(session, 1)
 
     # 2. 点击 adm:mdldel:10 只弹确认框，不删库
     cb_confirm_m = _make_cb("adm:mdldel:10")
-    await cb_model_delete_confirm(cb_confirm_m, state, session, llm_repository=repo)
+    await cb_model_delete_confirm(cb_confirm_m, state, fake_factory, llm_repository=repo)
     repo.delete_model.assert_not_called()
     kb_m = cb_confirm_m.message.edit_text.call_args.kwargs["reply_markup"]
     cb_m_datas = [b.callback_data for row in kb_m.inline_keyboard for b in row]
@@ -871,8 +883,9 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
 
     # 点击 adm:mdldelok:10 才真正执行删除
     cb_del_m = _make_cb("adm:mdldelok:10")
-    await cb_model_delete(cb_del_m, state, session, llm_repository=repo)
+    await cb_model_delete(cb_del_m, state, fake_factory, llm_repository=repo)
     repo.delete_model.assert_called_once_with(session, 10)
+    assert fake_factory.commit_count == 2
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,330 @@
+"""群聊 Agent 处理器辅助函数（输入解析、负反馈惩罚、积分结算与短事务上下文加载）。"""
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import redis.asyncio as aioredis
+from aiogram.types import Message, MessageReactionUpdated
+
+from src.bot.utils.chat_status import sync_redis_cache_value
+from src.db.redis import get_redis_client
+from src.db.repositories import ChatRepository, LLMRepository
+from src.db.session import SessionFactory
+from src.services.agent import AgentService
+from src.services.billing import (
+    DEFAULT_DAILY_CREDITS_LIMIT,
+    LLMCallUsage,
+    append_quota_footer,
+)
+from src.services.ingestion import push_message_to_stream
+from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
+from src.services.memory import MemoryService
+from src.services.proactive.state import ProactiveStateManager
+
+logger = logging.getLogger("memoflow.chat")
+
+NEGATIVE_FEEDBACK_PATTERN = re.compile(
+    r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",
+    re.IGNORECASE,
+)
+NEGATIVE_REACTION_EMOJIS = frozenset({"👎", "💩", "🤮"})
+
+# 非激活群组友好提示的按群冷却（秒），避免持续 @ 机器人导致刷屏
+INACTIVE_PROMPT_COOLDOWN_SECONDS = 300
+
+AGENT_USAGE_TEXT = (
+    "👋 请直接告诉我你的问题。\n\n"
+    "用法：\n"
+    "- @我 + 问题\n"
+    "- /ask + 问题\n"
+    "- 直接回复我的消息提问\n"
+    "- 发图提问：@我或回复我时附上图片"
+)
+# 空消息用法说明冷却（秒）：按“群+用户”去重，避免空 @ 刷屏
+EMPTY_USAGE_COOLDOWN_SECONDS = 30
+
+
+@dataclass(slots=True)
+class ChatAgentContext:
+    """短只读会话中加载的群聊问答标量上下文，不持有 ORM 对象。"""
+
+    timezone_str: str
+    custom_system_prompt: str | None
+    daily_limit: float
+    llm_cfg: ResolvedLLMConfig | None
+    recent_context: list[dict[str, str]]
+
+
+def _is_msg_like(obj: Any) -> bool:
+    """与 throttler 一致的鸭子类型判断：测试中 message 常为 MagicMock。"""
+    return isinstance(obj, Message) or (hasattr(obj, "chat") and hasattr(obj, "from_user"))
+
+
+def extract_invoking_message(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Message | None:
+    """从 handler 调用参数中提取 Message 对象。"""
+    for arg in args:
+        if _is_msg_like(arg):
+            return arg  # type: ignore[return-value]
+    kw_msg = kwargs.get("message")
+    return kw_msg if _is_msg_like(kw_msg) else None  # type: ignore[return-value]
+
+
+def clean_query_text(raw_text: str, bot_username: str | None) -> str:
+    """清除提问中针对机器人的 /ask 命令前缀以及 @mention 文本"""
+    if not raw_text:
+        return ""
+    text = raw_text.strip()
+    if bot_username:
+        text = re.sub(
+            rf"^/ask(?:@{re.escape(bot_username)})?(?:\s+|$)",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(rf"@{re.escape(bot_username)}", "", text, flags=re.IGNORECASE)
+    else:
+        text = re.sub(r"^/ask(?:\s+|$)", "", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
+def extract_reply_info(message: Message) -> dict[str, Any] | None:
+    """提取消息中的被回复目标元数据（发言人、目标消息 ID 与 Quote 选中文本）"""
+    if not message.reply_to_message:
+        return None
+    r_msg = message.reply_to_message
+    r_user = r_msg.from_user
+    r_speaker = (r_user.full_name or r_user.username or "群友") if r_user else "群友"
+    quote_text = None
+    if hasattr(message, "quote") and message.quote and message.quote.text:
+        quote_text = message.quote.text.strip()
+        if len(quote_text) > 50:
+            quote_text = quote_text[:47] + "..."
+    return {"message_id": r_msg.message_id, "speaker": r_speaker, "quote_text": quote_text}
+
+
+async def should_send_empty_usage(
+    redis_client: aioredis.Redis | None, chat_id: int, user_id: int
+) -> bool:
+    """空消息用法说明按“群+用户”冷却；Redis 不可用时降级为直接发送。"""
+    try:
+        r = redis_client or get_redis_client()
+        return bool(
+            await r.set(
+                f"tg:empty_usage_cd:{chat_id}:{user_id}",
+                "1",
+                ex=EMPTY_USAGE_COOLDOWN_SECONDS,
+                nx=True,
+            )
+        )
+    except Exception:
+        return True
+
+
+def is_negative_feedback_reply(message: Message, user_query: str, bot_id: int) -> bool:
+    """判断消息是否为针对机器人的明确负向反馈回复。"""
+    is_reply_to_bot = bool(
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and message.reply_to_message.from_user.id == bot_id
+    )
+    return bool(is_reply_to_bot and NEGATIVE_FEEDBACK_PATTERN.search(user_query.strip()))
+
+
+async def apply_negative_feedback_penalty(
+    session_factory: SessionFactory,
+    chat_repo: ChatRepository,
+    redis_client: aioredis.Redis,
+    chat_id: int,
+) -> int:
+    """记录负反馈惩罚并在独立写事务提交后按需关闭 Redis 主动发言缓存。"""
+    state_mgr = ProactiveStateManager(redis_client)
+    window_count = await state_mgr.record_negative_feedback(chat_id)
+
+    update_kwargs: dict[str, Any] = {"proactive_negative_feedback_count": window_count}
+    if window_count >= 3:
+        update_kwargs["proactive_enabled"] = False
+    async with session_factory.begin() as session:
+        await chat_repo.update_proactive_config(session, chat_id=chat_id, **update_kwargs)
+
+    await state_mgr.set_penalty(chat_id, penalty_seconds=14400)
+    if window_count >= 3:
+        await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:proactive_enabled", "0")
+    return window_count
+
+
+async def safe_record_usage_list(
+    session_factory: SessionFactory,
+    l_repo: LLMRepository,
+    chat_id: int,
+    user_id: int | None,
+    message_id: int,
+    records: list[LLMCallUsage],
+) -> None:
+    """在独立写事务中安全持久化本次问答的 Token 流水；DB 异常只告警不阻断回复。"""
+    if not records:
+        return
+    try:
+        async with session_factory.begin() as session:
+            for rec in records:
+                await l_repo.record_usage(
+                    session=session,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    message_id=message_id,
+                    scene=rec.scene or "agent_chat",
+                    counts_toward_quota=True,
+                    provider_name=rec.provider_name,
+                    model_key=rec.model_key,
+                    prompt_tokens=rec.prompt_tokens,
+                    cached_tokens=rec.cached_tokens,
+                    completion_tokens=rec.completion_tokens,
+                    credits_cost=rec.credits_cost,
+                )
+    except Exception as exc:
+        logger.warning("记录群聊问答积分流水异常 (chat=%s): %s", chat_id, exc)
+
+
+def _extract_usage_summary(
+    reply_obj: Any, agt_svc: Any
+) -> tuple[float, int, list[LLMCallUsage]]:
+    """提取 Agent 调用产出的总积分、Token 与逐次流水列表。"""
+    resp = (
+        reply_obj
+        if hasattr(reply_obj, "usage_records")
+        else getattr(agt_svc, "last_response", None)
+    )
+    total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
+    records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
+    total_tokens = int(
+        getattr(resp, "total_tokens", 0)
+        or (
+            int(getattr(resp, "prompt_tokens", 0) or 0)
+            + int(getattr(resp, "completion_tokens", 0) or 0)
+        )
+    )
+    if total_tokens == 0 and records:
+        total_tokens = sum(r.prompt_tokens + r.completion_tokens for r in records)
+    return total_credits, total_tokens, records
+
+
+async def settle_usage_and_append_footer(
+    session_factory: SessionFactory,
+    l_repo: LLMRepository,
+    chat_id: int,
+    user_id: int | None,
+    message_id: int,
+    timezone_str: str,
+    daily_limit: float,
+    reply_obj: Any,
+    agt_svc: Any,
+    clean_reply: str,
+) -> str:
+    """持久化本次问答 Token 流水、短读今日已用额度，并返回带积分尾巴的展示文本。"""
+    total_credits, total_tokens, records = _extract_usage_summary(reply_obj, agt_svc)
+    await safe_record_usage_list(session_factory, l_repo, chat_id, user_id, message_id, records)
+    try:
+        async with session_factory() as session:
+            raw_used = await l_repo.get_daily_quota_used(session, chat_id, timezone_str)
+    except Exception as exc:
+        logger.warning("查询群今日已用积分异常 (chat=%s): %s", chat_id, exc)
+        raw_used = total_credits
+    used_today = float(raw_used) if isinstance(raw_used, (int, float)) else total_credits
+    remaining = max(0.0, float(daily_limit) - max(used_today, total_credits))
+    return append_quota_footer(
+        clean_reply,
+        cost=total_credits,
+        remaining=remaining,
+        daily_limit=daily_limit,
+        total_tokens=total_tokens,
+    )
+
+
+async def load_chat_agent_context(
+    session_factory: SessionFactory,
+    c_repo: ChatRepository,
+    mem_svc: MemoryService,
+    chat_id: int,
+    message_id: int,
+    target_reply_id: int | None,
+    bot_id: int,
+    has_injected_agent: bool,
+) -> tuple[ChatAgentContext | None, str | None]:
+    """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆。"""
+    async with session_factory() as session:
+        chat_record = await c_repo.get_chat(session, chat_id)
+        timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
+        custom_system_prompt = chat_record.system_prompt if chat_record else None
+        raw_limit = getattr(chat_record, "agent_daily_limit", None) if chat_record else None
+        daily_limit = (
+            float(raw_limit) if isinstance(raw_limit, (int, float)) else DEFAULT_DAILY_CREDITS_LIMIT
+        )
+        try:
+            llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
+        except LLMConfigError as exc:
+            if not has_injected_agent or "非法类型" not in str(exc):
+                return None, f"⚠️ {exc}"
+            llm_cfg = None
+        recent_context = await mem_svc.build_working_memory(
+            session=session,
+            chat_id=chat_id,
+            reply_to_message_id=target_reply_id,
+            current_message_id=message_id,
+            timezone_str=timezone_str,
+            bot_id=bot_id,
+        )
+    return ChatAgentContext(
+        timezone_str=timezone_str,
+        custom_system_prompt=custom_system_prompt,
+        daily_limit=daily_limit,
+        llm_cfg=llm_cfg,
+        recent_context=recent_context,
+    ), None
+
+
+def build_agent_service(
+    agent_service: AgentService | None, llm_cfg: ResolvedLLMConfig | None
+) -> tuple[AgentService, bool]:
+    """根据注入实例或群 LLM 配置实例化 AgentService。"""
+    is_custom_llm = bool(llm_cfg and llm_cfg.is_custom)
+    if agent_service is not None:
+        return agent_service, is_custom_llm
+    assert llm_cfg is not None
+    return (
+        AgentService(
+            model=llm_cfg.model,
+            api_key=llm_cfg.api_key,
+            api_base=llm_cfg.api_base,
+            reasoning_effort=llm_cfg.reasoning_effort,
+            vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
+            vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
+            supports_vision=llm_cfg.supports_vision,
+            pricing=llm_cfg.pricing,
+        ),
+        is_custom_llm,
+    )
+
+
+async def push_reply_chunks_to_stream(
+    redis_client: aioredis.Redis,
+    user_message_id: int,
+    sent_messages: list[Any],
+    source_chunks: list[str],
+) -> None:
+    """将已发送的机器人回复按发送前原文分段推入 Redis Stream 管道。"""
+    for idx, sent_msg in enumerate(sent_messages[: len(source_chunks)]):
+        await push_message_to_stream(
+            redis_client=redis_client,
+            message=sent_msg,
+            is_self=True,
+            reply_to_message_id=user_message_id if idx == 0 else None,
+            text_override=source_chunks[idx],
+        )
+
+
+def has_added_negative_reaction(event: MessageReactionUpdated) -> bool:
+    """判断本次 Reaction 变更中是否新增了负向评价表情。"""
+    new_emojis = {r.emoji for r in event.new_reaction if hasattr(r, "emoji") and r.emoji}
+    old_emojis = {r.emoji for r in event.old_reaction if hasattr(r, "emoji") and r.emoji}
+    return bool((new_emojis - old_emojis) & NEGATIVE_REACTION_EMOJIS)

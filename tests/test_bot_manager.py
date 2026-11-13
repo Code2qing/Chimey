@@ -93,7 +93,7 @@ async def test_bot_manager_respects_deactivated_db_bot():
 
 
 @pytest.mark.asyncio
-async def test_bot_manager_register_duplicate_rejected(mock_bot):
+async def test_bot_manager_register_duplicate_rejected(mock_bot, fake_session_factory):
     """验证重复添加已挂载的机器人时被拦截，且正确关闭连接会话"""
     mgr = BotManager()
     mgr.register_bot_instance(mock_bot, 12345, "test_bot")
@@ -103,26 +103,24 @@ async def test_bot_manager_register_duplicate_rejected(mock_bot):
     new_bot.session = MagicMock()
     new_bot.session.close = AsyncMock()
 
-    session = AsyncMock()
     with patch.object(BotManager, "create_bot", return_value=new_bot):
         with pytest.raises(ValueError, match="已经在管理列表中"):
-            await mgr.register_new_bot(session, "12345:new_token")
+            await mgr.register_new_bot(fake_session_factory, "12345:new_token")
 
     new_bot.session.close.assert_awaited_once()
+    assert fake_session_factory.begin_count == 0
 
 
 @pytest.mark.asyncio
-async def test_bot_manager_persist_placeholder_without_encryption_key(mock_bot):
+async def test_bot_manager_persist_placeholder_without_encryption_key(
+    mock_bot, fake_session_factory
+):
     """验证未配置加密密钥时，fallback bot 仍落库 token_enc='' 占位账号以满足外键约束"""
     from src.services.llm_config import LLMConfigValidationError
 
     mock_repo = MagicMock()
     mock_repo.get_bot = AsyncMock(return_value=None)
     mock_repo.upsert_bot = AsyncMock()
-
-    session_mock = AsyncMock()
-    session_factory = MagicMock(return_value=session_mock)
-    session_mock.__aenter__.return_value = session_mock
 
     mgr = BotManager(repository=mock_repo)
     with patch("src.bot.manager.encrypt_api_key", side_effect=LLMConfigValidationError("No key")):
@@ -131,11 +129,74 @@ async def test_bot_manager_persist_placeholder_without_encryption_key(mock_bot):
             token="12345:dummy",
             username="bot12345",
             display_name="Bot 12345",
-            session_factory=session_factory,
+            session_factory=fake_session_factory,
         )
 
     mock_repo.upsert_bot.assert_awaited_once()
     call_kwargs = mock_repo.upsert_bot.call_args.kwargs
     assert call_kwargs["token_enc"] == ""
     assert call_kwargs["bot_id"] == 12345
-    session_mock.commit.assert_awaited_once()
+    assert fake_session_factory.read_count == 1
+    assert fake_session_factory.begin_count == 1
+    assert fake_session_factory.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_mount_failure_closes_bot_session():
+    """挂载 DB Bot 账号过程中 get_me() 异常时，必须关闭已创建的 Bot.session 防泄漏"""
+    mock_repo = MagicMock()
+    active_acc = MagicMock()
+    active_acc.bot_id = 777
+    active_acc.username = "broken_bot"
+    active_acc.token_enc = "enc_token"
+    active_acc.is_active = True
+    active_acc.is_default = False
+    mock_repo.list_all_bots = AsyncMock(return_value=[active_acc])
+
+    broken_bot = MagicMock(spec=Bot)
+    broken_bot.session = MagicMock()
+    broken_bot.session.close = AsyncMock()
+    broken_bot.get_me = AsyncMock(side_effect=RuntimeError("network timeout"))
+
+    session_mock = AsyncMock()
+    session_factory = MagicMock(return_value=session_mock)
+    session_mock.__aenter__.return_value = session_mock
+
+    mgr = BotManager(repository=mock_repo)
+    with (
+        patch("src.bot.manager.decrypt_api_key", return_value="777:token"),
+        patch.object(BotManager, "create_bot", return_value=broken_bot),
+    ):
+        await mgr.load_all(session_factory=session_factory)
+
+    broken_bot.session.close.assert_awaited_once()
+    assert mgr.is_known_bot(777) is False
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_register_new_bot_concurrent_race_closes_second_session(
+    mock_bot, fake_session_factory
+):
+    """并发录入同一个 Bot 时，锁内二次校验必须拦截覆盖并关闭后到达的 Bot.session"""
+    mgr = BotManager()
+    racing_bot = MagicMock(spec=Bot)
+    racing_bot.session = MagicMock()
+    racing_bot.session.close = AsyncMock()
+    racing_bot.get_me = AsyncMock(
+        return_value=MagicMock(id=12345, username="race_bot", full_name="Race Bot")
+    )
+
+    async def _save_and_simulate_winner(*args, **kwargs):
+        _ = (args, kwargs)
+        mgr.register_bot_instance(mock_bot, 12345, "winner_bot", is_default=True)
+        return MagicMock(bot_id=12345)
+
+    with (
+        patch.object(BotManager, "create_bot", return_value=racing_bot),
+        patch.object(mgr, "_save_new_bot_account", side_effect=_save_and_simulate_winner),
+    ):
+        with pytest.raises(ValueError, match="已经在管理列表中"):
+            await mgr.register_new_bot(fake_session_factory, "12345:race_token")
+
+    racing_bot.session.close.assert_awaited_once()
+    assert mgr.get_bot(12345) is mock_bot

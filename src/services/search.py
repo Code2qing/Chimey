@@ -1,21 +1,38 @@
+"""两阶段混合检索与 Rerank 精排服务。"""
+
 import logging
 import time
 from typing import Any
 
-import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
-from src.db.repositories import (
-    DialogueChunkRepository,
-)
-from src.db.repositories import (
-    chunk_repo as default_chunk_repo,
-)
+from src.db.repositories import DialogueChunkRepository
+from src.db.repositories import chunk_repo as default_chunk_repo
 from src.services.embedding import EmbeddingService
+from src.services.rerank import execute_rerank_request
 from src.utils import format_duration
 
 logger = logging.getLogger(__name__)
+
+
+def _accumulate_rrf_rows(
+    rows: list[Any],
+    rrf_k: int,
+    rrf_scores: dict[int, float],
+    chunk_data: dict[int, dict[str, Any]],
+) -> None:
+    """按排名将单路召回分块累加至 RRF 评分表与去重字典。"""
+    for rank, row in enumerate(rows):
+        cid = row.id
+        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (rrf_k + rank + 1))
+        if cid not in chunk_data:
+            chunk_data[cid] = {
+                "id": cid,
+                "raw_content": row.raw_content,
+                "start_time": row.start_time,
+                "end_time": row.end_time,
+            }
 
 
 class HybridSearchService:
@@ -58,132 +75,163 @@ class HybridSearchService:
         """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤、别名展开与时间范围过滤）"""
         if not query.strip():
             return []
-
         t_total_start = time.perf_counter()
-
-        # 1. 粗排检索：向量多路 + 关键词检索
+        query_vector, embed_elapsed = await self.compute_query_embedding(query)
         s1_start = time.perf_counter()
-        candidates = await self._first_stage_retrieval(
+        candidates = await self.retrieve_stage1(
             session=session,
             chat_id=chat_id,
             query=query,
+            query_vector=query_vector,
+            embed_elapsed=embed_elapsed,
             participant_user_id=participant_user_id,
             alias_names=alias_names,
             candidate_limit=first_stage_limit,
             start_time=start_time,
             end_time=end_time,
         )
-        s1_elapsed = time.perf_counter() - s1_start
+        return await self.finalize_rerank(
+            chat_id=chat_id,
+            query=query,
+            candidates=candidates,
+            final_limit=final_limit,
+            s1_elapsed=time.perf_counter() - s1_start,
+            t_total_start=t_total_start,
+        )
 
+    async def compute_query_embedding(self, query: str) -> tuple[list[float] | None, float]:
+        """在数据库连接外预计算查询向量；失败时记录告警并返回 None 降级"""
+        if not query.strip():
+            return None, 0.0
+        t_start = time.perf_counter()
+        try:
+            vec = await self.embedding_service.get_query_embedding(query)
+            return vec, time.perf_counter() - t_start
+        except Exception as e:
+            logger.warning(
+                "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_trgm keyword search.",
+                e,
+            )
+            return None, time.perf_counter() - t_start
+
+    def _log_search_done(
+        self, chat_id: int, t_ref: float, s1_elapsed: float, stage2_tag: str, count: int
+    ) -> None:
+        logger.info(
+            "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: %s) | Returned: %d",
+            chat_id,
+            format_duration(time.perf_counter() - t_ref),
+            format_duration(s1_elapsed),
+            stage2_tag,
+            count,
+        )
+
+    async def finalize_rerank(
+        self,
+        chat_id: int,
+        query: str,
+        candidates: list[dict[str, Any]],
+        final_limit: int,
+        s1_elapsed: float = 0.0,
+        t_total_start: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """在数据库连接外执行 Stage-2 Cross-Encoder Rerank 并带优雅降级保护"""
+        t_ref = t_total_start if t_total_start is not None else time.perf_counter()
         if not candidates:
-            logger.info(
-                "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: skipped [0 candidates]) | Returned: 0",
-                chat_id,
-                format_duration(time.perf_counter() - t_total_start),
-                format_duration(s1_elapsed),
-            )
+            self._log_search_done(chat_id, t_ref, s1_elapsed, "skipped [0 candidates]", 0)
             return []
-
-        # 若候选数量小于等于 1，无需重排直接返回
         if len(candidates) <= 1:
-            logger.info(
-                "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: skipped [<=1 candidate]) | Returned: %d",
-                chat_id,
-                format_duration(time.perf_counter() - t_total_start),
-                format_duration(s1_elapsed),
-                len(candidates),
-            )
+            self._log_search_done(chat_id, t_ref, s1_elapsed, "skipped [<=1 candidate]", len(candidates))
             return candidates
-
-        # 若未开启 Rerank 或未配置 Rerank API Key，直接返回粗排 Top-N
         if not self.rerank_enabled or not self.rerank_api_key:
-            logger.info(
-                "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: disabled) | Returned: %d",
-                chat_id,
-                format_duration(time.perf_counter() - t_total_start),
-                format_duration(s1_elapsed),
-                len(candidates[:final_limit]),
-            )
-            return candidates[:final_limit]
+            fallback = candidates[:final_limit]
+            self._log_search_done(chat_id, t_ref, s1_elapsed, "disabled", len(fallback))
+            return fallback
+        return await self._run_rerank_with_fallback(chat_id, query, candidates, final_limit, s1_elapsed, t_ref)
 
-        # 2. 精排阶段 (Rerank) 带优雅降级保护
+    async def _run_rerank_with_fallback(
+        self,
+        chat_id: int,
+        query: str,
+        candidates: list[dict[str, Any]],
+        final_limit: int,
+        s1_elapsed: float,
+        t_total_start: float,
+    ) -> list[dict[str, Any]]:
         s2_start = time.perf_counter()
         try:
-            reranked = await self._second_stage_rerank(
-                query=query,
-                candidates=candidates,
-                top_n=final_limit,
-            )
+            reranked = await self._second_stage_rerank(query=query, candidates=candidates, top_n=final_limit)
             s2_elapsed = time.perf_counter() - s2_start
             logger.info(
                 "🎯 [HybridSearch Stage-2] Chat: %s | Model: %s | Time: %s | Candidates: %d -> Top-%d",
-                chat_id,
-                self.rerank_model or "Unknown",
-                format_duration(s2_elapsed),
-                len(candidates),
-                len(reranked),
+                chat_id, self.rerank_model or "Unknown", format_duration(s2_elapsed), len(candidates), len(reranked),
             )
-            logger.info(
-                "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: %s) | Returned: %d",
-                chat_id,
-                format_duration(time.perf_counter() - t_total_start),
-                format_duration(s1_elapsed),
-                format_duration(s2_elapsed),
-                len(reranked),
-            )
+            self._log_search_done(chat_id, t_total_start, s1_elapsed, format_duration(s2_elapsed), len(reranked))
             return reranked
         except Exception as e:
             s2_elapsed = time.perf_counter() - s2_start
-            logger.warning(
-                "[Rerank Degradation Warning] Rerank failed after %s (%s), falling back to RRF Top-%d",
-                format_duration(s2_elapsed),
-                e,
-                final_limit,
-            )
-            logger.info(
-                "🏁 [HybridSearch Done] Chat: %s | Total: %s (Stage-1: %s, Stage-2: %s [failed]) | Returned: %d",
-                chat_id,
-                format_duration(time.perf_counter() - t_total_start),
-                format_duration(s1_elapsed),
-                format_duration(s2_elapsed),
-                len(candidates[:final_limit]),
-            )
-            return candidates[:final_limit]
+            logger.warning("[Rerank Degradation Warning] Rerank failed after %s (%s), falling back to RRF Top-%d", format_duration(s2_elapsed), e, final_limit)
+            fallback = candidates[:final_limit]
+            self._log_search_done(chat_id, t_total_start, s1_elapsed, f"{format_duration(s2_elapsed)} [failed]", len(fallback))
+            return fallback
 
     def _merge_rrf(
-        self,
-        vec_rows: list[Any],
-        trgm_rows: list[Any],
-        candidate_limit: int,
+        self, vec_rows: list[Any], trgm_rows: list[Any], candidate_limit: int
     ) -> list[dict[str, Any]]:
         """基于 RRF 算法将向量与文本两路召回结果无参数加权合并"""
         rrf_scores: dict[int, float] = {}
         chunk_data: dict[int, dict[str, Any]] = {}
-
-        for rank, r in enumerate(vec_rows):
-            cid = r.id
-            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (self.rrf_k + rank + 1))
-            if cid not in chunk_data:
-                chunk_data[cid] = {
-                    "id": cid,
-                    "raw_content": r.raw_content,
-                    "start_time": r.start_time,
-                    "end_time": r.end_time,
-                }
-
-        for rank, r in enumerate(trgm_rows):
-            cid = r.id
-            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (self.rrf_k + rank + 1))
-            if cid not in chunk_data:
-                chunk_data[cid] = {
-                    "id": cid,
-                    "raw_content": r.raw_content,
-                    "start_time": r.start_time,
-                    "end_time": r.end_time,
-                }
-
+        _accumulate_rrf_rows(vec_rows, self.rrf_k, rrf_scores, chunk_data)
+        _accumulate_rrf_rows(trgm_rows, self.rrf_k, rrf_scores, chunk_data)
         sorted_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
         return [chunk_data[cid] for cid in sorted_ids[:candidate_limit]]
+
+    async def retrieve_stage1(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        query: str,
+        query_vector: list[float] | None,
+        embed_elapsed: float = 0.0,
+        participant_user_id: int | None = None,
+        alias_names: list[str] | None = None,
+        candidate_limit: int = 15,
+        start_time: Any | None = None,
+        end_time: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """纯 DB Stage-1 检索：执行 pgvector 向量检索（若有向量）与 pg_trgm 检索并融合排序"""
+        t_stage1_start = time.perf_counter()
+        vec_rows, pgvec_elapsed = await self._run_vector_branch(
+            session, chat_id, query_vector, candidate_limit, participant_user_id, start_time, end_time
+        )
+        trgm_start = time.perf_counter()
+        trgm_rows = await self.chunk_repo.trgm_search(
+            session=session, chat_id=chat_id, query=query, limit=candidate_limit,
+            participant_user_id=participant_user_id, alias_names=alias_names,
+            start_time=start_time, end_time=end_time,
+        )
+        trgm_elapsed = time.perf_counter() - trgm_start
+        candidates = self._merge_rrf(vec_rows, trgm_rows, candidate_limit)
+        logger.info(
+            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Embed: %s, PgVector: %s [%d], Trgm: %s [%d]) | Merged Candidates: %d",
+            chat_id, format_duration(time.perf_counter() - t_stage1_start + embed_elapsed),
+            format_duration(embed_elapsed), format_duration(pgvec_elapsed), len(vec_rows),
+            format_duration(trgm_elapsed), len(trgm_rows), len(candidates),
+        )
+        return candidates
+
+    async def _run_vector_branch(
+        self, session: AsyncSession, chat_id: int, query_vector: list[float] | None,
+        limit: int, participant_user_id: int | None, start_time: Any | None, end_time: Any | None,
+    ) -> tuple[list[Any], float]:
+        if query_vector is None:
+            return [], 0.0
+        t_start = time.perf_counter()
+        rows = await self.chunk_repo.vector_search(
+            session=session, chat_id=chat_id, query_vector=query_vector, limit=limit,
+            participant_user_id=participant_user_id, start_time=start_time, end_time=end_time,
+        )
+        return rows, time.perf_counter() - t_start
 
     async def _first_stage_retrieval(
         self,
@@ -197,156 +245,18 @@ class HybridSearchService:
         end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
         """执行 pgvector 向量检索与 pg_trgm 关键词检索，并通过 RRF 算法合并排序"""
-        t_stage1_start = time.perf_counter()
-
-        # 1. 向量相似度检索 (余弦距离 <=>)，附带优雅降级保护
-        vec_rows: list[Any] = []
-        embed_elapsed = 0.0
-        pgvec_elapsed = 0.0
-        try:
-            # 调用 get_query_embedding 以注入任务 Instruct 前缀，提升检索精度
-            t_embed_start = time.perf_counter()
-            query_vector = await self.embedding_service.get_query_embedding(query)
-            embed_elapsed = time.perf_counter() - t_embed_start
-
-            t_pgvec_start = time.perf_counter()
-            vec_rows = await self.chunk_repo.vector_search(
-                session=session,
-                chat_id=chat_id,
-                query_vector=query_vector,
-                limit=candidate_limit,
-                participant_user_id=participant_user_id,
-                start_time=start_time,
-                end_time=end_time,
-            )
-            pgvec_elapsed = time.perf_counter() - t_pgvec_start
-        except Exception as e:
-            logger.warning(
-                "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_trgm keyword search.",
-                e,
-            )
-
-        # 2. pg_trgm 全文模糊检索（带别名展开与 user_id 过滤）
-        trgm_t_start = time.perf_counter()
-        trgm_rows = await self.chunk_repo.trgm_search(
-            session=session,
-            chat_id=chat_id,
-            query=query,
-            limit=candidate_limit,
-            participant_user_id=participant_user_id,
-            alias_names=alias_names,
-            start_time=start_time,
-            end_time=end_time,
+        query_vector, embed_elapsed = await self.compute_query_embedding(query)
+        return await self.retrieve_stage1(
+            session=session, chat_id=chat_id, query=query, query_vector=query_vector,
+            embed_elapsed=embed_elapsed, participant_user_id=participant_user_id,
+            alias_names=alias_names, candidate_limit=candidate_limit,
+            start_time=start_time, end_time=end_time,
         )
-        trgm_elapsed = time.perf_counter() - trgm_t_start
-
-        # 3. RRF (Reciprocal Rank Fusion) 无参数融合
-        candidates = self._merge_rrf(vec_rows, trgm_rows, candidate_limit)
-
-        logger.info(
-            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Embed: %s, PgVector: %s [%d], Trgm: %s [%d]) | Merged Candidates: %d",
-            chat_id,
-            format_duration(time.perf_counter() - t_stage1_start),
-            format_duration(embed_elapsed),
-            format_duration(pgvec_elapsed),
-            len(vec_rows),
-            format_duration(trgm_elapsed),
-            len(trgm_rows),
-            len(candidates),
-        )
-        return candidates
 
     async def _second_stage_rerank(
-        self,
-        query: str,
-        candidates: list[dict[str, Any]],
-        top_n: int = 3,
+        self, query: str, candidates: list[dict[str, Any]], top_n: int = 3
     ) -> list[dict[str, Any]]:
-        """调用外部兼容 Rerank API 进行 Cross-Encoder 深度重排。
-
-        同时原生兼容：
-        1. 行业标准 Cohere/SiliconFlow/TEI 协议 (POST /rerank, payload: {model, query, documents, top_n})
-        2. Cloudflare Workers AI 协议 (POST .../ai/run/{model}, payload: {query, contexts: [{text}]})
-        """
-        if not self.rerank_api_key:
-            return candidates[:top_n]
-
-        documents = [c["raw_content"] for c in candidates]
-        headers = {
-            "Authorization": f"Bearer {self.rerank_api_key}",
-            "Content-Type": "application/json",
-        }
-
-        # 智能识别 Cloudflare Workers AI 与通用标准协议
-        is_cloudflare = "api.cloudflare.com" in self.rerank_api_base or (
-            bool(self.rerank_model and self.rerank_model.startswith("@cf/"))
+        """调用外部兼容 Rerank API 进行 Cross-Encoder 深度重排。"""
+        return await execute_rerank_request(
+            self.rerank_api_base, self.rerank_api_key, self.rerank_model, query, candidates, top_n
         )
-
-        if is_cloudflare:
-            base = self.rerank_api_base.rstrip("/")
-            model = (self.rerank_model or "").strip()
-            if model and base.endswith(model):
-                endpoint = base
-            elif model and base.endswith("/run"):
-                endpoint = f"{base}/{model}"
-            elif model and base.endswith("/ai"):
-                endpoint = f"{base}/run/{model}"
-            elif model:
-                endpoint = f"{base}/{model}"
-            else:
-                endpoint = base
-
-            payload = {
-                "query": query,
-                "contexts": [{"text": doc} for doc in documents],
-            }
-        else:
-            endpoint = f"{self.rerank_api_base.rstrip('/')}/rerank"
-            payload = {
-                "model": self.rerank_model,
-                "query": query,
-                "documents": documents,
-                "top_n": top_n,
-                "return_documents": False,
-            }
-
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.post(endpoint, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-
-        reranked_chunks: list[dict[str, Any]] = []
-
-        if is_cloudflare:
-            # Cloudflare Workers AI 解析协议:
-            # 真实返回: {"result": {"response": [{"id": 0, "score": 0.0004}], "usage": ...}, "success": true}
-            res_val = data.get("result")
-            raw_list = res_val.get("response") if isinstance(res_val, dict) else res_val
-            if isinstance(raw_list, list):
-                for r in raw_list:
-                    if not isinstance(r, dict):
-                        continue
-                    idx = r.get("id")
-                    score = r.get("score")
-                    if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
-                        item = dict(candidates[idx])
-                        item["relevance_score"] = float(score) if score is not None else 0.0
-                        reranked_chunks.append(item)
-        else:
-            # 行业标准 Cohere / SiliconFlow / TEI 解析协议:
-            # 真实返回: {"results": [{"index": 0, "relevance_score": 0.95}]}
-            raw_list = data.get("results")
-            if isinstance(raw_list, list):
-                for r in raw_list:
-                    if not isinstance(r, dict):
-                        continue
-                    idx = r.get("index")
-                    score = r.get("relevance_score")
-                    if idx is not None and isinstance(idx, int) and 0 <= idx < len(candidates):
-                        item = dict(candidates[idx])
-                        item["relevance_score"] = float(score) if score is not None else 0.0
-                        reranked_chunks.append(item)
-
-        # 确保按重排得分降序排序，并严格截取 top_n 个候选
-        reranked_chunks.sort(key=lambda x: x.get("relevance_score", 0.0), reverse=True)
-        return reranked_chunks[:top_n] if reranked_chunks else candidates[:top_n]

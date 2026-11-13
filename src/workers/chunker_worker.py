@@ -20,6 +20,7 @@ from src.db.repositories import (
 from src.db.repositories import (
     message_repo as default_message_repo,
 )
+from src.db.session import SessionFactory
 from src.services.embedding import EmbeddingService
 from src.utils.timezone import format_datetime_for_chat
 
@@ -42,7 +43,7 @@ class ChunkerWorker:
 
     def __init__(
         self,
-        session_factory: async_sessionmaker,
+        session_factory: SessionFactory | async_sessionmaker,
         embedding_service: EmbeddingService | None = None,
         poll_interval: float = 10.0,
         message_repo: MessageRepository | None = None,
@@ -80,77 +81,77 @@ class ChunkerWorker:
 
         return chunks_created
 
-    async def process_chat_chunks(self, chat_id: int) -> int:
-        """检查特定群组是否满足切片触发条件并执行分块"""
-        start_time = self._get_cutoff_time()
+    @staticmethod
+    def _evaluate_trigger(count: int, latest_msg_time: datetime | None) -> str | None:
+        """评估未分块统计是否满足容量或静默期触发条件，返回触发原因描述"""
+        if not count or count < SILENCE_MIN_MESSAGES:
+            return None
+        if latest_msg_time and latest_msg_time.tzinfo is None:
+            latest_msg_time = latest_msg_time.replace(tzinfo=UTC)
+        time_diff_seconds = (
+            (datetime.now(UTC) - latest_msg_time).total_seconds() if latest_msg_time else 0
+        )
+        if count >= CAPACITY_TRIGGER_COUNT:
+            return f"capacity ({count} msgs)"
+        if time_diff_seconds >= SILENCE_TRIGGER_SECONDS:
+            return f"silence ({int(time_diff_seconds)}s, {count} msgs)"
+        return None
+
+    @staticmethod
+    def _format_chunk_content(messages: list, timezone_str: str) -> str:
+        """按规范化格式拼接消息为分块文本并截断超长单条"""
+        content_lines: list[str] = []
+        for m in messages:
+            text_content = m.text or ""
+            if len(text_content) > MAX_SINGLE_MESSAGE_LENGTH:
+                text_content = text_content[:MAX_SINGLE_MESSAGE_LENGTH] + "...[已截断]"
+            time_str = format_datetime_for_chat(m.created_at, timezone_str)
+            speaker = m.full_name or m.username or "Unknown"
+            reply_prefix = f" [reply_to: {m.reply_to_message_id}]" if m.reply_to_message_id else ""
+            content_lines.append(
+                f"[message_id: {m.message_id}]{reply_prefix} [{time_str}] {speaker}: {text_content}"
+            )
+        return "\n".join(content_lines)
+
+    async def _fetch_chunk_candidates(
+        self, chat_id: int, start_time: datetime | None
+    ) -> tuple[list, str, str] | None:
+        """短只读会话：检查触发条件并拉取待分块消息与群时区"""
         async with self.session_factory() as session:
             count, latest_msg_time = await self.message_repo.get_unchunked_stats(
                 session, chat_id, start_time=start_time
             )
+            trigger_label = self._evaluate_trigger(count, latest_msg_time)
+            if not trigger_label:
+                return None
 
-            if not count or count < SILENCE_MIN_MESSAGES:
-                return 0
-
-            now_utc = datetime.now(UTC)
-            # 确保 latest_msg_time 具备时区信息以做比对
-            if latest_msg_time and latest_msg_time.tzinfo is None:
-                latest_msg_time = latest_msg_time.replace(tzinfo=UTC)
-
-            time_diff_seconds = (now_utc - latest_msg_time).total_seconds() if latest_msg_time else 0
-
-            # 触发条件判断
-            is_capacity_trigger = count >= CAPACITY_TRIGGER_COUNT
-            is_silence_trigger = (time_diff_seconds >= SILENCE_TRIGGER_SECONDS) and (
-                count >= SILENCE_MIN_MESSAGES
-            )
-
-            if not (is_capacity_trigger or is_silence_trigger):
-                return 0
-
-            # 拉取这批待分块的消息（最多一次取 30 条，仅在时间窗口内）
-            batch_limit = min(count, 30)
             messages = await self.message_repo.get_unchunked_batch(
-                session, chat_id, limit=batch_limit, start_time=start_time
+                session, chat_id, limit=min(count, 30), start_time=start_time
             )
-
             if not messages:
-                return 0
+                return None
 
-            # 获取该群时区设定
             chat_record = await self.chat_repo.get_chat(session, chat_id)
             timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
+            prefix = "capacity" if trigger_label.startswith("capacity") else "silence"
+            reason = (
+                f"{prefix} ({len(messages)} msgs)"
+                if prefix == "capacity"
+                else trigger_label.rsplit("(", 1)[0] + f"({trigger_label.split('(', 1)[1].split(',')[0]}, {len(messages)} msgs)"
+            )
+            return messages, timezone_str, reason
 
-            # 纯规则拼接 raw_content 并防御性截断单条超长发言（按群本地时区格式化时间）
-            content_lines: list[str] = []
-            msg_ids: list[int] = []
-            for m in messages:
-                msg_ids.append(m.id)
-                text_content = m.text or ""
-                if len(text_content) > MAX_SINGLE_MESSAGE_LENGTH:
-                    text_content = text_content[:MAX_SINGLE_MESSAGE_LENGTH] + "...[已截断]"
-
-                time_str = format_datetime_for_chat(m.created_at, timezone_str)
-                speaker = m.full_name or m.username or "Unknown"
-                reply_prefix = (
-                    f" [reply_to: {m.reply_to_message_id}]"
-                    if m.reply_to_message_id
-                    else ""
-                )
-                content_lines.append(
-                    f"[message_id: {m.message_id}]{reply_prefix} [{time_str}] {speaker}: {text_content}"
-                )
-
-            raw_content = "\n".join(content_lines)
-
-            # 单次生成整个分块的 Embedding 向量
-            embed_start = time.perf_counter()
-            embedding_vec = await self.embedding_service.get_embedding(raw_content)
-            embed_time = time.perf_counter() - embed_start
-
-            # 提取本分块涉及的所有不可变发言人 user_id
-            participant_user_ids = list({m.user_id for m in messages})
-
-            # 开启事务：通过 chunk_repo 插入分块，并通过 message_repo 批量标记 chunked=True
+    async def _persist_chunk(
+        self,
+        chat_id: int,
+        messages: list,
+        raw_content: str,
+        embedding_vec: list[float],
+    ) -> None:
+        """短原子写事务：写入向量分块并批量标记消息已分块"""
+        msg_ids = [m.id for m in messages]
+        participant_user_ids = list({m.user_id for m in messages})
+        async with self.session_factory.begin() as session:
             await self.chunk_repo.create_chunk(
                 session=session,
                 chat_id=chat_id,
@@ -163,25 +164,33 @@ class ChunkerWorker:
                 participant_user_ids=participant_user_ids,
             )
             await self.message_repo.mark_messages_chunked(session, msg_ids)
-            await session.commit()
 
-            start_str = format_datetime_for_chat(messages[0].created_at, timezone_str)
-            end_str = format_datetime_for_chat(messages[-1].created_at, timezone_str)
-            trigger_reason = (
-                f"capacity ({len(messages)} msgs)"
-                if is_capacity_trigger
-                else f"silence ({int(time_diff_seconds)}s, {len(messages)} msgs)"
-            )
-            logger.info(
-                "🧩 [Chunk Created] Chat: %s | Trigger: %s | Range: %s ~ %s | Embedding: %d-dim in %.2fs",
-                chat_id,
-                trigger_reason,
-                start_str,
-                end_str,
-                len(embedding_vec),
-                embed_time,
-            )
-            return 1
+    async def process_chat_chunks(self, chat_id: int) -> int:
+        """检查特定群组是否满足切片触发条件并执行分块（读/计算/写三段隔离）"""
+        candidates = await self._fetch_chunk_candidates(chat_id, self._get_cutoff_time())
+        if not candidates:
+            return 0
+        messages, timezone_str, trigger_reason = candidates
+        raw_content = self._format_chunk_content(messages, timezone_str)
+
+        embed_start = time.perf_counter()
+        embedding_vec = await self.embedding_service.get_embedding(raw_content)
+        embed_time = time.perf_counter() - embed_start
+
+        await self._persist_chunk(chat_id, messages, raw_content, embedding_vec)
+
+        start_str = format_datetime_for_chat(messages[0].created_at, timezone_str)
+        end_str = format_datetime_for_chat(messages[-1].created_at, timezone_str)
+        logger.info(
+            "🧩 [Chunk Created] Chat: %s | Trigger: %s | Range: %s ~ %s | Embedding: %d-dim in %.2fs",
+            chat_id,
+            trigger_reason,
+            start_str,
+            end_str,
+            len(embedding_vec),
+            embed_time,
+        )
+        return 1
 
     async def run(self) -> None:
         """常驻后台切片服务循环"""

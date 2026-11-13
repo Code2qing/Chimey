@@ -17,7 +17,7 @@ class ChatRepository(BaseRepository[Chat]):
 
     async def get_chat(self, session: AsyncSession, chat_id: int) -> Chat | None:
         """根据 chat_id 获取群组记录"""
-        stmt = select(Chat).where(Chat.chat_id == chat_id)
+        stmt = select(Chat).where(Chat.chat_id == chat_id).execution_options(populate_existing=True)
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
 
@@ -201,7 +201,11 @@ class ChatRepository(BaseRepository[Chat]):
 
     async def list_all_chats(self, session: AsyncSession) -> list[Chat]:
         """获取所有群组列表（按更新时间降序）"""
-        stmt = select(Chat).order_by(Chat.updated_at.desc())
+        stmt = (
+            select(Chat)
+            .order_by(Chat.updated_at.desc())
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
@@ -252,6 +256,7 @@ class ChatRepository(BaseRepository[Chat]):
                 set_={k: v for k, v in kwargs.items()},
             )
             .returning(ChatLLMConfig)
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalar_one()
@@ -276,6 +281,11 @@ class ChatRepository(BaseRepository[Chat]):
 
     async def list_chats_by_bot(self, session: AsyncSession, bot_id: int) -> list[Chat]:
         """查询指定 Bot 负责托管的所有群组"""
-        stmt = select(Chat).where(Chat.bot_id == bot_id).order_by(Chat.created_at.asc())
+        stmt = (
+            select(Chat)
+            .where(Chat.bot_id == bot_id)
+            .order_by(Chat.created_at.asc())
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())

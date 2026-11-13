@@ -7,6 +7,7 @@ import pytest
 from src.db.models import Chat, Message
 from src.services.proactive.scorer import ScorerDecision
 from src.workers.proactive_worker import ProactiveWorker
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.fixture
@@ -78,11 +79,7 @@ async def test_worker_check_already_answered(mock_bot):
 
 @pytest.mark.asyncio
 async def test_worker_run_once_batch_isolation(mock_bot):
-    # 验证 run_once 每次处理任务时使用独立的 session 上下文，防止长耗时任务霸占连接
-    mock_session_factory = MagicMock()
-    mock_session = AsyncMock()
-    mock_session_factory.return_value.__aenter__.return_value = mock_session
-
+    # 验证 run_once 对每条任务逐个委派 process_task 处理（不在 run_once 外层持有会话）
     state_mock = AsyncMock()
     state_mock.pop_due_tasks.return_value = [
         {"task_id": "t1", "chat_id": 1, "message_id": 10},
@@ -91,7 +88,7 @@ async def test_worker_run_once_batch_isolation(mock_bot):
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=mock_session_factory,
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
     )
@@ -100,8 +97,9 @@ async def test_worker_run_once_batch_isolation(mock_bot):
         mock_process.return_value = True
         handled = await worker.run_once()
         assert handled == 2
-        # 验证每个 task 独立创建 session
-        assert mock_session_factory.call_count == 2
+        assert mock_process.await_count == 2
+        mock_process.assert_any_await({"task_id": "t1", "chat_id": 1, "message_id": 10})
+        mock_process.assert_any_await({"task_id": "t2", "chat_id": 2, "message_id": 20})
 
 
 @pytest.mark.asyncio
@@ -138,9 +136,10 @@ async def test_worker_process_task_banter_success(mock_bot):
     agent_mock = AsyncMock()
     agent_mock.chat.return_value = "翻了翻小本本，某人上周二也是这么说的。"
 
+    fake_factory = FakeSessionFactory(AsyncMock())
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=fake_factory,
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -149,7 +148,6 @@ async def test_worker_process_task_banter_success(mock_bot):
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 50,
@@ -169,9 +167,11 @@ async def test_worker_process_task_banter_success(mock_bot):
     ) as mock_send:
         mock_send.return_value = [sent_msg]
         with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
-            success = await worker.process_task(session, task_payload)
+            success = await worker.process_task(task_payload)
 
             assert success is True
+            assert fake_factory.read_count == 2
+            assert agent_mock.chat.call_args.kwargs["session_factory"] is fake_factory
             # 校验 scorer.evaluate 被传入了目标消息相关元数据
             assert scorer_mock.evaluate.called
             scorer_kwargs = scorer_mock.evaluate.call_args[1]
@@ -226,7 +226,7 @@ async def test_worker_process_task_utility_success(mock_bot):
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -235,7 +235,6 @@ async def test_worker_process_task_utility_success(mock_bot):
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 60,
@@ -259,7 +258,7 @@ async def test_worker_process_task_utility_success(mock_bot):
         mock_answered.return_value = False
         mock_send.return_value = [sent_msg]
         with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
-            success = await worker.process_task(session, task_payload)
+            success = await worker.process_task(task_payload)
 
             assert success is True
             # 校验 scorer.evaluate 被传入了目标消息相关元数据
@@ -310,7 +309,7 @@ async def test_worker_process_task_rejected_sets_rejection_cooldown(mock_bot):
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -319,7 +318,6 @@ async def test_worker_process_task_rejected_sets_rejection_cooldown(mock_bot):
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 88,
@@ -332,7 +330,7 @@ async def test_worker_process_task_rejected_sets_rejection_cooldown(mock_bot):
         "trigger_time": time.time(),
     }
 
-    success = await worker.process_task(session, task_payload)
+    success = await worker.process_task(task_payload)
     assert success is False
     # 验证决策被拒绝时，调用了 set_rejection_cooldown 进行退避
     assert state_mock.set_rejection_cooldown.called
@@ -384,7 +382,7 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -393,7 +391,6 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 88,
@@ -413,7 +410,7 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
     ) as mock_send:
         mock_send.return_value = [sent_msg]
         with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
-            success = await worker.process_task(session, task_payload)
+            success = await worker.process_task(task_payload)
 
             assert success is True
             # 校验 hot_velocity 时 scorer.evaluate 评估的是整体上下文，绝不锚定单一触发消息
@@ -464,7 +461,7 @@ async def test_worker_process_task_banter_hot_velocity_direct_speaking(mock_bot)
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -473,7 +470,6 @@ async def test_worker_process_task_banter_hot_velocity_direct_speaking(mock_bot)
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 88,
@@ -493,7 +489,7 @@ async def test_worker_process_task_banter_hot_velocity_direct_speaking(mock_bot)
     ) as mock_send:
         mock_send.return_value = [sent_msg]
         with patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock):
-            success = await worker.process_task(session, task_payload)
+            success = await worker.process_task(task_payload)
 
             assert success is True
             # 校验 hot_velocity 时 scorer.evaluate 评估的是整体上下文
@@ -541,7 +537,7 @@ async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -550,7 +546,6 @@ async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 60,
@@ -565,7 +560,7 @@ async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_
 
     with patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock) as mock_answered:
         mock_answered.return_value = False
-        success = await worker.process_task(session, task_payload)
+        success = await worker.process_task(task_payload)
 
     assert success is False
     state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
@@ -614,7 +609,7 @@ async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
 
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=MagicMock(),
+        session_factory=FakeSessionFactory(),
         redis_client=AsyncMock(),
         state_manager=state_mock,
         scorer=scorer_mock,
@@ -623,7 +618,6 @@ async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
         chat_repo=chat_repo_mock,
     )
 
-    session = AsyncMock()
     task_payload = {
         "chat_id": 100,
         "message_id": 50,
@@ -636,9 +630,96 @@ async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
         "trigger_time": time.time(),
     }
 
-    success = await worker.process_task(session, task_payload)
+    success = await worker.process_task(task_payload)
 
     assert success is False
+    state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
+        chat_id=100, track="banter", cooldown_seconds=300
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_defaults_to_isolated_redis_when_omitted(mock_bot, fake_redis):
+    """未显式传入 redis_client 时应自动解析当前隔离的 Redis 客户端而非存入 None"""
+    from src.db.redis import get_redis_client
+
+    _ = fake_redis
+    worker = ProactiveWorker(bot=mock_bot, session_factory=FakeSessionFactory())
+    assert worker.redis_client is get_redis_client()
+    assert worker.state.redis is worker.redis_client
+
+
+@pytest.mark.asyncio
+async def test_worker_logs_partial_usage_on_agent_failure(mock_bot):
+    """主动生成多轮工具调用途中抛错时，应抢救落账已产生的部分 Token 消耗后再退避"""
+    from src.services.billing import LLMCallUsage
+
+    chat_repo_mock = AsyncMock()
+    chat_repo_mock.get_chat.return_value = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="BANTER", confidence=0.95, reason="吐槽契机"
+    )
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = []
+    llm_repo_mock = AsyncMock()
+
+    err = RuntimeError("round 2 timeout")
+    err.partial_usage_records = [  # type: ignore[attr-defined]
+        LLMCallUsage(
+            provider_name="DeepSeek",
+            model_key="deepseek-chat",
+            prompt_tokens=200,
+            cached_tokens=0,
+            completion_tokens=40,
+            credits_cost=0.5,
+        )
+    ]
+    agent_mock = AsyncMock()
+    agent_mock.chat.side_effect = err
+
+    fake_factory = FakeSessionFactory()
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=fake_factory,
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+        llm_repo=llm_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 50,
+        "user_id": 10,
+        "speaker": "Bob",
+        "text": "我明天早起",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "flag",
+        "trigger_time": time.time(),
+    }
+
+    success = await worker.process_task(task_payload)
+
+    assert success is False
+    llm_repo_mock.record_usage.assert_awaited_once()
+    assert llm_repo_mock.record_usage.call_args.kwargs["scene"] == "proactive_chat"
+    assert fake_factory.commit_count == 1
     state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
         chat_id=100, track="banter", cooldown_seconds=300
     )

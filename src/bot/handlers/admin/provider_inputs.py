@@ -2,11 +2,11 @@
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
+from src.db.session import SessionFactory
 from src.services.llm_config import (
     LLMConfigValidationError,
     encrypt_api_key,
@@ -21,23 +21,31 @@ from .llm_keyboards import (
 )
 
 
-async def _handle_add_provider_input(
-    message: Message, state: FSMContext, session: AsyncSession, repo: LLMRepository
-) -> None:
-    """处理新增供应商的 3 行文本输入（含 Key 自动撤回）"""
+async def _send_panel_reply(message: Message, text: str, reply_markup) -> None:
+    """统一以 HTML 格式回发配置结果面板，避免各输入分支重复 send_message 样板。"""
+    await message.bot.send_message(
+        chat_id=message.chat.id,
+        text=markdown_to_telegram_html(text),
+        parse_mode="HTML",
+        reply_markup=reply_markup,
+    )
+
+
+async def _delete_secret_input_safe(message: Message) -> None:
     try:
         await message.delete()
     except Exception:
         pass
-    lines = [
-        ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()
-    ]
+
+
+async def _handle_add_provider_input(
+    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository
+) -> None:
+    """处理新增供应商的 3 行文本输入（含 Key 自动撤回）"""
+    await _delete_secret_input_safe(message)
+    lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
     if len(lines) < 3:
-        await safe_send_message(
-            message.bot,
-            message.chat.id,
-            "❌ 格式不正确：请分 3 行发送（第1行名称、第2行 API Base、第3行 API Key），或发送 /cancel 取消。",
-        )
+        await safe_send_message(message.bot, message.chat.id, "❌ 格式不正确：请分 3 行发送（第1行名称、第2行 API Base、第3行 API Key），或发送 /cancel 取消。")
         return
     name, api_base, api_key = lines[0], lines[1], lines[2]
     try:
@@ -46,110 +54,82 @@ async def _handle_add_provider_input(
     except LLMConfigValidationError as exc:
         await safe_send_message(message.bot, message.chat.id, f"❌ {exc}")
         return
-    existing = await repo.get_provider_by_name(session, name)
+    async with session_factory() as session:
+        existing = await repo.get_provider_by_name(session, name)
     if existing:
-        await safe_send_message(
-            message.bot, message.chat.id, f"❌ 供应商 `{name}` 已存在。"
-        )
+        await safe_send_message(message.bot, message.chat.id, f"❌ 供应商 `{name}` 已存在。")
         return
-    provider = await repo.create_provider(session, name, api_base, key_enc)
-    await session.commit()
+    async with session_factory.begin() as session:
+        provider = await repo.create_provider(session, name, api_base, key_enc)
     await state.clear()
-    fresh = await repo.get_provider(session, provider.id)
-    if fresh:
-        await message.bot.send_message(
-            chat_id=message.chat.id,
-            text=markdown_to_telegram_html(
-                f"✅ 供应商 **{fresh.name}** 已创建！\n\n" + _render_provider_text(fresh)
-            ),
-            parse_mode="HTML",
-            reply_markup=_build_provider_keyboard(fresh),
-        )
+    async with session_factory() as session:
+        fresh = await repo.get_provider(session, provider.id)
+        panel = (f"✅ 供应商 **{fresh.name}** 已创建！\n\n{_render_provider_text(fresh)}", _build_provider_keyboard(fresh)) if fresh else None
+    if panel:
+        await _send_panel_reply(message, *panel)
+
+
+def _build_provider_updates(key: str, raw: str) -> dict:
+    """将供应商单字段编辑输入转换为 update_provider 字典并完成格式校验/加密。"""
+    if key == "edit_provider_name":
+        return {"name": raw}
+    if key == "edit_provider_base":
+        if not raw.startswith(("http://", "https://")):
+            raise LLMConfigValidationError("API Base 必须以 http:// 或 https:// 开头")
+        return {"api_base": raw}
+    if key == "edit_provider_key":
+        return {"api_key_enc": encrypt_api_key(raw)}
+    return {}
 
 
 async def _handle_edit_provider_input(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-    repo: LLMRepository,
-    key: str,
-    provider_id: int,
+    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository, key: str, provider_id: int
 ) -> None:
     """处理修改供应商名称 / API Base / API Key 的输入"""
     raw = (message.text or "").strip()
     if key == "edit_provider_key":
-        try:
-            await message.delete()
-        except Exception:
-            pass
+        await _delete_secret_input_safe(message)
     if not raw:
         await safe_send_message(message.bot, message.chat.id, "❌ 内容不能为空。")
         return
     try:
-        if key == "edit_provider_name":
-            await repo.update_provider(session, provider_id, name=raw)
-        elif key == "edit_provider_base":
-            if not raw.startswith(("http://", "https://")):
-                raise LLMConfigValidationError(
-                    "API Base 必须以 http:// 或 https:// 开头"
-                )
-            await repo.update_provider(session, provider_id, api_base=raw)
-        elif key == "edit_provider_key":
-            await repo.update_provider(
-                session, provider_id, api_key_enc=encrypt_api_key(raw)
-            )
+        updates = _build_provider_updates(key, raw)
     except LLMConfigValidationError as exc:
         await safe_send_message(message.bot, message.chat.id, f"❌ {exc}")
         return
-    await session.commit()
+    async with session_factory.begin() as session:
+        await repo.update_provider(session, provider_id, **updates)
     await state.clear()
-    provider = await repo.get_provider(session, provider_id)
-    if provider:
-        await message.bot.send_message(
-            chat_id=message.chat.id,
-            text=markdown_to_telegram_html(
-                "✅ 供应商信息已更新！\n\n" + _render_provider_text(provider)
-            ),
-            parse_mode="HTML",
-            reply_markup=_build_provider_keyboard(provider),
-        )
+    async with session_factory() as session:
+        provider = await repo.get_provider(session, provider_id)
+        panel = ("✅ 供应商信息已更新！\n\n" + _render_provider_text(provider), _build_provider_keyboard(provider)) if provider else None
+    if panel:
+        await _send_panel_reply(message, *panel)
 
 
 async def _handle_add_model_input(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-    repo: LLMRepository,
-    provider_id: int,
+    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository, provider_id: int
 ) -> None:
     """处理新增模型输入：支持 `model_key` 或 `model_key | display_name`"""
     raw = (message.text or "").strip()
     if not raw:
         await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。")
         return
-    if "|" in raw:
-        m_key, disp = [p.strip() for p in raw.split("|", 1)]
-    else:
-        m_key, disp = raw, raw
+    m_key, disp = ([p.strip() for p in raw.split("|", 1)] if "|" in raw else [raw, raw])
     if not m_key:
         await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。")
         return
-    model = await repo.create_model(
-        session, provider_id=provider_id, model_key=m_key, display_name=disp or m_key
-    )
-    await session.commit()
+    async with session_factory.begin() as session:
+        model = await repo.create_model(session, provider_id=provider_id, model_key=m_key, display_name=disp or m_key)
     await state.clear()
-    fresh = await repo.get_model(session, model.id)
-    if fresh:
-        await message.bot.send_message(
-            chat_id=message.chat.id,
-            text=markdown_to_telegram_html(
-                f"✅ 模型 **{fresh.display_name}** 已创建！可继续切换能力或设置 Credits 单价：\n\n"
-                + _render_model_text(fresh)
-            ),
-            parse_mode="HTML",
-            reply_markup=_build_model_keyboard(fresh),
-        )
+    async with session_factory() as session:
+        fresh = await repo.get_model(session, model.id)
+        panel = (
+            f"✅ 模型 **{fresh.display_name}** 已创建！可继续切换能力或设置 Credits 单价：\n\n{_render_model_text(fresh)}",
+            _build_model_keyboard(fresh),
+        ) if fresh else None
+    if panel:
+        await _send_panel_reply(message, *panel)
 
 
 def _parse_price_input(
@@ -169,12 +149,7 @@ def _parse_price_input(
 
 
 async def _handle_edit_model_input(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-    repo: LLMRepository,
-    key: str,
-    model_id: int,
+    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository, key: str, model_id: int
 ) -> None:
     """处理修改模型显示名称与三档积分单价输入"""
     raw = (message.text or "").strip()
@@ -182,10 +157,9 @@ async def _handle_edit_model_input(
         if not raw:
             await safe_send_message(message.bot, message.chat.id, "❌ 名称不能为空。")
             return
-        await repo.update_model(session, model_id, display_name=raw)
+        updates = {"display_name": raw}
     else:
-        allow_clear = key == "edit_model_cache_price"
-        ok, price_val, err = _parse_price_input(raw, allow_clear=allow_clear)
+        ok, price_val, err = _parse_price_input(raw, allow_clear=(key == "edit_model_cache_price"))
         if not ok:
             await safe_send_message(message.bot, message.chat.id, f"❌ {err}")
             return
@@ -194,25 +168,27 @@ async def _handle_edit_model_input(
             "edit_model_cache_price": "cached_input_price_per_m",
             "edit_model_output_price": "output_price_per_m",
         }
-        await repo.update_model(session, model_id, **{field_map[key]: price_val})
-    await session.commit()
+        updates = {field_map[key]: price_val}
+    async with session_factory.begin() as session:
+        await repo.update_model(session, model_id, **updates)
     await state.clear()
-    fresh = await repo.get_model(session, model_id)
-    if fresh:
-        await message.bot.send_message(
-            chat_id=message.chat.id,
-            text=markdown_to_telegram_html(
-                "✅ 模型配置已更新！\n\n" + _render_model_text(fresh)
-            ),
-            parse_mode="HTML",
-            reply_markup=_build_model_keyboard(fresh),
-        )
+    async with session_factory() as session:
+        fresh = await repo.get_model(session, model_id)
+        panel = ("✅ 模型配置已更新！\n\n" + _render_model_text(fresh), _build_model_keyboard(fresh)) if fresh else None
+    if panel:
+        await _send_panel_reply(message, *panel)
+
+
+_EDIT_PROVIDER_KEYS = frozenset({"edit_provider_name", "edit_provider_base", "edit_provider_key"})
+_EDIT_MODEL_KEYS = frozenset(
+    {"edit_model_name", "edit_model_input_price", "edit_model_cache_price", "edit_model_output_price"}
+)
 
 
 async def handle_llm_hub_input(
     message: Message,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """统一分发「🌐 模型与供应商」面板的文本输入"""
@@ -220,25 +196,13 @@ async def handle_llm_hub_input(
     key = data.get("config_key")
     repo = llm_repository or default_llm_repo
     if key == "add_provider":
-        await _handle_add_provider_input(message, state, session, repo)
-    elif key in ("edit_provider_name", "edit_provider_base", "edit_provider_key"):
-        pid = data.get("provider_id")
-        if pid:
-            await _handle_edit_provider_input(
-                message, state, session, repo, key, int(pid)
-            )
-    elif key == "add_model":
-        pid = data.get("provider_id")
-        if pid:
-            await _handle_add_model_input(message, state, session, repo, int(pid))
-    elif key in (
-        "edit_model_name",
-        "edit_model_input_price",
-        "edit_model_cache_price",
-        "edit_model_output_price",
-    ):
-        mid = data.get("model_id")
-        if mid:
-            await _handle_edit_model_input(
-                message, state, session, repo, key, int(mid)
-            )
+        await _handle_add_provider_input(message, state, session_factory, repo)
+        return
+    if key in _EDIT_PROVIDER_KEYS and data.get("provider_id"):
+        await _handle_edit_provider_input(message, state, session_factory, repo, key, int(data["provider_id"]))
+        return
+    if key == "add_model" and data.get("provider_id"):
+        await _handle_add_model_input(message, state, session_factory, repo, int(data["provider_id"]))
+        return
+    if key in _EDIT_MODEL_KEYS and data.get("model_id"):
+        await _handle_edit_model_input(message, state, session_factory, repo, key, int(data["model_id"]))
