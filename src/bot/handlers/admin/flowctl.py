@@ -3,13 +3,13 @@
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.session import SessionFactory
 
 from .consts import AGENT_FLOW_CONTROL_ITEMS
 from .keyboards import _build_flowctl_keyboard, _render_flowctl_text
@@ -20,7 +20,7 @@ from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 async def cb_flowctl_menu(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
 ) -> None:
     """进入 Agent 问答流控配置菜单；顺带清理可能残留的文本输入状态"""
@@ -30,7 +30,7 @@ async def cb_flowctl_menu(
         await callback.answer("参数解析失败", show_alert=True)
         return
     repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
     if not chat:
         return
     await _edit_panel(
@@ -45,7 +45,7 @@ async def cb_flowctl_menu(
 async def cb_flowctl_input(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
 ) -> None:
     """进入某流控配置项的文本输入状态"""
@@ -56,7 +56,7 @@ async def cb_flowctl_input(
         await callback.answer("参数解析失败", show_alert=True)
         return
     repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
     if not chat:
         return
 

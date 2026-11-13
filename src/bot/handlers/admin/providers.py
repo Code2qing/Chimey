@@ -7,13 +7,13 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
+from src.db.session import SessionFactory
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 from src.services.llm_config import (
     LLMConfigError,
@@ -32,62 +32,38 @@ from .llm_keyboards import (
     _render_provider_text,
 )
 from .provider_inputs import handle_llm_hub_input
-from .utils import _edit_panel
+from .utils import _build_confirm_keyboard, _edit_panel, _parse_cb_entity_id
 
 __all__ = ["_refresh_llmhub_panel", "handle_llm_hub_input"]
 
 
-def _parse_cb_entity_id(data: str | None) -> int | None:
-    """解析回调 data 第 3 段中的整数主键 ID"""
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[2])
-    except ValueError:
-        return None
-
-
-def _build_confirm_keyboard(
-    confirm_text: str, confirm_cb: str, cancel_cb: str
-) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text=confirm_text, callback_data=confirm_cb),
-                InlineKeyboardButton(text="🔙 取消返回", callback_data=cancel_cb),
-            ]
-        ]
-    )
-
-
 async def _refresh_llmhub_panel(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     repo: LLMRepository,
     prefix: str = "",
 ) -> None:
-    global_cfg = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
-    providers = await repo.list_providers(session)
-    text = _render_llmhub_text(global_cfg, providers)
+    async with session_factory() as session:
+        global_cfg = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+        providers = await repo.list_providers(session)
+        text = _render_llmhub_text(global_cfg, providers)
+        kb = _build_llmhub_keyboard(global_cfg, providers)
     if prefix:
         text = f"{prefix}\n\n{text}"
-    await _edit_panel(callback, text, _build_llmhub_keyboard(global_cfg, providers))
+    await _edit_panel(callback, text, kb)
 
 
 @admin_router.callback_query(F.data == "adm:llmhub", SuperAdminFilter())
 async def cb_llm_hub(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """进入「🌐 模型与供应商管理」总览面板"""
     await state.clear()
     repo = llm_repository or default_llm_repo
-    await _refresh_llmhub_panel(callback, session, repo)
+    await _refresh_llmhub_panel(callback, session_factory, repo)
     await callback.answer()
 
 
@@ -111,7 +87,7 @@ async def cb_provider_add_start(callback: CallbackQuery, state: FSMContext) -> N
 async def cb_provider_detail(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """查看单个供应商详情及旗下模型列表"""
@@ -121,13 +97,13 @@ async def cb_provider_detail(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    provider = await repo.get_provider(session, provider_id)
-    if not provider:
+    async with session_factory() as session:
+        provider = await repo.get_provider(session, provider_id)
+        panel = (_render_provider_text(provider), _build_provider_keyboard(provider)) if provider else None
+    if not panel:
         await callback.answer("供应商不存在", show_alert=True)
         return
-    await _edit_panel(
-        callback, _render_provider_text(provider), _build_provider_keyboard(provider)
-    )
+    await _edit_panel(callback, *panel)
     await callback.answer()
 
 
@@ -163,7 +139,7 @@ async def cb_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> 
 async def cb_provider_delete_confirm(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """弹出删除供应商二次确认提示"""
@@ -173,19 +149,17 @@ async def cb_provider_delete_confirm(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    provider = await repo.get_provider(session, provider_id)
-    if not provider:
+    async with session_factory() as session:
+        provider = await repo.get_provider(session, provider_id)
+        meta = (provider.name, len(provider.models or [])) if provider else None
+    if not meta:
         await callback.answer("供应商不存在", show_alert=True)
         return
-    m_count = len(provider.models or [])
-    kb = _build_confirm_keyboard(
-        "⚠️ 确认删除供应商",
-        f"adm:provdelok:{provider_id}",
-        f"adm:prov:{provider_id}",
-    )
+    prov_name, m_count = meta
+    kb = _build_confirm_keyboard("⚠️ 确认删除供应商", f"adm:provdelok:{provider_id}", f"adm:prov:{provider_id}")
     await _edit_panel(
         callback,
-        f"⚠️ **确认删除供应商：{provider.name}？**\n\n"
+        f"⚠️ **确认删除供应商：{prov_name}？**\n\n"
         f"此操作将级联删除旗下 `{m_count}` 个模型，且已绑定这些模型的全局/单群角色槽位将自动解绑。",
         kb,
     )
@@ -196,7 +170,7 @@ async def cb_provider_delete_confirm(
 async def cb_provider_delete(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """确认删除供应商（级联清理旗下模型并自动解绑槽位）"""
@@ -206,10 +180,10 @@ async def cb_provider_delete(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    deleted = await repo.delete_provider(session, provider_id)
-    await session.commit()
+    async with session_factory.begin() as session:
+        deleted = await repo.delete_provider(session, provider_id)
     msg = "🗑️ 供应商已删除。" if deleted else "供应商不存在。"
-    await _refresh_llmhub_panel(callback, session, repo, prefix=msg)
+    await _refresh_llmhub_panel(callback, session_factory, repo, prefix=msg)
     await callback.answer(msg)
 
 
@@ -243,7 +217,7 @@ async def cb_model_add_start(callback: CallbackQuery, state: FSMContext) -> None
 async def cb_model_detail(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """查看单个模型详情、能力开关与积分定价"""
@@ -253,20 +227,20 @@ async def cb_model_detail(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    model = await repo.get_model(session, model_id)
-    if not model:
+    async with session_factory() as session:
+        model = await repo.get_model(session, model_id)
+        panel = (_render_model_text(model), _build_model_keyboard(model)) if model else None
+    if not panel:
         await callback.answer("模型不存在", show_alert=True)
         return
-    await _edit_panel(
-        callback, _render_model_text(model), _build_model_keyboard(model)
-    )
+    await _edit_panel(callback, *panel)
     await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:mdltog:"), SuperAdminFilter())
 async def cb_model_toggle(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """一键切换模型的多模态支持 (vision) 或思考档位支持 (reasoning)"""
@@ -276,18 +250,20 @@ async def cb_model_toggle(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    model = await repo.get_model(session, model_id)
-    if not model:
+    field = "supports_vision" if parts[3] == "vision" else "supports_reasoning"
+    async with session_factory() as session:
+        model = await repo.get_model(session, model_id)
+        next_val = (not getattr(model, field)) if model else None
+    if next_val is None:
         await callback.answer("模型不存在", show_alert=True)
         return
-    field = "supports_vision" if parts[3] == "vision" else "supports_reasoning"
-    await repo.update_model(session, model_id, **{field: not getattr(model, field)})
-    await session.commit()
-    updated = await repo.get_model(session, model_id)
-    if updated:
-        await _edit_panel(
-            callback, _render_model_text(updated), _build_model_keyboard(updated)
-        )
+    async with session_factory.begin() as session:
+        await repo.update_model(session, model_id, **{field: next_val})
+    async with session_factory() as session:
+        updated = await repo.get_model(session, model_id)
+        panel = (_render_model_text(updated), _build_model_keyboard(updated)) if updated else None
+    if panel:
+        await _edit_panel(callback, *panel)
     await callback.answer("已更新模型能力")
 
 
@@ -322,7 +298,7 @@ async def cb_model_edit_start(callback: CallbackQuery, state: FSMContext) -> Non
 @admin_router.callback_query(F.data.startswith("adm:mdltest:"), SuperAdminFilter())
 async def cb_model_test(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """发起 1 token ping 测试验证模型与供应商连通性"""
@@ -331,19 +307,21 @@ async def cb_model_test(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    model = await repo.get_model(session, model_id)
-    if not model or not model.provider:
+    async with session_factory() as session:
+        model = await repo.get_model(session, model_id)
+        snap = (
+            model.model_key, model.provider.api_key_enc, model.provider.api_base,
+            model.display_name, _render_model_text(model), _build_model_keyboard(model),
+        ) if (model and model.provider) else None
+    if not snap:
         await callback.answer("模型或供应商不存在", show_alert=True)
         return
+    model_key, key_enc, api_base, disp_name, base_text, kb = snap
     await callback.answer()
-    base_text = _render_model_text(model)
-    kb = _build_model_keyboard(model)
     await _edit_panel(callback, f"⏳ 正在测试连通性…\n\n{base_text}", kb)
     try:
-        api_key = decrypt_api_key(model.provider.api_key_enc)
-        await test_llm_triple(
-            model.model_key, api_key, model.provider.api_base, model.display_name
-        )
+        api_key = decrypt_api_key(key_enc)
+        await test_llm_triple(model_key, api_key, api_base, disp_name)
         await _edit_panel(callback, f"✅ 连通性测试通过！\n\n{base_text}", kb)
     except (LLMConfigError, LLMConfigValidationError) as exc:
         await _edit_panel(callback, f"❌ {exc}\n\n{base_text}", kb)
@@ -353,7 +331,7 @@ async def cb_model_test(
 async def cb_model_delete_confirm(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """弹出删除模型二次确认提示"""
@@ -363,16 +341,17 @@ async def cb_model_delete_confirm(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    model = await repo.get_model(session, model_id)
-    if not model:
+    async with session_factory() as session:
+        model = await repo.get_model(session, model_id)
+        meta = (model.display_name, model.model_key) if model else None
+    if not meta:
         await callback.answer("模型不存在", show_alert=True)
         return
-    kb = _build_confirm_keyboard(
-        "⚠️ 确认删除模型", f"adm:mdldelok:{model_id}", f"adm:mdl:{model_id}"
-    )
+    disp_name, m_key = meta
+    kb = _build_confirm_keyboard("⚠️ 确认删除模型", f"adm:mdldelok:{model_id}", f"adm:mdl:{model_id}")
     await _edit_panel(
         callback,
-        f"⚠️ **确认删除模型：{model.display_name} (`{model.model_key}`)？**\n\n"
+        f"⚠️ **确认删除模型：{disp_name} (`{m_key}`)？**\n\n"
         "删除后已绑定该模型的全局/单群角色槽位将自动解绑并回退。",
         kb,
     )
@@ -383,7 +362,7 @@ async def cb_model_delete_confirm(
 async def cb_model_delete(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """确认删除模型并返回所属供应商详情页"""
@@ -393,20 +372,19 @@ async def cb_model_delete(
         await callback.answer("参数错误", show_alert=True)
         return
     repo = llm_repository or default_llm_repo
-    model = await repo.get_model(session, model_id)
-    if not model:
+    async with session_factory() as session:
+        model = await repo.get_model(session, model_id)
+        provider_id = model.provider_id if model else None
+    if provider_id is None:
         await callback.answer("模型不存在", show_alert=True)
         return
-    provider_id = model.provider_id
-    await repo.delete_model(session, model_id)
-    await session.commit()
-    provider = await repo.get_provider(session, provider_id)
+    async with session_factory.begin() as session:
+        await repo.delete_model(session, model_id)
+    async with session_factory() as session:
+        provider = await repo.get_provider(session, provider_id)
+        panel = (_render_provider_text(provider), _build_provider_keyboard(provider)) if provider else None
     await callback.answer("🗑️ 模型已删除")
-    if provider:
-        await _edit_panel(
-            callback,
-            "🗑️ 模型已删除。\n\n" + _render_provider_text(provider),
-            _build_provider_keyboard(provider),
-        )
+    if panel:
+        await _edit_panel(callback, "🗑️ 模型已删除。\n\n" + panel[0], panel[1])
     else:
-        await _refresh_llmhub_panel(callback, session, repo)
+        await _refresh_llmhub_panel(callback, session_factory, repo)

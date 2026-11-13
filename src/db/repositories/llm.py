@@ -32,6 +32,7 @@ class LLMRepository:
             select(LLMProvider)
             .options(selectinload(LLMProvider.models))
             .order_by(LLMProvider.id.asc())
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return list(res.scalars().all())
@@ -51,7 +52,11 @@ class LLMRepository:
     async def get_provider_by_name(
         self, session: AsyncSession, name: str
     ) -> LLMProvider | None:
-        stmt = select(LLMProvider).where(LLMProvider.name == name)
+        stmt = (
+            select(LLMProvider)
+            .where(LLMProvider.name == name)
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
 
@@ -95,6 +100,7 @@ class LLMRepository:
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
             .order_by(LLMModel.provider_id.asc(), LLMModel.id.asc())
+            .execution_options(populate_existing=True)
         )
         if provider_id is not None:
             stmt = stmt.where(LLMModel.provider_id == provider_id)

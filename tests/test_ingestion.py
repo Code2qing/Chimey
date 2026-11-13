@@ -122,16 +122,10 @@ async def test_ingestion_worker_process_batch(fake_redis):
     mock_res = MagicMock()
     mock_res.scalars.return_value.all.return_value = []
     mock_session.execute = AsyncMock(return_value=mock_res)
-    mock_session.commit = AsyncMock()
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
+    from tests.conftest import FakeSessionFactory
 
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
 
     worker = StreamIngestionWorker(
         redis_client=fake_redis,
@@ -141,33 +135,28 @@ async def test_ingestion_worker_process_batch(fake_redis):
 
     processed = await worker.process_batch(count=10)
     assert processed == 1
-    # 验证执行了 3 次 execute (Chat upsert, User upsert 查询与 Message insert) 及 commit
+    # 验证执行了 3 次 execute (Chat upsert, User upsert 查询与 Message insert) 及 UoW begin 提交
     assert mock_session.execute.call_count >= 3
-    mock_session.commit.assert_called_once()
+    assert session_factory.begin_count == 1
+    assert session_factory.commit_count == 1
 
 
 def _make_worker_with_mock_db(fake_redis, stream_key="tg:stream:messages"):
-    """构造带 mock DB 会话的 ingestion worker（复用现有测试的 mock 方式）"""
+    """构造带 mock DB 会话的 ingestion worker（复用 FakeSessionFactory UoW）"""
     mock_session = AsyncMock()
     mock_res = MagicMock()
     mock_res.scalars.return_value.all.return_value = []
     mock_session.execute = AsyncMock(return_value=mock_res)
-    mock_session.commit = AsyncMock()
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
+    from tests.conftest import FakeSessionFactory
 
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
     worker = StreamIngestionWorker(
         redis_client=fake_redis,
         session_factory=session_factory,
         stream_key=stream_key,
     )
-    return worker, mock_session
+    return worker, session_factory
 
 
 @pytest.mark.asyncio
@@ -207,11 +196,11 @@ async def test_ingestion_worker_drain_pending_on_startup(fake_redis):
     assert pending_read and pending_read[0][1], "应有 1 条 pending"
 
     # 新 worker（同消费者名）启动时重放 pending
-    worker, mock_session = _make_worker_with_mock_db(fake_redis, stream_key)
+    worker, session_factory = _make_worker_with_mock_db(fake_redis, stream_key)
     recovered = await worker.drain_pending(count=10)
 
     assert recovered == 1
-    mock_session.commit.assert_called_once()
+    assert session_factory.commit_count == 1
     # 重放后 pending 清空（已 xack）：再读 pending 历史为空，且 drain 返回 0
     pending_read = await fake_redis.xreadgroup(
         group, "worker_1", streams={stream_key: "0"}, count=10

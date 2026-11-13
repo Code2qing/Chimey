@@ -43,7 +43,7 @@ def make_tg_message(chat_id: int, text: str, user_id: int = 10001, is_bot: bool 
 
 
 @pytest.mark.asyncio
-async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
+async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis, fake_session_factory):
     """验证中间件顶层竞选与防重流：两个 Bot 并发到达，原子竞选决出一人推流，另一人跳过但放行 handler"""
     middleware = RedisStreamIngestionMiddleware(redis_client=fake_redis)
     chat_id = -100555
@@ -62,7 +62,6 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
 
     msg = make_tg_message(chat_id, "Hello everyone in new group")
     handler_mock = AsyncMock(return_value="handler_result")
-    mock_session = AsyncMock()
 
     # 使用 asyncio.gather 模拟 Bot A 与 Bot B 真正并发到达
     with (
@@ -79,8 +78,8 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
         ),
     ):
         res_a, res_b = await asyncio.gather(
-            middleware(handler_mock, msg, {"bot": bot_a, "session": mock_session}),
-            middleware(handler_mock, msg, {"bot": bot_b, "session": mock_session}),
+            middleware(handler_mock, msg, {"bot": bot_a, "session_factory": fake_session_factory}),
+            middleware(handler_mock, msg, {"bot": bot_b, "session_factory": fake_session_factory}),
         )
 
     assert res_a == "handler_result"
@@ -93,16 +92,19 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_persist_chat_bot_id_rolls_back_on_error():
-    """验证 _persist_chat_bot_id 在发生异常时会显式调用 session.rollback 避免毒化事务"""
-    mock_session = AsyncMock()
+async def test_persist_chat_bot_id_rolls_back_on_error(fake_session_factory):
+    """验证 _persist_chat_bot_id 使用独立 begin() 写事务并在异常时自动回滚"""
     with patch(
         "src.bot.utils.chat_status.default_chat_repo.update_bot_id",
         side_effect=Exception("DB Foreign Key constraint error"),
     ):
-        await _persist_chat_bot_id(chat_id=-100123, bot_id=1001, session=mock_session)
+        await _persist_chat_bot_id(
+            chat_id=-100123, bot_id=1001, session_factory=fake_session_factory
+        )
 
-    mock_session.rollback.assert_awaited_once()
+    assert fake_session_factory.begin_count == 1
+    assert fake_session_factory.rollback_count == 1
+    assert fake_session_factory.commit_count == 0
 
 
 @pytest.mark.asyncio
@@ -129,6 +131,48 @@ async def test_get_or_elect_chat_bot_self_heals_when_assigned_bot_inactive(fake_
     cached = await fake_redis.get(f"tg:chat:{chat_id}:bot_id")
     val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
     assert val == "1002"
+
+
+@pytest.mark.asyncio
+async def test_elect_bot_cache_has_ttl_and_re_elects_after_expiry(fake_redis, fake_session_factory):
+    """S1 回归：竞选胜者键带 TTL=3600（脏状态有界）；DB 写透失败后 TTL 到期即重读 DB 重选，不再永久命中脏缓存"""
+    from src.bot.utils.chat_status import CHAT_CACHE_TTL_SECONDS
+
+    chat_id = -1001
+    key = f"tg:chat:{chat_id}:bot_id"
+    with (
+        patch(
+            "src.bot.utils.chat_status.default_chat_repo.get_chat",
+            new_callable=AsyncMock,
+            return_value=None,
+        ) as mock_get_chat,
+        patch(
+            "src.bot.utils.chat_status.default_chat_repo.update_bot_id",
+            side_effect=Exception("DB down"),
+        ),
+    ):
+        winner1 = await get_or_elect_chat_bot(
+            redis_client=fake_redis,
+            chat_id=chat_id,
+            current_bot_id=777,
+            session_factory=fake_session_factory,
+        )
+        assert winner1 == 777
+        assert fake_redis.ttls.get(key) == CHAT_CACHE_TTL_SECONDS == 3600
+        assert fake_session_factory.begin_count == 1
+
+        # 模拟 TTL 到期（FakeRedis 不自动过期，删键即模拟到期后的状态）
+        await fake_redis.delete(key)
+        calls_before = mock_get_chat.await_count
+        winner2 = await get_or_elect_chat_bot(
+            redis_client=fake_redis,
+            chat_id=chat_id,
+            current_bot_id=888,
+            session_factory=fake_session_factory,
+        )
+        assert winner2 == 888
+        assert mock_get_chat.await_count > calls_before  # 第二次调用重读 DB，未命中脏缓存
+        assert fake_session_factory.begin_count == 2
 
 
 @pytest.mark.asyncio

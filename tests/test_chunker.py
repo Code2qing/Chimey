@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.workers.chunker_worker import ChunkerWorker
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -14,7 +15,6 @@ async def test_chunker_capacity_trigger():
     mock_session = AsyncMock()
     mock_session.add = MagicMock()
     mock_session.execute = AsyncMock()
-    mock_session.commit = AsyncMock()
 
     # 构造 25 条测试 Message 对象
     messages = []
@@ -42,19 +42,13 @@ async def test_chunker_capacity_trigger():
     # execute 调用顺序：
     # 1. count & latest_time
     # 2. fetch batch messages
-    # 3. execute update messages chunked=True
+    # 3. chat timezone lookup
+    # 4. execute update messages chunked=True (inside begin())
     chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
     update_result = MagicMock()
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, update_result]
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -69,8 +63,10 @@ async def test_chunker_capacity_trigger():
     assert created == 1
     # 整个分块只调用一次 embedding 接口
     mock_embedding.get_embedding.assert_called_once()
-    # 验证 session.commit 被调用
-    mock_session.commit.assert_called_once()
+    # 验证只读查询与原子写事务分离并自动提交
+    assert session_factory.read_count == 1
+    assert session_factory.begin_count == 1
+    assert session_factory.commit_count == 1
 
 
 @pytest.mark.asyncio
@@ -106,14 +102,7 @@ async def test_chunker_long_text_truncation():
     chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
 
@@ -186,14 +175,7 @@ async def test_chunker_message_id_and_reply_to_in_raw_content():
     chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
 
@@ -223,14 +205,7 @@ async def test_chunker_recent_days_filter():
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai")
 
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding.return_value = [0.1] * 1024
 

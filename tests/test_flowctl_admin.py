@@ -8,6 +8,7 @@ from src.bot.handlers.admin.flowctl import cb_flowctl_input, cb_flowctl_menu
 from src.bot.handlers.admin.keyboards import _build_flowctl_keyboard
 from src.bot.handlers.admin.proactive import handle_config_value_input
 from src.bot.states import AdminPanelInputState
+from tests.conftest import FakeSessionFactory
 
 
 def make_flow_chat(**overrides):
@@ -63,7 +64,7 @@ async def test_cb_flowctl_menu():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_flowctl_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_flowctl_menu(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
@@ -86,7 +87,7 @@ async def test_cb_flowctl_input_enters_fsm():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_flowctl_input(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_flowctl_input(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_config_value)
     mock_state.update_data.assert_called_once_with(
@@ -103,18 +104,19 @@ async def test_handle_config_value_input_agent_flow_saves(fake_redis):
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = make_flow_chat()
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     state = make_state(scope="agent_flow", key="daily_limit")
     msg = make_message("100")
 
     await handle_config_value_input(
-        msg, state, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+        msg, state, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
 
     mock_repo.update_agent_flow_control.assert_called_once_with(
-        mock_session, chat_id=-1001234567890, agent_daily_limit=100
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-1001234567890, agent_daily_limit=100
     )
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     state.clear.assert_called_once()
 
 
@@ -124,25 +126,29 @@ async def test_handle_config_value_input_user_rate_saves(fake_redis):
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = make_flow_chat()
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
 
     # 1. 保存频次
     state1 = make_state(scope="agent_flow", key="user_rate_limit_count")
     await handle_config_value_input(
-        make_message("10"), state1, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+        make_message("10"), state1, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_called_with(
-        mock_session, chat_id=-1001234567890, agent_user_rate_limit_count=10
+        # S3：第一次保存收到的是第一次 begin() 发出的写会话
+        fake_factory.write_sessions[0], chat_id=-1001234567890, agent_user_rate_limit_count=10
     )
 
     # 2. 保存时间窗口
     state2 = make_state(scope="agent_flow", key="user_rate_limit_window")
     await handle_config_value_input(
-        make_message("120"), state2, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+        make_message("120"), state2, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_called_with(
-        mock_session, chat_id=-1001234567890, agent_user_rate_limit_window=120
+        # S3：第二次保存收到的是第二次 begin() 发出的写会话，与第一次不同
+        fake_factory.write_sessions[1], chat_id=-1001234567890, agent_user_rate_limit_window=120
     )
+    assert fake_factory.write_sessions[0] is not fake_factory.write_sessions[1]
+    assert fake_factory.commit_count == 2
 
 
 @pytest.mark.asyncio
@@ -154,7 +160,7 @@ async def test_handle_config_value_input_concurrency_min_one(fake_redis):
     msg = make_message("0")
 
     await handle_config_value_input(
-        msg, state, AsyncMock(), chat_repo=mock_repo, redis_client=fake_redis
+        msg, state, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
     )
 
     mock_repo.update_agent_flow_control.assert_not_called()
@@ -170,7 +176,7 @@ async def test_handle_config_value_input_user_rate_min_one(fake_redis):
     # 频次测试
     state1 = make_state(scope="agent_flow", key="user_rate_limit_count")
     await handle_config_value_input(
-        make_message("0"), state1, AsyncMock(), chat_repo=mock_repo, redis_client=fake_redis
+        make_message("0"), state1, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_not_called()
     state1.clear.assert_not_called()
@@ -178,7 +184,7 @@ async def test_handle_config_value_input_user_rate_min_one(fake_redis):
     # 时间窗口测试
     state2 = make_state(scope="agent_flow", key="user_rate_limit_window")
     await handle_config_value_input(
-        make_message("0"), state2, AsyncMock(), chat_repo=mock_repo, redis_client=fake_redis
+        make_message("0"), state2, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_not_called()
     state2.clear.assert_not_called()

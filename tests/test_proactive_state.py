@@ -1,3 +1,4 @@
+import time
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -220,3 +221,43 @@ async def test_set_llm_failure_cooldown_writes_rejection_key():
     await state.set_llm_failure_cooldown(chat_id=100, track="utility", cooldown_seconds=300)
 
     redis_mock.set.assert_awaited_once_with("tg:proactive:rejection:100:utility", "1", ex=300)
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_pop_due_tasks_via_fake_redis(fake_redis):
+    """S4 回归：pop_due_tasks 经真实 FakeRedis 走 LUA_POP_DUE_TASKS 分支——
+    到期任务真实弹出、未到期任务留队、弹出后不重复弹出（旧 FakeRedis.eval
+    无此分支时到期任务恒返回 []）。"""
+    state = ProactiveStateManager(fake_redis)
+    await state.schedule_delayed_task("task-due", {"chat_id": 100}, delay_seconds=5)
+    await state.schedule_delayed_task("task-later", {"chat_id": 200}, delay_seconds=3600)
+
+    due = await state.pop_due_tasks(limit=10, now_ts=time.time() + 60)
+    assert [t["task_id"] for t in due] == ["task-due"]
+    assert due[0]["chat_id"] == 100
+
+    # 已弹出的不再重复弹出；未到期的仍在队列里
+    assert await state.pop_due_tasks(limit=10, now_ts=time.time() + 60) == []
+    assert await fake_redis.zcard(ProactiveStateManager.DELAYED_QUEUE_KEY) == 1
+
+    rest = await state.pop_due_tasks(limit=10, now_ts=time.time() + 7200)
+    assert [t["task_id"] for t in rest] == ["task-later"]
+    assert await fake_redis.zcard(ProactiveStateManager.DELAYED_QUEUE_KEY) == 0
+
+
+@pytest.mark.asyncio
+async def test_fake_redis_eval_unknown_script_raises(fake_redis):
+    """S4 回归：FakeRedis.eval 遇未识别 Lua 脚本直接抛错（fail-loud），
+    不再静默落入二元锁兜底返回错误结果。"""
+    with pytest.raises(ValueError, match="未识别的 Lua 脚本"):
+        await fake_redis.eval("return redis.call('get', KEYS[1])", 1, "some-key")
+
+
+@pytest.mark.asyncio
+async def test_fake_redis_zrangebyscore(fake_redis):
+    """S4：FakeRedis 补 zrangebyscore 真实 ZSET 语义（state.py:119 调用）。"""
+    await fake_redis.zadd("k", {"a": 1.0, "b": 5.0, "c": 10.0})
+    assert await fake_redis.zrangebyscore("k", min=2, max=9) == ["b"]
+    assert await fake_redis.zrangebyscore("k", min="-inf", max="+inf") == ["a", "b", "c"]
+    assert await fake_redis.zrangebyscore("k", 0, 5) == ["a", "b"]
+    assert await fake_redis.zrangebyscore("k", min=100, max="+inf") == []

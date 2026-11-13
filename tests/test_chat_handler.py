@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.bot.handlers.chat import handle_agent_chat, handle_inactive_group_prompt
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -26,6 +27,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
     # 构造 Session 与 Service mocks
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "这是我的回答内容。"
 
@@ -57,7 +59,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -69,7 +71,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
         # 验证透传了 current_message_id=1001 与 target_reply_info 给 agent_service.chat
         mock_agent_svc.chat.assert_called_once_with(
-            session=mock_session,
+            session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
@@ -84,14 +86,16 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         )
 
         # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
-        mock_mem_svc.build_working_memory.assert_called_once_with(
-            session=mock_session,
-            chat_id=-100123456789,
-            reply_to_message_id=None,
-            current_message_id=1001,
-            timezone_str="Asia/Shanghai",
-            bot_id=999,
-        )
+        mock_mem_svc.build_working_memory.assert_called_once()
+        _wm_kwargs = mock_mem_svc.build_working_memory.call_args.kwargs
+        assert _wm_kwargs["chat_id"] == -100123456789
+        assert _wm_kwargs["reply_to_message_id"] is None
+        assert _wm_kwargs["current_message_id"] == 1001
+        assert _wm_kwargs["timezone_str"] == "Asia/Shanghai"
+        assert _wm_kwargs["bot_id"] == 999
+        # S3：读上下文拿到的须是 factory 本次发出的读会话之一，而非写会话
+        assert _wm_kwargs["session"] in fake_factory.read_sessions
+        assert _wm_kwargs["session"] not in fake_factory.write_sessions
 
         # 验证机器人自身的消息被推入 Redis Stream
         assert "tg:stream:messages" in fake_redis.streams
@@ -124,6 +128,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000  # 两段各 3000 字，合计超 4096 必被分段
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = long_reply
@@ -161,7 +166,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
          patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -226,7 +231,7 @@ async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
          patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -313,6 +318,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "找到了相关链接..."
 
@@ -342,7 +348,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -381,6 +387,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "挺不错的！"
 
@@ -405,7 +412,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
 
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -508,7 +515,7 @@ async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
     with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -548,7 +555,7 @@ async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
     with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
         await handle_agent_chat(
             message=_make_empty_query_message(1001),
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -556,7 +563,7 @@ async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
         )
         await handle_agent_chat(
             message=_make_empty_query_message(1002),
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -589,6 +596,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
     message.bot = bot
 
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_agent_svc = AsyncMock()
     mock_agent_svc.chat.return_value = "识别结果如下"
     mock_mem_svc = AsyncMock()
@@ -606,7 +614,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
     ):
         await handle_agent_chat(
             message=message,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent_svc,
             memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
@@ -615,7 +623,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
 
         mock_send.assert_called_once()
         mock_agent_svc.chat.assert_called_once_with(
-            session=mock_session,
+            session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
@@ -657,7 +665,7 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
     ):
         await handle_agent_chat(
             message=message,
-            session=AsyncMock(),
+            session_factory=FakeSessionFactory(),
             agent_service=mock_agent_svc,
             memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
@@ -668,3 +676,77 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
         mock_send.assert_called_once()
         assert "图片获取失败" in mock_send.call_args.kwargs["text"]
 
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_records_partial_usage_when_agent_raises(fake_redis):
+    """S6 回归：agent.chat 带着 partial_usage_records 抛错时，走
+    handle_agent_chat → _handle_agent_turn_exception 落账路径：已产生的
+    部分用量仍须在独立写事务中落账（commit 1 次），异常继续上抛、不发回复。"""
+    from src.services.billing import LLMCallUsage
+
+    message = MagicMock()
+    message.chat.type = "supergroup"
+    message.chat.id = -100123456789
+    message.chat.title = "Test Group"
+    message.message_id = 1001
+    message.text = "@test_bot 帮我总结一下"
+    message.caption = None
+    message.reply_to_message = None
+    message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+
+    bot = AsyncMock()
+    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    message.bot = bot
+
+    fake_factory = FakeSessionFactory()
+    mock_agent_svc = AsyncMock()
+    err = RuntimeError("round 2 timeout")
+    err.partial_usage_records = [  # type: ignore[attr-defined]
+        LLMCallUsage(
+            provider_name="DeepSeek",
+            model_key="deepseek-chat",
+            prompt_tokens=200,
+            cached_tokens=0,
+            completion_tokens=40,
+            credits_cost=0.5,
+        )
+    ]
+    mock_agent_svc.chat.side_effect = err
+
+    mock_mem_svc = AsyncMock()
+    mock_mem_svc.build_working_memory.return_value = []
+
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+
+    mock_llm_repo = AsyncMock()
+
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+    ):
+        with pytest.raises(RuntimeError, match="round 2 timeout"):
+            await handle_agent_chat(
+                message=message,
+                session_factory=fake_factory,
+                agent_service=mock_agent_svc,
+                memory_service=mock_mem_svc,
+                chat_repo=mock_chat_repo,
+                llm_repo=mock_llm_repo,
+                redis_client=fake_redis,
+            )
+
+    # 部分用量已落账：独立写事务提交一次，场景为 agent_chat
+    mock_llm_repo.record_usage.assert_awaited_once()
+    record_kwargs = mock_llm_repo.record_usage.call_args.kwargs
+    assert record_kwargs["scene"] == "agent_chat"
+    assert record_kwargs["chat_id"] == -100123456789
+    assert record_kwargs["provider_name"] == "DeepSeek"
+    assert record_kwargs["model_key"] == "deepseek-chat"
+    assert record_kwargs["prompt_tokens"] == 200
+    assert record_kwargs["completion_tokens"] == 40
+    assert record_kwargs["credits_cost"] == 0.5
+    assert fake_factory.commit_count == 1
+    # 生成失败不发任何回复
+    mock_send.assert_not_called()

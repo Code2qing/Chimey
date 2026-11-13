@@ -5,7 +5,7 @@ import pytest
 
 from src.bot.utils.throttler import (
     AgentExecutionGuard,
-    _resolve_chat_flow_control,
+    _load_rate_limit_context,
     rate_limit_and_lock,
 )
 
@@ -238,15 +238,17 @@ async def test_agent_execution_guard_rollback_on_semaphore_rejected(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_resolve_chat_flow_control_defaults():
-    """无 session 时回退默认值 (2, 1000.0, 5, 600, 200, Asia/Shanghai)"""
-    res = await _resolve_chat_flow_control({}, 123)
-    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai")
+async def test_load_rate_limit_context_defaults():
+    """无 session_factory 时回退全局工厂；群无记录 / DB 不可用时 fail-open 回默认值并 daily_used=0.0"""
+    res = await _load_rate_limit_context({}, 123)
+    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai", 0.0)
 
 
 @pytest.mark.asyncio
-async def test_resolve_chat_flow_control_no_repo_in_kwargs_uses_default_repo(monkeypatch):
-    """生产环境 aiogram DI 不注入 chat_repo：仅凭 session 也必须经 default_chat_repo 读到群配置。"""
+async def test_load_rate_limit_context_no_repo_in_kwargs_uses_default_repo(
+    fake_session_factory, monkeypatch
+):
+    """生产环境 aiogram DI 不注入 chat_repo：仅凭 session_factory 也必须经 default_chat_repo 读到群配置。"""
     import src.bot.utils.throttler as throttler_mod
 
     chat = MagicMock()
@@ -259,15 +261,22 @@ async def test_resolve_chat_flow_control_no_repo_in_kwargs_uses_default_repo(mon
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
     monkeypatch.setattr(throttler_mod, "default_chat_repo", repo)
+    llm_repo = MagicMock()
+    llm_repo.get_daily_quota_used = AsyncMock(return_value=12.5)
 
-    res = await _resolve_chat_flow_control({"session": MagicMock()}, 123)
-    assert res == (3, 1, 10, 120, 50, "UTC")
+    res = await _load_rate_limit_context(
+        {"session_factory": fake_session_factory, "llm_repo": llm_repo}, 123
+    )
+    assert res == (3, 1, 10, 120, 50, "UTC", 12.5)
+    assert fake_session_factory.read_count == 1
+    assert fake_session_factory.begin_count == 0
     repo.get_chat.assert_called_once()
+    llm_repo.get_daily_quota_used.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_resolve_chat_flow_control_from_db():
-    """从 DB 读取群配置"""
+async def test_load_rate_limit_context_from_db(fake_session_factory):
+    """从 DB 读取群配置与今日已用积分"""
     chat = MagicMock()
     chat.agent_max_concurrency = 5
     chat.agent_daily_limit = 100
@@ -277,23 +286,26 @@ async def test_resolve_chat_flow_control_from_db():
     chat.timezone = "Asia/Shanghai"
     repo = MagicMock()
     repo.get_chat = AsyncMock(return_value=chat)
+    llm_repo = MagicMock()
+    llm_repo.get_daily_quota_used = AsyncMock(return_value=4.25)
 
-    res = await _resolve_chat_flow_control(
-        {"session": MagicMock(), "chat_repo": repo}, 123
+    res = await _load_rate_limit_context(
+        {"session_factory": fake_session_factory, "chat_repo": repo, "llm_repo": llm_repo}, 123
     )
-    assert res == (5, 100, 8, 300, 0, "Asia/Shanghai")
+    assert res == (5, 100, 8, 300, 0, "Asia/Shanghai", 4.25)
+    assert fake_session_factory.read_count == 1
 
 
 @pytest.mark.asyncio
-async def test_resolve_chat_flow_control_db_error_fail_open():
-    """DB 异常时 fail-open 回退默认值"""
+async def test_load_rate_limit_context_db_error_fail_open(fake_session_factory):
+    """DB 异常时 fail-open 回退默认值且 daily_used=0.0"""
     repo = MagicMock()
     repo.get_chat = AsyncMock(side_effect=RuntimeError("db down"))
 
-    res = await _resolve_chat_flow_control(
-        {"session": MagicMock(), "chat_repo": repo}, 123
+    res = await _load_rate_limit_context(
+        {"session_factory": fake_session_factory, "chat_repo": repo}, 123
     )
-    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai")
+    assert res == (2, 1000.0, 5, 600, 200, "Asia/Shanghai", 0.0)
 
 
 @pytest.mark.asyncio
@@ -354,6 +366,7 @@ async def test_get_flow_control_stats(fake_redis):
     mock_llm_repo.get_daily_quota_used.return_value = 18.5
 
     from src.bot.utils.throttler import _daily_count_key
+    from tests.conftest import FakeSessionFactory
 
     count_key, _ttl = _daily_count_key(chat_id, "Asia/Shanghai")
     fake_redis.data[count_key] = "7"
@@ -361,7 +374,7 @@ async def test_get_flow_control_stats(fake_redis):
     stats = await get_flow_control_stats(
         fake_redis,
         chat_id,
-        session=AsyncMock(),
+        session_factory=FakeSessionFactory(),
         timezone_str="Asia/Shanghai",
         llm_repository=mock_llm_repo,
     )

@@ -96,7 +96,7 @@ class EmbeddingService:
             except Exception as e:
                 last_exception = e
                 if attempt == self.max_retries - 1:
-                    raise last_exception
+                    raise
                 # 指数退避: 1s, 2s, 4s...
                 await asyncio.sleep(2**attempt)
 

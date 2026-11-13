@@ -2,7 +2,6 @@
 
 import redis.asyncio as aioredis
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.utils.throttler import (
     DEFAULT_DAILY_LIMIT,
@@ -12,6 +11,7 @@ from src.bot.utils.throttler import (
 from src.db.models import ChatLLMConfig
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
+from src.db.session import SessionFactory
 from src.services.billing import format_credit_amount, format_limit_amount
 
 from .consts import (
@@ -20,7 +20,7 @@ from .consts import (
     PROACTIVE_MODES,
     TZ_PRESETS,
 )
-from .utils import _edit_panel, _get_chat_or_alert
+from .utils import _edit_panel
 
 
 def _build_root_keyboard() -> InlineKeyboardMarkup:
@@ -116,31 +116,31 @@ def _render_chat_menu_text(
 
 
 async def _get_chat_menu_parts(
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None = None,
     chat=None,
 ) -> tuple:
-    """组装群组设置面板所需数据：返回 (chat, 面板文本)。"""
-    chat = chat or await repo.get_chat(session, chat_id)
-    if not chat:
-        return None, None
-    mem_stats = await repo.get_chat_message_counts(session, chat_id)
+    """组装群组设置面板所需数据：短只读事务查 DB 并释放后读 Redis 实时流控，返回 (chat, 面板文本)。"""
+    async with session_factory() as session:
+        chat = chat or await repo.get_chat(session, chat_id)
+        if not chat:
+            return None, None
+        mem_stats = await repo.get_chat_message_counts(session, chat_id)
+        llm_cfg = await repo.get_llm_config(session, chat_id)
+        llm_model = (
+            llm_cfg.main_model.display_name
+            if isinstance(llm_cfg, ChatLLMConfig) and llm_cfg.main_model
+            else None
+        )
     try:
         r = redis_client or get_redis_client()
-        try:
-            flow_stats = await get_flow_control_stats(
-                r, chat_id, session=session, timezone_str=chat.timezone
-            )
-        except TypeError:
-            flow_stats = await get_flow_control_stats(r, chat_id)
+        flow_stats = await get_flow_control_stats(
+            r, chat_id, session_factory=session_factory, timezone_str=chat.timezone
+        )
     except Exception:
         flow_stats = None
-    llm_cfg = await repo.get_llm_config(session, chat_id)
-    llm_model = None
-    if isinstance(llm_cfg, ChatLLMConfig) and llm_cfg.main_model:
-        llm_model = llm_cfg.main_model.display_name
     return chat, _render_chat_menu_text(
         chat, mem_stats=mem_stats, flow_stats=flow_stats, llm_model=llm_model
     )
@@ -261,16 +261,16 @@ def _render_flowctl_text(chat) -> str:
 
 async def _refresh_chat_menu(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """操作完成后原地刷新群组设置面板（含记忆统计与流控实时统计）"""
-    chat = await _get_chat_or_alert(callback, session, chat_id, repo)
+    chat, text = await _get_chat_menu_parts(session_factory, chat_id, repo, redis_client)
     if not chat:
+        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return
-    _, text = await _get_chat_menu_parts(session, chat_id, repo, redis_client, chat=chat)
     await _edit_panel(callback, text, _build_chat_menu_keyboard(chat))
 
 

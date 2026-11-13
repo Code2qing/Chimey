@@ -1,23 +1,11 @@
 """管理员面板通用小工具。"""
 
-import asyncio
-
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup
-from sqlalchemy.ext.asyncio import AsyncSession
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.bot.utils.sender import markdown_to_telegram_html
 from src.db.repositories import ChatRepository
-
-
-async def _keep_typing_alive(bot, chat_id: int) -> None:
-    """每 4 秒向 Telegram 发送一次 typing 状态以维持客户端界面的输入状态动画"""
-    try:
-        while True:
-            await bot.send_chat_action(chat_id=chat_id, action="typing")
-            await asyncio.sleep(4.0)
-    except asyncio.CancelledError:
-        pass
+from src.db.session import SessionFactory
 
 
 def _parse_cb_chat_id(data: str, index: int = 2) -> int | None:
@@ -59,14 +47,42 @@ async def _edit_panel(
     )
 
 
+def _parse_cb_entity_id(data: str | None) -> int | None:
+    """解析回调 data 第 3 段中的整数主键 ID"""
+    if not data:
+        return None
+    parts = data.split(":")
+    if len(parts) < 3:
+        return None
+    try:
+        return int(parts[2])
+    except ValueError:
+        return None
+
+
+def _build_confirm_keyboard(
+    confirm_text: str, confirm_cb: str, cancel_cb: str
+) -> InlineKeyboardMarkup:
+    """构造通用二次确认内联键盘"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=confirm_text, callback_data=confirm_cb),
+                InlineKeyboardButton(text="🔙 取消返回", callback_data=cancel_cb),
+            ]
+        ]
+    )
+
+
 async def _get_chat_or_alert(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
 ):
-    """获取群组记录；不存在时弹提示并返回 None"""
-    chat = await repo.get_chat(session, chat_id)
+    """短只读事务获取群组记录；不存在时在连接释放后弹提示并返回 None"""
+    async with session_factory() as session:
+        chat = await repo.get_chat(session, chat_id)
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return None

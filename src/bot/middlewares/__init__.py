@@ -1,4 +1,3 @@
-from src.bot.middlewares.db import DatabaseSessionMiddleware
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
 from src.bot.middlewares.logging import (
     AiogramEventLogFilter,
@@ -7,7 +6,6 @@ from src.bot.middlewares.logging import (
 )
 
 __all__ = [
-    "DatabaseSessionMiddleware",
     "RedisStreamIngestionMiddleware",
     "UpdateLoggingMiddleware",
     "AiogramEventLogFilter",

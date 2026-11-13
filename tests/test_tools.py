@@ -8,6 +8,7 @@ from src.services.tools import (
     exec_count_messages_or_events,
     exec_search_chat_history,
 )
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -192,7 +193,7 @@ async def test_search_chat_history_cursor_pagination():
     mock_user_repo = AsyncMock()
 
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=FakeSessionFactory(mock_session),
         chat_id=123,
         func_name="search_chat_history",
         args={
@@ -278,7 +279,7 @@ async def test_dispatch_tool_call_security_sandbox():
 
     # 真实的当前群 ID 为 123
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=FakeSessionFactory(mock_session),
         chat_id=123,
         func_name="search_chat_history",
         args=evil_args,

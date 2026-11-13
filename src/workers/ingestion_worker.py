@@ -158,7 +158,7 @@ class StreamIngestionWorker:
                 continue
 
             start_time = time.perf_counter()
-            async with self.session_factory() as session:
+            async with self.session_factory.begin() as session:
                 # 1. 优先幂等维护群组信息 (Upsert Chat)，消除外键约束报错
                 chat_values = [{"chat_id": cid, "title": title} for cid, title in chat_map.items()]
                 await self.chat_repo.upsert_chats_batch(session, chat_values)
@@ -168,7 +168,6 @@ class StreamIngestionWorker:
 
                 # 3. 执行 PostgreSQL 批量幂等插入（单条极速写入，不在此处消耗 Embedding）
                 await self.message_repo.bulk_insert_idempotent(session, db_records)
-                await session.commit()
 
             # 4. 确认 XACK
             await self.redis.xack(self.stream_key, self.group_name, *msg_ids)

@@ -31,6 +31,7 @@ from src.bot.handlers.admin.timezone import (
     handle_custom_timezone_input,
 )
 from src.bot.states import AdminPanelInputState, AdminProxyChatState
+from tests.conftest import FakeSessionFactory
 
 
 def make_chat(
@@ -160,7 +161,7 @@ async def test_cb_panel_groups_lists_chats():
     mock_repo = AsyncMock()
     mock_repo.list_all_chats.return_value = [chat1]
 
-    await cb_panel_groups(cb, mock_state, mock_session, chat_repo=mock_repo)
+    await cb_panel_groups(cb, mock_state, FakeSessionFactory(mock_session), chat_repo=mock_repo)
 
     mock_state.clear.assert_called_once()
     text = cb.message.edit_text.call_args.args[0]
@@ -178,14 +179,14 @@ async def test_cb_panel_groups_empty():
     mock_repo = AsyncMock()
     mock_repo.list_all_chats.return_value = []
 
-    await cb_panel_groups(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_panel_groups(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     text = cb.message.edit_text.call_args.args[0]
     assert "暂无任何已记录" in text
 
 
 @pytest.mark.asyncio
-async def test_cb_chat_menu_renders_summary(monkeypatch):
+async def test_cb_chat_menu_renders_summary(monkeypatch, fake_redis):
     chat = make_chat()
     cb = make_callback("adm:menu:-100456")
     mock_state = AsyncMock()
@@ -193,15 +194,22 @@ async def test_cb_chat_menu_renders_summary(monkeypatch):
     mock_repo.get_chat.return_value = chat
     mock_repo.get_chat_message_counts.return_value = {"message_count": 150, "chunk_count": 6}
 
-    async def fake_flow_stats(redis_client, chat_id):
+    async def fake_flow_stats(redis_client, chat_id, session_factory=None, timezone_str="Asia/Shanghai"):
+        # M10：fake 签名与真实 get_flow_control_stats 对齐（接受 session_factory/
+        # timezone_str），不再依赖 keyboards.py 的 except TypeError 垫片
+        assert redis_client is fake_redis
         assert chat_id == -100456
+        assert session_factory is not None
+        assert timezone_str == "Asia/Shanghai"
         return {"sem_in_use": 1, "daily_used": 5}
 
     monkeypatch.setattr(
         "src.bot.handlers.admin.keyboards.get_flow_control_stats", fake_flow_stats
     )
 
-    await cb_chat_menu(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_chat_menu(
+        cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
+    )
 
     text = cb.message.edit_text.call_args.args[0]
     assert "群组设置" in text
@@ -299,7 +307,7 @@ async def test_cb_panel_proxy_entry():
     mock_repo = AsyncMock()
     mock_repo.list_all_chats.return_value = [chat1]
 
-    await cb_panel_proxy_entry(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_panel_proxy_entry(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     text = cb.message.edit_text.call_args.args[0]
     assert "请选择要进入对话上下文的目标群组" in text
@@ -318,16 +326,18 @@ async def test_cb_toggle_active(fake_redis):
     chat = make_chat(is_active=True)
     cb = make_callback("adm:toggle_active:-100456")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_toggle_active(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_toggle_active(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     mock_repo.update_is_active.assert_called_once_with(
-        mock_session, chat_id=-100456, is_active=False
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-100456, is_active=False
     )
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     assert fake_redis.data["tg:chat:-100456:is_active"] == "0"
     # 面板被原地刷新
     text = cb.message.edit_text.call_args.args[0]
@@ -339,15 +349,18 @@ async def test_cb_toggle_source(fake_redis):
     chat = make_chat(ingestion_source="bot")
     cb = make_callback("adm:toggle_source:-100456")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_toggle_source(cb, mock_session, chat_repo=mock_repo, redis_client=fake_redis)
+    await cb_toggle_source(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     mock_repo.update_ingestion_source.assert_called_once_with(
-        mock_session, chat_id=-100456, source="userbot"
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-100456, source="userbot"
     )
+    assert fake_factory.commit_count == 1
     assert fake_redis.data["tg:chat:-100456:source"] == "userbot"
 
 
@@ -370,18 +383,19 @@ async def test_cb_timezone_menu():
 
 
 @pytest.mark.asyncio
-async def test_cb_set_timezone_preset():
+async def test_cb_set_timezone_preset(fake_redis):
     chat = make_chat()
     cb = make_callback("adm:settz:-100456:UTC")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_set_timezone(cb, mock_session, chat_repo=mock_repo)
+    await cb_set_timezone(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
-    mock_repo.update_timezone.assert_called_once_with(mock_session, chat_id=-100456, timezone="UTC")
-    mock_session.commit.assert_called_once()
+    mock_repo.update_timezone.assert_called_once_with(fake_factory.write_sessions[0], chat_id=-100456, timezone="UTC")
+    assert fake_factory.commit_count == 1
     cb.answer.assert_called_with("时区已更新为 UTC")
 
 
@@ -393,14 +407,14 @@ async def test_cb_timezone_custom_enters_fsm():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_timezone_custom(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_timezone_custom(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_tz_custom)
     mock_state.update_data.assert_called_once_with(panel_chat_id=-100456)
 
 
 @pytest.mark.asyncio
-async def test_handle_custom_timezone_input_valid(mock_bot, monkeypatch):
+async def test_handle_custom_timezone_input_valid(mock_bot, monkeypatch, fake_redis):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -409,20 +423,25 @@ async def test_handle_custom_timezone_input_valid(mock_bot, monkeypatch):
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {"panel_chat_id": -100456}
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
     monkeypatch.setattr(
         "src.bot.handlers.admin.keyboards.get_flow_control_stats",
         AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
     )
 
-    await handle_custom_timezone_input(message, mock_state, mock_session, chat_repo=mock_repo)
+    await handle_custom_timezone_input(
+        message, mock_state, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
+    )
 
     mock_repo.update_timezone.assert_called_once_with(
-        mock_session, chat_id=-100456, timezone="America/New_York"
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-100456, timezone="America/New_York"
     )
+    assert fake_factory.commit_count == 1
     mock_state.clear.assert_called_once()
 
 
@@ -437,7 +456,7 @@ async def test_handle_custom_timezone_input_invalid_stays_in_state(mock_bot):
     mock_state.get_data.return_value = {"panel_chat_id": -100456}
     mock_repo = AsyncMock()
 
-    await handle_custom_timezone_input(message, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await handle_custom_timezone_input(message, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_repo.update_timezone.assert_not_called()
     mock_state.clear.assert_not_called()  # 保持在输入状态，允许重试
@@ -458,14 +477,14 @@ async def test_cb_prompt_input_enters_fsm():
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_prompt_input(cb, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await cb_prompt_input(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_prompt)
     mock_state.update_data.assert_called_once_with(panel_chat_id=-100456)
 
 
 @pytest.mark.asyncio
-async def test_handle_prompt_input(mock_bot, monkeypatch):
+async def test_handle_prompt_input(mock_bot, monkeypatch, fake_redis):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -474,39 +493,45 @@ async def test_handle_prompt_input(mock_bot, monkeypatch):
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {"panel_chat_id": -100456}
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
     monkeypatch.setattr(
         "src.bot.handlers.admin.keyboards.get_flow_control_stats",
         AsyncMock(return_value={"sem_in_use": 0, "daily_used": 0}),
     )
 
-    await handle_prompt_input(message, mock_state, mock_session, chat_repo=mock_repo)
+    await handle_prompt_input(
+        message, mock_state, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
+    )
 
     mock_repo.update_system_prompt.assert_called_once_with(
-        mock_session, chat_id=-100456, system_prompt="你是一个专业的助手"
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-100456, system_prompt="你是一个专业的助手"
     )
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     mock_state.clear.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_cb_prompt_clear():
+async def test_cb_prompt_clear(fake_redis):
     chat = make_chat(system_prompt="旧人设")
     cb = make_callback("adm:prompt_clear:-100456")
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
+    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
 
-    await cb_prompt_clear(cb, mock_session, chat_repo=mock_repo)
+    await cb_prompt_clear(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     mock_repo.update_system_prompt.assert_called_once_with(
-        mock_session, chat_id=-100456, system_prompt=None
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-100456, system_prompt=None
     )
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -546,19 +571,19 @@ async def test_handle_config_value_input_int(mock_bot, fake_redis):
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {"panel_chat_id": -100456, "config_key": "min_message_gap"}
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     chat = make_chat()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
     await handle_config_value_input(
-        message, mock_state, mock_session, chat_repo=mock_repo, redis_client=fake_redis
+        message, mock_state, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
 
     mock_repo.update_proactive_config.assert_called_once()
     kwargs = mock_repo.update_proactive_config.call_args.kwargs
     assert kwargs["proactive_min_message_gap"] == 25
-    mock_session.commit.assert_called_once()
+    assert fake_factory.commit_count == 1
     mock_state.clear.assert_called_once()
 
 
@@ -573,7 +598,7 @@ async def test_handle_config_value_input_invalid_stays(mock_bot):
     mock_state.get_data.return_value = {"panel_chat_id": -100456, "config_key": "cooldown_utility"}
     mock_repo = AsyncMock()
 
-    await handle_config_value_input(message, mock_state, AsyncMock(), chat_repo=mock_repo)
+    await handle_config_value_input(message, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
 
     mock_repo.update_proactive_config.assert_not_called()
     mock_state.clear.assert_not_called()
@@ -589,6 +614,7 @@ async def test_handle_config_value_input_invalid_stays(mock_bot):
 async def test_proxy_chat_fsm_flow(mock_bot):
     """管理员通过面板/命令进入 FSM 代理问答的完整生命周期"""
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_state = AsyncMock()
 
     # 1. /chat 直接列出群组选择键盘（不再接受 chat_id 参数）
@@ -602,7 +628,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     mock_chat_repo.list_all_chats.return_value = [chat1]
     mock_chat_repo.get_chat.return_value = chat1
 
-    await cmd_proxy_chat(message, mock_state, mock_session, chat_repo=mock_chat_repo)
+    await cmd_proxy_chat(message, mock_state, fake_factory, chat_repo=mock_chat_repo)
     mock_bot.send_message.assert_called_once()
     assert "请选择您要进入对话上下文的目标群组" in mock_bot.send_message.call_args.kwargs["text"]
     reply_markup = mock_bot.send_message.call_args.kwargs["reply_markup"]
@@ -611,7 +637,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     # 2. 点击按钮进入 FSM 状态（先清理残留状态）
     mock_bot.send_message.reset_mock()
     cb = make_callback("proxy_chat:-100111")
-    await cb_select_proxy_chat(cb, mock_state, mock_session, chat_repo=mock_chat_repo)
+    await cb_select_proxy_chat(cb, mock_state, fake_factory, chat_repo=mock_chat_repo)
     # cmd_proxy_chat 与 cb_select_proxy_chat 各清理一次残留状态
     assert mock_state.clear.call_count == 2
     mock_state.set_state.assert_called_once_with(AdminProxyChatState.chatting)
@@ -651,18 +677,20 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     await handle_proxy_chat_message(
         message=query_msg,
         state=mock_state,
-        session=mock_session,
+        session_factory=fake_factory,
         agent_service=mock_agent,
         memory_service=mock_memory,
     )
 
-    mock_memory.build_working_memory.assert_called_once_with(
-        session=mock_session,
-        chat_id=-100111,
-        timezone_str="Asia/Shanghai",
-    )
+    mock_memory.build_working_memory.assert_called_once()
+    _wm_kwargs = mock_memory.build_working_memory.call_args.kwargs
+    assert _wm_kwargs["chat_id"] == -100111
+    assert _wm_kwargs["timezone_str"] == "Asia/Shanghai"
+    # S3：读上下文拿到的须是 factory 本次发出的读会话之一，而非写会话
+    assert _wm_kwargs["session"] in fake_factory.read_sessions
+    assert _wm_kwargs["session"] not in fake_factory.write_sessions
     mock_agent.chat.assert_called_once_with(
-        session=mock_session,
+        session_factory=fake_factory,
         chat_id=-100111,
         chat_title="独立开发者群",
         timezone_str="Asia/Shanghai",
@@ -694,6 +722,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
 async def test_proxy_chat_with_image(mock_bot):
     """管理员在私聊代理状态下发送图片"""
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {
         "target_chat_id": -100111,
@@ -726,13 +755,13 @@ async def test_proxy_chat_with_image(mock_bot):
         await handle_proxy_chat_message(
             message=query_msg,
             state=mock_state,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent,
             memory_service=mock_memory,
         )
 
     mock_agent.chat.assert_called_once_with(
-        session=mock_session,
+        session_factory=fake_factory,
         chat_id=-100111,
         chat_title="独立开发者群",
         timezone_str="Asia/Shanghai",
@@ -751,6 +780,7 @@ async def test_proxy_chat_with_image(mock_bot):
 async def test_proxy_chat_with_image_download_failure(mock_bot):
     """管理员在私聊代理状态下发图但下载失败，直接返回提示不调 Agent"""
     mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory(mock_session)
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {
         "target_chat_id": -100111,
@@ -776,7 +806,7 @@ async def test_proxy_chat_with_image_download_failure(mock_bot):
         await handle_proxy_chat_message(
             message=query_msg,
             state=mock_state,
-            session=mock_session,
+            session_factory=fake_factory,
             agent_service=mock_agent,
             memory_service=AsyncMock(),
         )
@@ -805,22 +835,26 @@ def _make_private_activate_message(args, chat_id=111):
 
 @pytest.mark.asyncio
 async def test_cmd_activate_group_private_success(fake_redis, monkeypatch):
-    mock_set_active = AsyncMock()
-    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
+    # S6：不再 whole-mock set_chat_active，改为跑真实实现并断言其提交行为：
+    # update_is_active 在 begin() 写会话内执行且事务提交，随后 Redis 缓存同步为 "1"。
+    mock_repo = AsyncMock()
+    monkeypatch.setattr("src.bot.utils.chat_status.default_chat_repo", mock_repo)
     mock_send = AsyncMock()
     monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
 
     msg, cmd = _make_private_activate_message("-100999")
     msg.bot.get_chat = AsyncMock(return_value=MagicMock(title="目标群"))
-    mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    fake_factory = FakeSessionFactory()
 
-    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+    await cmd_activate_group(msg, cmd, fake_factory, redis_client=fake_redis)
 
-    mock_set_active.assert_called_once_with(
-        fake_redis, mock_session, -100999, True, title="目标群"
+    mock_repo.update_is_active.assert_awaited_once_with(
+        fake_factory.write_sessions[0], chat_id=-100999, is_active=True, title="目标群"
     )
-    mock_session.commit.assert_called_once()
+    assert fake_factory.begin_count == 1
+    assert fake_factory.commit_count == 1
+    assert fake_factory.rollback_count == 0
+    assert fake_redis.data["tg:chat:-100999:is_active"] == "1"
     assert "已激活" in mock_send.call_args.args[2]
     assert "-100999" in mock_send.call_args.args[2]
 
@@ -833,9 +867,8 @@ async def test_cmd_activate_group_private_no_args_shows_usage(fake_redis, monkey
     monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
 
     msg, cmd = _make_private_activate_message(None)
-    mock_session = AsyncMock()
 
-    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+    await cmd_activate_group(msg, cmd, FakeSessionFactory(), redis_client=fake_redis)
 
     mock_set_active.assert_not_called()
     assert "用法" in mock_send.call_args.args[2]
@@ -849,9 +882,8 @@ async def test_cmd_activate_group_private_bad_id(fake_redis, monkeypatch):
     monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
 
     msg, cmd = _make_private_activate_message("not-a-number")
-    mock_session = AsyncMock()
 
-    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+    await cmd_activate_group(msg, cmd, FakeSessionFactory(), redis_client=fake_redis)
 
     mock_set_active.assert_not_called()
     assert "格式不正确" in mock_send.call_args.args[2]
@@ -870,10 +902,189 @@ async def test_cmd_activate_group_private_get_chat_fails(fake_redis, monkeypatch
     msg.bot.get_chat = AsyncMock(
         side_effect=TelegramBadRequest(method="getChat", message="Bad Request: chat not found")
     )
-    mock_session = AsyncMock()
+    fake_factory = FakeSessionFactory()
 
-    await cmd_activate_group(msg, cmd, mock_session, redis_client=fake_redis)
+    await cmd_activate_group(msg, cmd, fake_factory, redis_client=fake_redis)
 
     mock_set_active.assert_not_called()
-    mock_session.commit.assert_not_called()
+    assert fake_factory.commit_count == 0
     assert "无法获取该群组信息" in mock_send.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_cb_select_proxy_chat_closes_db_before_callback_answer():
+    """目标群组不存在时，必须先释放 DB 读会话再执行 callback.answer HTTP I/O"""
+    timeline: list[str] = []
+
+    class _TrackedReadCtx:
+        async def __aenter__(self):
+            timeline.append("db:enter")
+            return AsyncMock()
+
+        async def __aexit__(self, *_args):
+            timeline.append("db:exit")
+
+    factory = MagicMock()
+    factory.side_effect = lambda: _TrackedReadCtx()
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = None
+    cb = make_callback("proxy_chat:-100404")
+
+    async def _tracked_answer(*_args, **_kwargs):
+        timeline.append("cb:answer")
+
+    cb.answer.side_effect = _tracked_answer
+
+    await cb_select_proxy_chat(cb, AsyncMock(), factory, chat_repo=mock_repo)
+
+    assert timeline == ["db:enter", "db:exit", "cb:answer"]
+    # M15：除只读会话外全程未开写会话（begin 绝不能被调用）
+    factory.begin.assert_not_called()
+    cb.answer.assert_awaited_once_with("未找到该群组记录", show_alert=True)
+
+
+@pytest.mark.asyncio
+async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
+    """代理消息主链路应将自定义 chat_repo 与 llm_repo 向下游透传而非回退默认全局仓储"""
+    from cryptography.fernet import Fernet
+
+    from src.config import settings
+    from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
+    from src.services.agent_types import AgentChatResponse
+    from src.services.billing import LLMCallUsage
+    from src.services.llm_config import encrypt_api_key
+
+    # M15：走真实配置解析路径（不注入 agent_service），注入的 chat_repo 才会被
+    # 用于解析按群 LLM 配置；否则 get_llm_config 根本不会被调用，断言无意义
+    monkeypatch.setattr(
+        settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode()
+    )
+    prov = LLMProvider(
+        id=1, name="DeepSeek", api_base="https://api.deepseek.com/v1",
+        api_key_enc=encrypt_api_key("sk-test"),
+    )
+    mdl = LLMModel(
+        id=10, provider_id=1, model_key="deepseek-chat", display_name="DeepSeek-V3",
+        supports_vision=False, supports_reasoning=False,
+        input_price_per_m=2000.0, cached_input_price_per_m=500.0, output_price_per_m=8000.0,
+    )
+    mdl.provider = prov
+    chat_cfg = ChatLLMConfig(chat_id=-100111, main_model_id=10)
+    chat_cfg.main_model = mdl
+
+    async def _get_llm_config(session, chat_id):
+        return chat_cfg if chat_id == -100111 else None
+
+    fake_factory = FakeSessionFactory()
+    mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_llm_config = AsyncMock(side_effect=_get_llm_config)
+    mock_llm_repo = AsyncMock()
+    mock_memory = AsyncMock()
+    mock_memory.build_working_memory.return_value = []
+    mock_agent = AsyncMock()
+    mock_agent.chat.return_value = AgentChatResponse(
+        "代理回答完成",
+        total_credits=1.2,
+        usage_records=[
+            LLMCallUsage(
+                provider_name="DeepSeek",
+                model_key="deepseek-chat",
+                prompt_tokens=80,
+                cached_tokens=0,
+                completion_tokens=20,
+                credits_cost=1.2,
+            )
+        ],
+    )
+    mock_state = AsyncMock()
+    mock_state.get_data.return_value = {
+        "target_chat_id": -100111,
+        "target_chat_title": "Test Group",
+        "timezone": "Asia/Shanghai",
+        "custom_prompt": None,
+    }
+    mock_bot = AsyncMock()
+    mock_bot.get_me.return_value = MagicMock(full_name="Bot", username="test_bot")
+    query_msg = MagicMock(
+        bot=mock_bot,
+        chat=MagicMock(id=888),
+        message_id=205,
+        text="总结今天",
+        caption=None,
+        photo=None,
+        from_user=MagicMock(id=1, full_name="Admin", username="admin"),
+    )
+
+    with (
+        patch("src.bot.handlers.admin.proxy._keep_typing_alive", new=AsyncMock()),
+        patch(
+            "src.bot.handlers.admin.proxy.build_agent_service",
+            return_value=(mock_agent, False),
+        ),
+    ):
+        await handle_proxy_chat_message(
+            message=query_msg,
+            state=mock_state,
+            session_factory=fake_factory,
+            agent_service=None,
+            memory_service=mock_memory,
+            chat_repo=mock_chat_repo,
+            llm_repo=mock_llm_repo,
+        )
+
+    # M15：注入的 chat_repo 必须真被用于配置解析（单群 + 全局各查一次），
+    # 且查的是本次发出的读会话——实现若忽略传入的 chat_repo 回退默认仓储即变红
+    assert mock_chat_repo.get_llm_config.await_count == 2
+    assert mock_chat_repo.get_llm_config.call_args_list[0].args[1] == -100111
+    assert mock_chat_repo.get_llm_config.call_args_list[1].args[1] == 0
+    assert mock_chat_repo.get_llm_config.call_args_list[0].args[0] in fake_factory.read_sessions
+    # M15：mock_agent.chat 的参数全量断言
+    mock_agent.chat.assert_awaited_once_with(
+        session_factory=fake_factory,
+        chat_id=-100111,
+        chat_title="Test Group",
+        timezone_str="Asia/Shanghai",
+        user_query="总结今天",
+        recent_context=[],
+        custom_system_prompt=None,
+        sender_name="Admin",
+        bot_name="Bot",
+        image_data_url=None,
+    )
+    mock_llm_repo.record_usage.assert_awaited_once()
+    assert mock_llm_repo.record_usage.call_args.kwargs["scene"] == "admin_proxy"
+    assert fake_factory.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_chat_status_ttl_and_redis_write_failure_clears_stale_key(fake_redis):
+    """状态缓存写回设置 TTL，跳过空 pipeline，且写失败时删除旧键防脏读"""
+    from src.bot.utils.chat_status import (
+        CHAT_CACHE_TTL_SECONDS,
+        set_chat_active,
+        set_chat_assigned_bot_id,
+        set_chat_proactive_config,
+    )
+
+    mock_repo = AsyncMock()
+    factory = FakeSessionFactory()
+
+    await set_chat_active(fake_redis, factory, -1001, True, title=None, chat_repo=mock_repo)
+    assert fake_redis.ttls["tg:chat:-1001:is_active"] == CHAT_CACHE_TTL_SECONDS
+
+    # 无缓存字段更新时不应触发空 pipeline 执行
+    with patch.object(fake_redis, "pipeline") as mock_pipe:
+        await set_chat_proactive_config(
+            fake_redis, factory, -1001, chat_repo=mock_repo, proactive_cooldown_utility=900
+        )
+        mock_pipe.assert_not_called()
+
+    # 缓存写入异常时尽力删除旧缓存键而不阻断返回
+    fake_redis.data["tg:chat:-1001:bot_id"] = "999"
+
+    async def _boom_set(*_args, **_kwargs):
+        raise RuntimeError("redis down")
+
+    fake_redis.set = _boom_set  # type: ignore[method-assign]
+    await set_chat_assigned_bot_id(fake_redis, factory, -1001, 1002, chat_repo=mock_repo)
+    assert "tg:chat:-1001:bot_id" not in fake_redis.data

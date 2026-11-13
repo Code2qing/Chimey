@@ -42,7 +42,7 @@ def _get_fernet() -> Fernet:
     try:
         return Fernet(key.encode())
     except Exception as exc:
-        raise LLMConfigValidationError(f"LLM_CONFIG_ENCRYPTION_KEY 非法：{exc}")
+        raise LLMConfigValidationError(f"LLM_CONFIG_ENCRYPTION_KEY 非法：{exc}") from exc
 
 
 def check_encryption_key() -> str | None:

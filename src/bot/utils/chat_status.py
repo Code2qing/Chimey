@@ -3,183 +3,225 @@ from collections.abc import Callable
 from typing import Any
 
 import redis.asyncio as aioredis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.repositories import chat_repo as default_chat_repo
-from src.db.session import async_session_factory
+from src.db.session import SessionFactory, async_session_factory
 
 logger = logging.getLogger("memoflow.chat_status")
+
+CHAT_CACHE_TTL_SECONDS = 3600
+
+
+async def _read_redis_str(redis_client: aioredis.Redis, cache_key: str) -> str | None:
+    """安全读取 Redis 字符串值，失败或未命中时返回 None"""
+    try:
+        cached = await redis_client.get(cache_key)
+    except Exception:
+        return None
+    if cached is None:
+        return None
+    return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+
+
+async def _write_redis_str(redis_client: aioredis.Redis, cache_key: str, value: str) -> None:
+    """安全回填 Redis 缓存（带 TTL），容忍缓存写入失败"""
+    try:
+        await redis_client.set(cache_key, value, ex=CHAT_CACHE_TTL_SECONDS)
+    except Exception:
+        pass
+
+
+async def sync_redis_cache_value(
+    redis_client: aioredis.Redis, cache_key: str, value: str | None
+) -> None:
+    """事务提交后同步状态缓存（带 TTL）；写入失败时尽力删除旧缓存防脏读。"""
+    try:
+        if value is not None:
+            await redis_client.set(cache_key, value, ex=CHAT_CACHE_TTL_SECONDS)
+        else:
+            await redis_client.delete(cache_key)
+    except Exception as exc:
+        logger.warning("同步群状态 Redis 缓存失败 (%s): %s", cache_key, exc)
+        try:
+            await redis_client.delete(cache_key)
+        except Exception:
+            pass
+
+
+async def _load_chat_field_from_db(
+    chat_id: int,
+    extractor: Callable[[Any], str],
+    session_factory: SessionFactory | None,
+) -> str | None:
+    """开启短只读会话查询 Chat 并提取字符串属性，失败返回 None"""
+    factory = session_factory or async_session_factory
+    try:
+        async with factory() as session:
+            chat = await default_chat_repo.get_chat(session, chat_id)
+            return extractor(chat)
+    except Exception:
+        return None
+
+
+async def _get_cached_or_db_str(
+    redis_client: aioredis.Redis,
+    cache_key: str,
+    chat_id: int,
+    default: str,
+    extractor: Callable[[Any], str],
+    session_factory: SessionFactory | None,
+) -> str:
+    """优先读 Redis，未命中则开短会话查 DB 并在关闭会话后回填缓存"""
+    cached = await _read_redis_str(redis_client, cache_key)
+    if cached is not None:
+        return cached
+    loaded = await _load_chat_field_from_db(chat_id, extractor, session_factory)
+    if loaded is None:
+        return default
+    await _write_redis_str(redis_client, cache_key, loaded)
+    return loaded
 
 
 async def is_chat_active(
     redis_client: aioredis.Redis,
     chat_id: int,
-    session: AsyncSession | None = None,
+    session_factory: SessionFactory | None = None,
 ) -> bool:
     """检查群组是否激活（优先读取 Redis 缓存，未命中回源 DB 并回填缓存）"""
-    cache_key = f"tg:chat:{chat_id}:is_active"
-    try:
-        cached = await redis_client.get(cache_key)
-        if cached is not None:
-            if isinstance(cached, bytes):
-                cached = cached.decode("utf-8")
-            return cached in ("1", "true", "True")
-    except Exception:
-        pass
-
-    # Cache miss: 回源 DB
-    if session is not None:
-        try:
-            chat = await default_chat_repo.get_chat(session, chat_id)
-            active = chat.is_active if chat else False
-            try:
-                await redis_client.set(cache_key, "1" if active else "0")
-            except Exception:
-                pass
-            return active
-        except Exception:
-            return False
-
-    try:
-        async with async_session_factory() as local_session:
-            chat = await default_chat_repo.get_chat(local_session, chat_id)
-            active = chat.is_active if chat else False
-            try:
-                await redis_client.set(cache_key, "1" if active else "0")
-            except Exception:
-                pass
-            return active
-    except Exception:
-        return False
+    val = await _get_cached_or_db_str(
+        redis_client,
+        f"tg:chat:{chat_id}:is_active",
+        chat_id,
+        "0",
+        lambda chat: "1" if (chat and chat.is_active) else "0",
+        session_factory,
+    )
+    return val in ("1", "true", "True")
 
 
 async def set_chat_active(
     redis_client: aioredis.Redis,
-    session: AsyncSession,
+    session_factory: SessionFactory | None,
     chat_id: int,
     is_active: bool,
-    title: str = "Telegram Group",
+    title: str | None = "Telegram Group",
+    chat_repo: Any | None = None,
 ) -> None:
-    """更新群组激活状态并同步写入 Redis 缓存"""
-    await default_chat_repo.update_is_active(
-        session, chat_id=chat_id, is_active=is_active, title=title
+    """更新群组激活状态并在事务提交后同步写入 Redis 缓存"""
+    factory = session_factory or async_session_factory
+    repo = chat_repo or default_chat_repo
+    async with factory.begin() as session:
+        if title is None:
+            await repo.update_is_active(session, chat_id=chat_id, is_active=is_active)
+        else:
+            await repo.update_is_active(session, chat_id=chat_id, is_active=is_active, title=title)
+    await sync_redis_cache_value(
+        redis_client, f"tg:chat:{chat_id}:is_active", "1" if is_active else "0"
     )
-    cache_key = f"tg:chat:{chat_id}:is_active"
-    await redis_client.set(cache_key, "1" if is_active else "0")
+
+
+async def set_chat_ingestion_source(
+    redis_client: aioredis.Redis,
+    session_factory: SessionFactory | None,
+    chat_id: int,
+    source: str,
+    chat_repo: Any | None = None,
+) -> None:
+    """更新群组消息导入源并在事务提交后同步写入 Redis 缓存"""
+    factory = session_factory or async_session_factory
+    repo = chat_repo or default_chat_repo
+    async with factory.begin() as session:
+        await repo.update_ingestion_source(session, chat_id=chat_id, source=source)
+    await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:source", source)
 
 
 async def is_chat_proactive_enabled(
     redis_client: aioredis.Redis,
     chat_id: int,
-    session: AsyncSession | None = None,
+    session_factory: SessionFactory | None = None,
 ) -> bool:
     """检查群组是否开启了主动交互功能 (优先读取 Redis，缓存未命中回源 DB)"""
-    cache_key = f"tg:chat:{chat_id}:proactive_enabled"
-    try:
-        cached = await redis_client.get(cache_key)
-        if cached is not None:
-            if isinstance(cached, bytes):
-                cached = cached.decode("utf-8")
-            return cached in ("1", "true", "True")
-    except Exception:
-        pass
-
-    if session is not None:
-        try:
-            chat = await default_chat_repo.get_chat(session, chat_id)
-            enabled = chat.proactive_enabled if chat else False
-            try:
-                await redis_client.set(cache_key, "1" if enabled else "0")
-            except Exception:
-                pass
-            return enabled
-        except Exception:
-            return False
-
-    try:
-        async with async_session_factory() as local_session:
-            chat = await default_chat_repo.get_chat(local_session, chat_id)
-            enabled = chat.proactive_enabled if chat else False
-            try:
-                await redis_client.set(cache_key, "1" if enabled else "0")
-            except Exception:
-                pass
-            return enabled
-    except Exception:
-        return False
+    val = await _get_cached_or_db_str(
+        redis_client,
+        f"tg:chat:{chat_id}:proactive_enabled",
+        chat_id,
+        "0",
+        lambda chat: "1" if (chat and chat.proactive_enabled) else "0",
+        session_factory,
+    )
+    return val in ("1", "true", "True")
 
 
 async def get_chat_proactive_mode(
     redis_client: aioredis.Redis,
     chat_id: int,
-    session: AsyncSession | None = None,
+    session_factory: SessionFactory | None = None,
 ) -> str:
     """获取群组主动交互工作模式 (all, utility_only, banter_only)"""
-    cache_key = f"tg:chat:{chat_id}:proactive_mode"
-    try:
-        cached = await redis_client.get(cache_key)
-        if cached is not None:
-            return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
-    except Exception:
-        pass
+    return await _get_cached_or_db_str(
+        redis_client,
+        f"tg:chat:{chat_id}:proactive_mode",
+        chat_id,
+        "all",
+        lambda chat: chat.proactive_mode if chat else "all",
+        session_factory,
+    )
 
-    if session is not None:
+
+async def _sync_redis_cache_batch(
+    redis_client: aioredis.Redis, chat_id: int, updates: dict[str, str]
+) -> None:
+    """批量写入带 TTL 的群状态缓存；失败时尽力清理对应旧键防脏读。"""
+    if not updates:
+        return
+    try:
+        pipe = redis_client.pipeline()
+        for k, v in updates.items():
+            pipe.set(k, v, ex=CHAT_CACHE_TTL_SECONDS)
+        await pipe.execute()
+    except Exception as exc:
+        logger.warning("同步主动交互 Redis 缓存失败 (chat=%s): %s", chat_id, exc)
         try:
-            chat = await default_chat_repo.get_chat(session, chat_id)
-            mode = chat.proactive_mode if chat else "all"
-            try:
-                await redis_client.set(cache_key, mode)
-            except Exception:
-                pass
-            return mode
+            await redis_client.delete(*updates.keys())
         except Exception:
-            return "all"
-
-    try:
-        async with async_session_factory() as local_session:
-            chat = await default_chat_repo.get_chat(local_session, chat_id)
-            mode = chat.proactive_mode if chat else "all"
-            try:
-                await redis_client.set(cache_key, mode)
-            except Exception:
-                pass
-            return mode
-    except Exception:
-        return "all"
+            pass
 
 
 async def set_chat_proactive_config(
     redis_client: aioredis.Redis,
-    session: AsyncSession,
+    session_factory: SessionFactory | None,
     chat_id: int,
     title: str = "Telegram Group",
     chat_repo: Any | None = None,
+    reset_neg_feedback: bool = False,
     **kwargs: Any,
 ) -> None:
-    """更新群组主动交互配置并同步刷新 Redis 缓存"""
+    """更新群组主动交互配置并在事务提交后同步刷新 Redis 缓存"""
+    factory = session_factory or async_session_factory
     repo = chat_repo or default_chat_repo
-    await repo.update_proactive_config(session, chat_id=chat_id, title=title, **kwargs)
-    pipe = redis_client.pipeline()
+    async with factory.begin() as session:
+        if reset_neg_feedback:
+            await repo.reset_negative_feedback(session, chat_id)
+        await repo.update_proactive_config(session, chat_id=chat_id, title=title, **kwargs)
+    updates: dict[str, str] = {}
     if "proactive_enabled" in kwargs:
-        pipe.set(
-            f"tg:chat:{chat_id}:proactive_enabled",
-            "1" if kwargs["proactive_enabled"] else "0",
+        updates[f"tg:chat:{chat_id}:proactive_enabled"] = (
+            "1" if kwargs["proactive_enabled"] else "0"
         )
     if "proactive_mode" in kwargs:
-        pipe.set(f"tg:chat:{chat_id}:proactive_mode", str(kwargs["proactive_mode"]))
-    await pipe.execute()
+        updates[f"tg:chat:{chat_id}:proactive_mode"] = str(kwargs["proactive_mode"])
+    await _sync_redis_cache_batch(redis_client, chat_id, updates)
 
 
 async def _query_chat_bot_id_from_db(
-    chat_id: int, session: AsyncSession | None = None
+    chat_id: int,
+    session_factory: SessionFactory | None = None,
 ) -> int | None:
     """从数据库查询指定群组绑定的 bot_id"""
+    factory = session_factory or async_session_factory
     try:
-        if session is not None:
+        async with factory() as session:
             chat = await default_chat_repo.get_chat(session, chat_id)
-            return chat.bot_id if chat else None
-        async with async_session_factory() as local_session:
-            chat = await default_chat_repo.get_chat(local_session, chat_id)
             return chat.bot_id if chat else None
     except Exception:
         return None
@@ -189,87 +231,107 @@ async def _persist_chat_bot_id(
     chat_id: int,
     bot_id: int,
     title: str = "Telegram Group",
-    session: AsyncSession | None = None,
+    session_factory: SessionFactory | None = None,
 ) -> None:
-    """持久化群组绑定关系至数据库，失败时安全回滚当前 Session"""
+    """持久化群组绑定关系至数据库，使用独立短写事务并在失败时自动回滚"""
+    factory = session_factory or async_session_factory
     try:
-        if session is not None:
+        async with factory.begin() as session:
             await default_chat_repo.update_bot_id(session, chat_id, bot_id, title=title)
-            await session.commit()
-            return
-        async with async_session_factory() as local_session:
-            await default_chat_repo.update_bot_id(local_session, chat_id, bot_id, title=title)
-            await local_session.commit()
     except Exception as e:
         logger.warning("持久化群组绑定关系失败 (chat_id: %s, bot_id: %s): %s", chat_id, bot_id, e)
-        if session is not None:
-            try:
-                await session.rollback()
-            except Exception:
-                pass
+
+
+async def _read_valid_cached_bot_id(
+    redis_client: aioredis.Redis,
+    cache_key: str,
+    is_active_fn: Callable[[int], bool] | None,
+) -> int | None:
+    """读取并校验 Redis 缓存中的负责 Bot ID；失效时自动清退旧键"""
+    val = await _read_redis_str(redis_client, cache_key)
+    if val is None or not val.isdigit():
+        return None
+    bid = int(val)
+    if is_active_fn is None or is_active_fn(bid):
+        return bid
+    try:
+        await redis_client.delete(cache_key)
+    except Exception:
+        pass
+    return None
+
+
+async def _elect_bot_via_redis(
+    redis_client: aioredis.Redis,
+    cache_key: str,
+    chat_id: int,
+    current_bot_id: int,
+    title: str,
+    session_factory: SessionFactory | None,
+    is_active_fn: Callable[[int], bool] | None,
+) -> int:
+    """通过 Redis SETNX 原子竞选主负责 Bot 并异步写透 DB"""
+    try:
+        won = await redis_client.set(
+            cache_key, str(current_bot_id), nx=True, ex=CHAT_CACHE_TTL_SECONDS
+        )
+        if won:
+            await _persist_chat_bot_id(chat_id, current_bot_id, title, session_factory)
+            return current_bot_id
+        winner = await _read_redis_str(redis_client, cache_key)
+        if winner and winner.isdigit():
+            bid = int(winner)
+            if is_active_fn is None or is_active_fn(bid):
+                return bid
+    except Exception:
+        pass
+    return current_bot_id
 
 
 async def get_or_elect_chat_bot(
     redis_client: aioredis.Redis,
     chat_id: int,
     current_bot_id: int,
-    session: AsyncSession | None = None,
+    session_factory: SessionFactory | None = None,
     title: str = "Telegram Group",
     is_active_fn: Callable[[int], bool] | None = None,
 ) -> int:
     """获取负责该群的 Bot ID；若尚未分配或已分配 Bot 失效，通过 SETNX 原子竞选并写透 DB"""
     cache_key = f"tg:chat:{chat_id}:bot_id"
-    try:
-        cached = await redis_client.get(cache_key)
-        if cached is not None:
-            val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
-            if val.isdigit():
-                bid = int(val)
-                if is_active_fn is None or is_active_fn(bid):
-                    return bid
-                await redis_client.delete(cache_key)
-    except Exception:
-        pass
+    cached_bid = await _read_valid_cached_bot_id(redis_client, cache_key, is_active_fn)
+    if cached_bid is not None:
+        return cached_bid
 
-    db_bot_id = await _query_chat_bot_id_from_db(chat_id, session)
-    if db_bot_id is not None:
-        if is_active_fn is None or is_active_fn(db_bot_id):
-            try:
-                await redis_client.set(cache_key, str(db_bot_id))
-            except Exception:
-                pass
-            return db_bot_id
+    db_bot_id = await _query_chat_bot_id_from_db(chat_id, session_factory)
+    if db_bot_id is not None and (is_active_fn is None or is_active_fn(db_bot_id)):
+        await _write_redis_str(redis_client, cache_key, str(db_bot_id))
+        return db_bot_id
 
-    # 全新群组或失效重选：通过 SETNX 原子竞选确立主负责 Bot，杜绝双 Bot 争抢
-    try:
-        won = await redis_client.set(cache_key, str(current_bot_id), nx=True)
-        if won:
-            await _persist_chat_bot_id(chat_id, current_bot_id, title, session)
-            return current_bot_id
-        winner = await redis_client.get(cache_key)
-        if winner is not None:
-            val = winner.decode("utf-8") if isinstance(winner, bytes) else str(winner)
-            if val.isdigit():
-                bid = int(val)
-                if is_active_fn is None or is_active_fn(bid):
-                    return bid
-    except Exception:
-        pass
-
-    return current_bot_id
+    return await _elect_bot_via_redis(
+        redis_client,
+        cache_key,
+        chat_id,
+        current_bot_id,
+        title,
+        session_factory,
+        is_active_fn,
+    )
 
 
 async def set_chat_assigned_bot_id(
     redis_client: aioredis.Redis,
-    session: AsyncSession,
+    session_factory: SessionFactory | None,
     chat_id: int,
     bot_id: int | None,
     title: str = "Telegram Group",
+    chat_repo: Any | None = None,
 ) -> None:
-    """设置群组绑定的 Bot ID 并刷新 Redis 缓存"""
-    await default_chat_repo.update_bot_id(session, chat_id=chat_id, bot_id=bot_id, title=title)
+    """设置群组绑定的 Bot ID 并在事务提交后刷新 Redis 缓存"""
+    factory = session_factory or async_session_factory
+    repo = chat_repo or default_chat_repo
+    async with factory.begin() as session:
+        await repo.update_bot_id(
+            session, chat_id=chat_id, bot_id=bot_id, title=title
+        )
     cache_key = f"tg:chat:{chat_id}:bot_id"
-    if bot_id is not None:
-        await redis_client.set(cache_key, str(bot_id))
-    else:
-        await redis_client.delete(cache_key)
+    await sync_redis_cache_value(redis_client, cache_key, str(bot_id) if bot_id is not None else None)

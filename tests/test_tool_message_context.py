@@ -9,6 +9,7 @@ from src.services.tools import (
     dispatch_tool_call,
     exec_get_message_context,
 )
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -200,12 +201,13 @@ async def test_exec_get_message_context_delegation():
 async def test_dispatch_tool_call_get_message_context_parameter_variations():
     """测试 dispatch_tool_call 调用 get_message_context 时的多形态参数解析与安全沙箱"""
     mock_session = AsyncMock()
+    factory = FakeSessionFactory(mock_session)
     mock_repo = AsyncMock()
     mock_repo.get_message_context.return_value = {"ok": True}
 
     # 1. 显式 before_limit 与 after_limit
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": 100, "before_limit": 7, "after_limit": 8},
@@ -218,7 +220,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
 
     # 2. 别名 before / after 与字符串 message_id
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": "105", "before": "3", "after": "4"},
@@ -231,7 +233,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
 
     # 3. 单一 limit 同时应用于前后
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": 108, "limit": 6},
@@ -245,7 +247,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     # 4. 非法 message_id (非数字或非正整数) 返回错误且不调数据库
     mock_repo.reset_mock()
     err_res = await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": "not_a_number"},
@@ -255,7 +257,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     mock_repo.get_message_context.assert_not_called()
 
     err_res_zero = await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": 0},
@@ -267,7 +269,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
     # 5. 跨群伪造 chat_id 沙箱防御测试
     fake_args = {"chat_id": 999999, "message_id": 110}
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args=fake_args,
@@ -279,7 +281,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
 
     # 6. 显式传入 0 确保不会因 falsy 判断错误退化为 fallback_limit
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": 115, "before_limit": 0, "after_limit": 8},
@@ -291,7 +293,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
 
     # 7. 传入 limit=0 确保前后均为 0
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={"message_id": 116, "limit": 0},
@@ -303,7 +305,7 @@ async def test_dispatch_tool_call_get_message_context_parameter_variations():
 
     # 8. 当 before_limit 为 None 时支持回退到别名 before (M3 修复验证)
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=factory,
         chat_id=123,
         func_name="get_message_context",
         args={
@@ -366,7 +368,7 @@ async def test_dispatch_tool_call_zero_limit_preservation():
     mock_user_repo = AsyncMock()
 
     await dispatch_tool_call(
-        session=mock_session,
+        session_factory=FakeSessionFactory(mock_session),
         chat_id=123,
         func_name="search_chat_history",
         args={

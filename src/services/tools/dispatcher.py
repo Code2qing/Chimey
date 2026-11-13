@@ -1,21 +1,18 @@
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from src.config import settings
 from src.db.repositories import (
     MessageRepository,
     UserRepository,
 )
+from src.db.session import SessionFactory, async_session_factory
 from src.services.search import HybridSearchService
 from src.services.tools.history import (
     exec_count_messages_or_events,
     exec_get_message_context,
     exec_search_chat_history,
 )
-from src.services.tools.memory import (
-    exec_search_episodic_memory,
-)
+from src.services.tools.memory import exec_search_episodic_memory_uow
 from src.services.tools.web_search import WebSearchService, exec_web_search
 
 
@@ -27,7 +24,7 @@ def _parse_int(val: Any, default: int | None = None) -> int | None:
 
 
 async def _handle_search_chat_history(
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
@@ -37,63 +34,59 @@ async def _handle_search_chat_history(
     raw_limit = _parse_int(args.get("limit"))
     limit_val = 50 if raw_limit is None else raw_limit
     order_val = str(args.get("order") or args.get("sort_order") or "asc").strip().lower()
-    return await exec_search_chat_history(
-        session=session,
-        chat_id=chat_id,
-        start_time=args.get("start_time", ""),
-        end_time=args.get("end_time", ""),
-        speaker_name=args.get("speaker_name"),
-        keywords=args.get("keywords"),
-        limit=limit_val,
-        order=order_val,
-        after_message_id=_parse_int(args.get("after_message_id")),
-        before_message_id=_parse_int(args.get("before_message_id")),
-        timezone_str=timezone_str,
-        message_repo=message_repo,
-        user_repo=user_repo,
-    )
+    async with session_factory() as session:
+        return await exec_search_chat_history(
+            session=session,
+            chat_id=chat_id,
+            start_time=args.get("start_time", ""),
+            end_time=args.get("end_time", ""),
+            speaker_name=args.get("speaker_name"),
+            keywords=args.get("keywords"),
+            limit=limit_val,
+            order=order_val,
+            after_message_id=_parse_int(args.get("after_message_id")),
+            before_message_id=_parse_int(args.get("before_message_id")),
+            timezone_str=timezone_str,
+            message_repo=message_repo,
+            user_repo=user_repo,
+        )
 
 
 async def _handle_get_message_context(
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
     message_repo: MessageRepository | None,
 ) -> dict[str, Any]:
-    raw_id = args.get("message_id")
-    message_id = _parse_int(raw_id)
+    message_id = _parse_int(args.get("message_id"))
     if message_id is None or message_id <= 0:
         return {"error": "Invalid or missing message_id parameter. Must be a positive integer."}
 
     raw_limit = _parse_int(args.get("limit"))
     fallback_limit = 5 if raw_limit is None else raw_limit
-    raw_before = args.get("before_limit")
-    if raw_before is None:
-        raw_before = args.get("before")
-    raw_after = args.get("after_limit")
-    if raw_after is None:
-        raw_after = args.get("after")
+    raw_before = args.get("before_limit") if args.get("before_limit") is not None else args.get("before")
+    raw_after = args.get("after_limit") if args.get("after_limit") is not None else args.get("after")
 
     parsed_before = _parse_int(raw_before)
     before_limit = fallback_limit if parsed_before is None else parsed_before
-
     parsed_after = _parse_int(raw_after)
     after_limit = fallback_limit if parsed_after is None else parsed_after
 
-    return await exec_get_message_context(
-        session=session,
-        chat_id=chat_id,
-        message_id=message_id,
-        before_limit=before_limit,
-        after_limit=after_limit,
-        timezone_str=timezone_str,
-        message_repo=message_repo,
-    )
+    async with session_factory() as session:
+        return await exec_get_message_context(
+            session=session,
+            chat_id=chat_id,
+            message_id=message_id,
+            before_limit=before_limit,
+            after_limit=after_limit,
+            timezone_str=timezone_str,
+            message_repo=message_repo,
+        )
 
 
 async def _handle_count_messages_or_events(
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
@@ -102,17 +95,18 @@ async def _handle_count_messages_or_events(
 ) -> dict[str, Any]:
     raw_kw = args.get("keywords", [])
     keywords = [raw_kw] if isinstance(raw_kw, str) else list(raw_kw)
-    return await exec_count_messages_or_events(
-        session=session,
-        chat_id=chat_id,
-        start_time=args.get("start_time", ""),
-        end_time=args.get("end_time", ""),
-        keywords=keywords,
-        speaker_name=args.get("speaker_name"),
-        timezone_str=timezone_str,
-        message_repo=message_repo,
-        user_repo=user_repo,
-    )
+    async with session_factory() as session:
+        return await exec_count_messages_or_events(
+            session=session,
+            chat_id=chat_id,
+            start_time=args.get("start_time", ""),
+            end_time=args.get("end_time", ""),
+            keywords=keywords,
+            speaker_name=args.get("speaker_name"),
+            timezone_str=timezone_str,
+            message_repo=message_repo,
+            user_repo=user_repo,
+        )
 
 
 async def _handle_web_search(
@@ -132,7 +126,7 @@ async def _handle_web_search(
 
 
 async def dispatch_tool_call(
-    session: AsyncSession,
+    session_factory: SessionFactory | None,
     chat_id: int,
     func_name: str,
     args: dict[str, Any],
@@ -142,34 +136,24 @@ async def dispatch_tool_call(
     message_repo: MessageRepository | None = None,
     user_repo: UserRepository | None = None,
 ) -> Any:
-    """工具调度中心（数据安全沙箱：强制后端绑定 chat_id 与 timezone_str，严禁模型传参越权跨群）"""
+    """工具调度中心（每个 DB 工具独立短只读会话，外部 HTTP 与工具调用不占连接）"""
     args.pop("chat_id", None)
-
-    if func_name == "search_chat_history":
-        return await _handle_search_chat_history(
-            session, chat_id, args, timezone_str, message_repo, user_repo
-        )
-    if func_name == "get_message_context":
-        return await _handle_get_message_context(session, chat_id, args, timezone_str, message_repo)
-    if func_name == "count_messages_or_events":
-        return await _handle_count_messages_or_events(
-            session, chat_id, args, timezone_str, message_repo, user_repo
-        )
-    if func_name == "search_episodic_memory":
-        raw_limit = _parse_int(args.get("limit"))
-        limit_val = 5 if raw_limit is None else raw_limit
-        return await exec_search_episodic_memory(
-            session=session,
-            chat_id=chat_id,
-            query=args.get("query", ""),
-            speaker_name=args.get("speaker_name"),
-            start_time=args.get("start_time"),
-            end_time=args.get("end_time"),
-            limit=limit_val,
-            timezone_str=timezone_str,
-            search_service=search_service,
-            user_repo=user_repo,
-        )
     if func_name == "web_search":
         return await _handle_web_search(args, web_search_service)
+
+    factory = session_factory or async_session_factory
+    if func_name == "search_chat_history":
+        return await _handle_search_chat_history(factory, chat_id, args, timezone_str, message_repo, user_repo)
+    if func_name == "get_message_context":
+        return await _handle_get_message_context(factory, chat_id, args, timezone_str, message_repo)
+    if func_name == "count_messages_or_events":
+        return await _handle_count_messages_or_events(factory, chat_id, args, timezone_str, message_repo, user_repo)
+    if func_name == "search_episodic_memory":
+        raw_limit = _parse_int(args.get("limit"))
+        return await exec_search_episodic_memory_uow(
+            session_factory=factory, chat_id=chat_id, query=args.get("query", ""),
+            speaker_name=args.get("speaker_name"), start_time=args.get("start_time"),
+            end_time=args.get("end_time"), limit=5 if raw_limit is None else raw_limit,
+            timezone_str=timezone_str, search_service=search_service, user_repo=user_repo,
+        )
     return {"error": f"Unknown tool: {func_name}"}

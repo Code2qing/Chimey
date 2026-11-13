@@ -1,5 +1,3 @@
-from collections.abc import AsyncGenerator
-
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -10,6 +8,8 @@ from sqlalchemy.ext.asyncio import (
 from src.config import settings
 from src.db.models import Base
 
+type SessionFactory = async_sessionmaker[AsyncSession]
+
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
@@ -18,18 +18,13 @@ engine = create_async_engine(
     max_overflow=20,
 )
 
-async_session_factory = async_sessionmaker(
+async_session_factory: SessionFactory = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
     expire_on_commit=False,
     autocommit=False,
     autoflush=False,
 )
-
-
-async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
-    async with async_session_factory() as session:
-        yield session
 
 
 async def init_db() -> None:

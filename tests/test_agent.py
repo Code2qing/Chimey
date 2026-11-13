@@ -3,11 +3,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.agent import AgentService
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
 async def test_agent_early_exit_without_tools():
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     # 模拟 LiteLLM 一次性直接返回文本回复，不触发工具调用
     choice_mock = MagicMock()
@@ -20,7 +21,7 @@ async def test_agent_early_exit_without_tools():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -45,7 +46,7 @@ async def test_agent_early_exit_without_tools():
 @pytest.mark.asyncio
 async def test_agent_sender_identity_prefix():
     """测试当前提问消息是否正确拼接了时间戳、发送人姓名、用户名与不可变 User ID"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
@@ -56,7 +57,7 @@ async def test_agent_sender_identity_prefix():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -75,7 +76,7 @@ async def test_agent_sender_identity_prefix():
 @pytest.mark.asyncio
 async def test_agent_message_id_and_reply_pointer():
     """测试提问消息注入 [message_id: ...] 与 [reply_to: ...] 指针"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
@@ -86,7 +87,7 @@ async def test_agent_message_id_and_reply_pointer():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -112,7 +113,7 @@ async def test_agent_message_id_and_reply_pointer():
 
 @pytest.mark.asyncio
 async def test_agent_react_tool_calling_loop():
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     # 轮次 1：LLM 生成 tool_calls 要求执行 search_chat_history
     tool_call_mock = MagicMock()
@@ -146,7 +147,7 @@ async def test_agent_react_tool_calling_loop():
         ) as mock_dispatch:
             agent = AgentService()
             reply = await agent.chat(
-                session=mock_session,
+                session_factory=session_factory,
                 chat_id=123,
                 chat_title="Test Chat",
                 timezone_str="Asia/Shanghai",
@@ -168,7 +169,7 @@ async def test_agent_react_tool_calling_loop():
 @pytest.mark.asyncio
 async def test_agent_tool_error_resilience():
     """容灾测试：当工具执行中途抛出异常时，Agent 沙箱捕获错误并不崩溃，允许模型继续总结回复"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     tool_call_mock = MagicMock()
     tool_call_mock.id = "call_err"
@@ -197,7 +198,7 @@ async def test_agent_tool_error_resilience():
         ):
             agent = AgentService()
             reply = await agent.chat(
-                session=mock_session,
+                session_factory=session_factory,
                 chat_id=123,
                 chat_title="Test Chat",
                 timezone_str="Asia/Shanghai",
@@ -211,7 +212,7 @@ async def test_agent_tool_error_resilience():
 @pytest.mark.asyncio
 async def test_agent_assistant_role_in_context():
     """测试当上下文包含机器人自身历史消息 (role=assistant) 时，原生保留且不包裹 untrusted 标签"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
@@ -227,7 +228,7 @@ async def test_agent_assistant_role_in_context():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -256,7 +257,7 @@ async def test_agent_assistant_role_in_context():
 @pytest.mark.asyncio
 async def test_agent_strips_mimicked_prefix():
     """测试防御性清理：即使模型模仿历史前缀输出了时间戳与昵称，也会被安全剔除"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
@@ -270,7 +271,7 @@ async def test_agent_strips_mimicked_prefix():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)):
         agent = AgentService()
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -284,7 +285,7 @@ async def test_agent_strips_mimicked_prefix():
 @pytest.mark.asyncio
 async def test_agent_reasoning_effort_configurable():
     """测试思考等级 (reasoning_effort) 可配置化并正确透传给 litellm.acompletion"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
@@ -299,7 +300,7 @@ async def test_agent_reasoning_effort_configurable():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService(reasoning_effort="high")
         await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -313,7 +314,7 @@ async def test_agent_reasoning_effort_configurable():
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService(reasoning_effort=None)
         await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -328,7 +329,7 @@ async def test_agent_reasoning_effort_configurable():
 async def test_agent_tool_and_llm_timing_logging(caplog):
     import logging
 
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     tool_call_mock = MagicMock()
     tool_call_mock.id = "call_xyz"
@@ -359,7 +360,7 @@ async def test_agent_tool_and_llm_timing_logging(caplog):
             ):
                 agent = AgentService()
                 await agent.chat(
-                    session=mock_session,
+                    session_factory=session_factory,
                     chat_id=456,
                     chat_title="Timing Chat",
                     timezone_str="Asia/Shanghai",
@@ -391,13 +392,13 @@ def _make_text_response(content, finish_reason="stop"):
 @pytest.mark.asyncio
 async def test_agent_empty_content_returns_honest_message():
     """循环内空 content：不区分原因，直接坦诚告知无法回答，不做循环内追问"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
     fake_response = _make_text_response("", finish_reason="content_filter")
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -414,7 +415,7 @@ async def test_agent_empty_content_returns_honest_message():
 @pytest.mark.asyncio
 async def test_agent_max_rounds_final_summary_appends_nudge():
     """达到最大步数后的兜底总结：追加显式提示词；保留 tools 参数保缓存，tool_choice=none 禁止再调工具"""
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
 
     tool_call_mock = MagicMock()
     tool_call_mock.id = "call_xyz"
@@ -441,7 +442,7 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
         ):
             agent = AgentService(max_iterations=1)
             reply = await agent.chat(
-                session=mock_session,
+                session_factory=session_factory,
                 chat_id=123,
                 chat_title="Test Chat",
                 timezone_str="Asia/Shanghai",
@@ -489,7 +490,7 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
     """每次 LLM 调用的缓存命中数打进日志；汇总行含 cached 总数"""
     import logging
 
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
     resp = _make_text_response("你好呀。", finish_reason="stop")
     resp.usage = _make_usage(prompt=1000, completion=50, cached=800)
 
@@ -497,7 +498,7 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
         agent = AgentService()
         with caplog.at_level(logging.INFO, logger="memoflow.agent"):
             reply = await agent.chat(
-                session=mock_session,
+                session_factory=session_factory,
                 chat_id=123,
                 chat_title="Test Chat",
                 timezone_str="Asia/Shanghai",
@@ -512,13 +513,13 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
 
 @pytest.mark.asyncio
 async def test_agent_direct_multimodal_image():
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
     resp = _make_text_response("我看到了一只猫。")
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call:
         agent = AgentService(model="gpt-6-luna", supports_vision=True)
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -537,7 +538,7 @@ async def test_agent_direct_multimodal_image():
 
 @pytest.mark.asyncio
 async def test_agent_vision_adapter_image():
-    mock_session = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
     resp = _make_text_response("根据图片分析，报错原因是端口冲突。")
 
     mock_vision = AsyncMock()
@@ -549,7 +550,7 @@ async def test_agent_vision_adapter_image():
     ):
         agent = AgentService(model="openai/deepseek-chat", vision_service=mock_vision)
         reply = await agent.chat(
-            session=mock_session,
+            session_factory=session_factory,
             chat_id=123,
             chat_title="Test Chat",
             timezone_str="Asia/Shanghai",
@@ -564,4 +565,51 @@ async def test_agent_vision_adapter_image():
         assert isinstance(user_msg["content"], str)
         assert "<image_content>" in user_msg["content"]
         assert "Port 8080 already in use" in user_msg["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_attaches_partial_usage_to_exception_without_mutable_state():
+    """多轮 ReAct 中途失败时，AgentService 不再写入共享 last_response，而将已产生流水挂到异常上"""
+    session_factory = FakeSessionFactory(AsyncMock())
+
+    tool_call = MagicMock()
+    tool_call.id = "call_1"
+    tool_call.function.name = "search_chat_history"
+    tool_call.function.arguments = '{"query": "hi"}'
+
+    choice1 = MagicMock()
+    choice1.message.tool_calls = [tool_call]
+    choice1.message.to_dict.return_value = {"role": "assistant", "tool_calls": []}
+
+    resp1 = MagicMock(
+        choices=[choice1],
+        usage=MagicMock(
+            prompt_tokens=120,
+            completion_tokens=30,
+            prompt_tokens_details=MagicMock(cached_tokens=0),
+        ),
+    )
+
+    agent = AgentService(model="openai/deepseek-chat")
+    assert not hasattr(agent, "last_response")
+
+    with (
+        patch("litellm.acompletion", new=AsyncMock(side_effect=[resp1, RuntimeError("round2 down")])),
+        patch("src.services.agent.dispatch_tool_call", new=AsyncMock(return_value={"messages": []})),
+    ):
+        with pytest.raises(RuntimeError, match="round2 down") as exc_info:
+            await agent.chat(
+                session_factory=session_factory,
+                chat_id=123,
+                chat_title="Test Chat",
+                timezone_str="Asia/Shanghai",
+                user_query="查历史",
+                recent_context=[],
+            )
+
+    assert not hasattr(agent, "last_response")
+    partial = getattr(exc_info.value, "partial_usage_records", None)
+    assert partial is not None and len(partial) == 1
+    assert partial[0].prompt_tokens == 120
+    assert partial[0].completion_tokens == 30
 

@@ -10,7 +10,6 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
@@ -20,6 +19,7 @@ from src.bot.utils.sender import safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.session import SessionFactory
 
 from .keyboards import (
     _build_proxy_chat_keyboard,
@@ -79,57 +79,54 @@ async def cmd_cancel_input(message: Message, state: FSMContext) -> None:
         )
 
 
-@admin_router.message(Command("activate"), SuperAdminFilter(), F.chat.type == "private")
-async def cmd_activate_group(
-    message: Message,
-    command: CommandObject,
-    session: AsyncSession,
-    redis_client: aioredis.Redis | None = None,
-) -> None:
-    """私聊激活指定群组：/activate <chat_id>。
-
-    破除死循环：未激活群组的消息被摄入中间件直接跳过，worker 永远见不到，
-    chat 表也就永远没有该群的行，管理面板里根本选不到它。
-    超管在私聊里用群 ID 直接建行 + 激活（upsert，一步完成）。
-    群 ID 可从未激活群的提示消息里复制。
-    """
+async def _resolve_activate_target(
+    message: Message, command: CommandObject
+) -> tuple[int, str] | None:
+    """解析 /activate 参数并向 Telegram 拉取群信息；失败时直接回复并返回 None。"""
     bot = message.bot
     raw = (command.args or "").strip().split()
     if not raw:
         await safe_send_message(
-            bot,
-            message.chat.id,
-            "用法：/activate <群组ID>\n例如：/activate -100123456789\n\n"
-            "群组 ID 可在未激活群的提示消息里复制。",
+            bot, message.chat.id,
+            "用法：/activate <群组ID>\n例如：/activate -100123456789\n\n群组 ID 可在未激活群的提示消息里复制。",
             reply_to_message_id=message.message_id,
         )
-        return
+        return None
     try:
         chat_id = int(raw[0])
     except ValueError:
         await safe_send_message(
-            bot,
-            message.chat.id,
-            "❌ 群组 ID 格式不正确，应为数字（例如 -100123456789）。",
+            bot, message.chat.id, "❌ 群组 ID 格式不正确，应为数字（例如 -100123456789）。",
             reply_to_message_id=message.message_id,
         )
-        return
+        return None
     try:
         chat = await bot.get_chat(chat_id)
     except TelegramBadRequest:
         await safe_send_message(
-            bot,
-            message.chat.id,
-            "❌ 无法获取该群组信息，请确认 ID 正确且 Bot 已在群内。",
+            bot, message.chat.id, "❌ 无法获取该群组信息，请确认 ID 正确且 Bot 已在群内。",
             reply_to_message_id=message.message_id,
         )
+        return None
+    return chat_id, getattr(chat, "title", None) or "Telegram Group"
+
+
+@admin_router.message(Command("activate"), SuperAdminFilter(), F.chat.type == "private")
+async def cmd_activate_group(
+    message: Message,
+    command: CommandObject,
+    session_factory: SessionFactory,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """私聊激活指定群组：/activate <chat_id>。"""
+    resolved = await _resolve_activate_target(message, command)
+    if resolved is None:
         return
-    title = getattr(chat, "title", None) or "Telegram Group"
+    chat_id, title = resolved
     r = redis_client or get_redis_client()
-    await set_chat_active(r, session, chat_id, True, title=title)
-    await session.commit()
+    await set_chat_active(r, session_factory, chat_id, True, title=title)
     await safe_send_message(
-        bot,
+        message.bot,
         message.chat.id,
         f"✅ 群组「{title}」(`{chat_id}`)已激活，消息开始入库。",
         reply_to_message_id=message.message_id,
@@ -140,16 +137,16 @@ async def cmd_activate_group(
 async def cmd_proxy_chat(
     message: Message,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
 ) -> None:
     """在私聊中发起指定群组的代理问答会话（基于 FSM 有限状态机）"""
     bot = message.bot
     repo = chat_repo or default_chat_repo
-
-    # /chat 不再接受 chat_id 参数，统一走内联键盘选择
-    chats = await repo.list_all_chats(session)
-    if not chats:
+    async with session_factory() as session:
+        chats = await repo.list_all_chats(session)
+        kb = _build_proxy_chat_keyboard(chats) if chats else None
+    if not kb:
         await safe_send_message(
             bot,
             message.chat.id,
@@ -157,9 +154,7 @@ async def cmd_proxy_chat(
             reply_to_message_id=message.message_id,
         )
         return
-
     await state.clear()
-    kb = _build_proxy_chat_keyboard(chats)
     await bot.send_message(
         chat_id=message.chat.id,
         text="👑 **请选择您要进入对话上下文的目标群组：**",

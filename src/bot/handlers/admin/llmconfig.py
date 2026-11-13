@@ -3,7 +3,6 @@
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
@@ -11,6 +10,7 @@ from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
+from src.db.session import SessionFactory
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 
 from .consts import LLM_SLOT_LABELS
@@ -27,7 +27,7 @@ _EFFORT_CYCLE = (None, "low", "medium", "high")
 
 async def _refresh_chat_llm_panel(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_id: int,
     c_repo: ChatRepository,
     l_repo: LLMRepository,
@@ -35,15 +35,16 @@ async def _refresh_chat_llm_panel(
 ) -> None:
     """刷新单群或全局的 LLM 绑定面板"""
     if chat_id == GLOBAL_CONFIG_CHAT_ID:
-        await _refresh_llmhub_panel(callback, session, l_repo, prefix=prefix)
+        await _refresh_llmhub_panel(callback, session_factory, l_repo, prefix=prefix)
         return
-    chat = await _get_chat_or_alert(callback, session, chat_id, c_repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, c_repo)
     if not chat:
         return
-    chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
-    text = _render_chat_llm_binding_text(
-        chat.title or f"Chat {chat_id}", chat_id, chat_cfg, global_cfg
-    )
+    async with session_factory() as session:
+        chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
+        text = _render_chat_llm_binding_text(
+            chat.title or f"Chat {chat_id}", chat_id, chat_cfg, global_cfg
+        )
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(callback, text, _build_chat_llm_binding_keyboard(chat_id))
@@ -53,7 +54,7 @@ async def _refresh_chat_llm_panel(
 async def cb_llm_menu(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
     llm_repository: LLMRepository | None = None,
 ) -> None:
@@ -65,7 +66,7 @@ async def cb_llm_menu(
         return
     c_repo = chat_repo or default_chat_repo
     l_repo = llm_repository or default_llm_repo
-    await _refresh_chat_llm_panel(callback, session, chat_id, c_repo, l_repo)
+    await _refresh_chat_llm_panel(callback, session_factory, chat_id, c_repo, l_repo)
     await callback.answer()
 
 
@@ -73,7 +74,7 @@ async def cb_llm_menu(
 async def cb_llm_slot_picker(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     llm_repository: LLMRepository | None = None,
 ) -> None:
     """打开某角色槽位 (main / scorer / vision) 的模型点选列表"""
@@ -85,14 +86,15 @@ async def cb_llm_slot_picker(
         await callback.answer("参数解析失败", show_alert=True)
         return
     l_repo = llm_repository or default_llm_repo
-    models = await l_repo.list_models(session)
+    async with session_factory() as session:
+        models = await l_repo.list_models(session)
+        binding = await l_repo.get_binding(session, chat_id) if models else None
     if not models:
         await callback.answer(
             "尚未注册任何模型，请先在控制台【🌐 模型与供应商】中添加供应商与模型",
             show_alert=True,
         )
         return
-    binding = await l_repo.get_binding(session, chat_id)
     current_id = getattr(binding, f"{slot}_model_id", None) if binding else None
     scope_name = "全局默认" if chat_id == GLOBAL_CONFIG_CHAT_ID else f"群组 `{chat_id}`"
     label = LLM_SLOT_LABELS[slot]
@@ -109,7 +111,7 @@ async def cb_llm_slot_picker(
 async def cb_llm_bind_model(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
     llm_repository: LLMRepository | None = None,
 ) -> None:
@@ -129,12 +131,12 @@ async def cb_llm_bind_model(
     l_repo = llm_repository or default_llm_repo
     c_repo = chat_repo or default_chat_repo
     target_val = model_id if model_id > 0 else None
-    await l_repo.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
-    await session.commit()
+    async with session_factory.begin() as session:
+        await l_repo.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
     label = LLM_SLOT_LABELS[slot]
     msg = f"✅ {label}已更新。" if target_val else f"🧹 {label}已恢复默认。"
     await _refresh_chat_llm_panel(
-        callback, session, chat_id, c_repo, l_repo, prefix=msg
+        callback, session_factory, chat_id, c_repo, l_repo, prefix=msg
     )
     await callback.answer(msg)
 
@@ -155,7 +157,7 @@ def _resolve_effective_slot_model(chat_cfg, global_cfg, slot: str):
 @admin_router.callback_query(F.data.startswith("adm:llmeff:"), SuperAdminFilter())
 async def cb_llm_cycle_effort(
     callback: CallbackQuery,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
     llm_repository: LLMRepository | None = None,
 ) -> None:
@@ -168,25 +170,19 @@ async def cb_llm_cycle_effort(
         return
     l_repo = llm_repository or default_llm_repo
     c_repo = chat_repo or default_chat_repo
-    chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
+    async with session_factory() as session:
+        chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
     eff_model = _resolve_effective_slot_model(chat_cfg, global_cfg, slot)
     if eff_model is None or not eff_model.supports_reasoning:
-        await callback.answer(
-            "当前生效模型未开启思考档位支持（可在模型详情中开启）", show_alert=True
-        )
+        await callback.answer("当前生效模型未开启思考档位支持（可在模型详情中开启）", show_alert=True)
         return
     field_name = f"{slot}_reasoning_effort"
     cur = getattr(chat_cfg, field_name, None) if chat_cfg else None
-    idx = _EFFORT_CYCLE.index(cur) if cur in _EFFORT_CYCLE else 0
-    next_eff = _EFFORT_CYCLE[(idx + 1) % len(_EFFORT_CYCLE)]
-    if chat_cfg is not None:
-        setattr(chat_cfg, field_name, next_eff)
-    await l_repo.upsert_binding(session, chat_id, **{field_name: next_eff})
-    await session.commit()
+    next_eff = _EFFORT_CYCLE[((_EFFORT_CYCLE.index(cur) if cur in _EFFORT_CYCLE else 0) + 1) % len(_EFFORT_CYCLE)]
+    async with session_factory.begin() as session:
+        await l_repo.upsert_binding(session, chat_id, **{field_name: next_eff})
     disp = next_eff or "关闭"
-    await _refresh_chat_llm_panel(
-        callback, session, chat_id, c_repo, l_repo, prefix=f"🧠 思考档位已切换为 `{disp}`。"
-    )
+    await _refresh_chat_llm_panel(callback, session_factory, chat_id, c_repo, l_repo, prefix=f"🧠 思考档位已切换为 `{disp}`。")
     await callback.answer(f"思考档位：{disp}")
 
 
@@ -194,7 +190,7 @@ async def cb_llm_cycle_effort(
 async def cb_llm_reset(
     callback: CallbackQuery,
     state: FSMContext,
-    session: AsyncSession,
+    session_factory: SessionFactory,
     chat_repo: ChatRepository | None = None,
     llm_repository: LLMRepository | None = None,
 ) -> None:
@@ -206,10 +202,10 @@ async def cb_llm_reset(
         return
     c_repo = chat_repo or default_chat_repo
     l_repo = llm_repository or default_llm_repo
-    deleted = await l_repo.delete_binding(session, chat_id)
-    await session.commit()
+    async with session_factory.begin() as session:
+        deleted = await l_repo.delete_binding(session, chat_id)
     msg = "🧹 已恢复全局默认配置。" if deleted else "本来就是全局默认配置，无需恢复。"
     await _refresh_chat_llm_panel(
-        callback, session, chat_id, c_repo, l_repo, prefix=msg
+        callback, session_factory, chat_id, c_repo, l_repo, prefix=msg
     )
     await callback.answer()

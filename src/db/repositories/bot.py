@@ -14,14 +14,20 @@ class BotRepository(BaseRepository[BotAccount]):
 
     async def get_bot(self, session: AsyncSession, bot_id: int) -> BotAccount | None:
         """根据 bot_id 获取单个机器人记录"""
-        stmt = select(BotAccount).where(BotAccount.bot_id == bot_id)
+        stmt = (
+            select(BotAccount)
+            .where(BotAccount.bot_id == bot_id)
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
 
     async def get_default_bot(self, session: AsyncSession) -> BotAccount | None:
         """获取系统默认/主控机器人记录"""
-        stmt = select(BotAccount).where(
-            BotAccount.is_default.is_(True), BotAccount.is_active.is_(True)
+        stmt = (
+            select(BotAccount)
+            .where(BotAccount.is_default.is_(True), BotAccount.is_active.is_(True))
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return res.scalars().first()
@@ -32,13 +38,18 @@ class BotRepository(BaseRepository[BotAccount]):
             select(BotAccount)
             .where(BotAccount.is_active.is_(True))
             .order_by(BotAccount.created_at.asc())
+            .execution_options(populate_existing=True)
         )
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
     async def list_all_bots(self, session: AsyncSession) -> list[BotAccount]:
         """获取系统中纳管的所有机器人列表"""
-        stmt = select(BotAccount).order_by(BotAccount.created_at.asc())
+        stmt = (
+            select(BotAccount)
+            .order_by(BotAccount.created_at.asc())
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
