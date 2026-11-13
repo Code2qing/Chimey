@@ -2,6 +2,7 @@
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
+from sqlalchemy.exc import IntegrityError
 
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.db.repositories.llm import LLMRepository
@@ -59,8 +60,18 @@ async def _handle_add_provider_input(
     if existing:
         await safe_send_message(message.bot, message.chat.id, f"❌ 供应商 `{name}` 已存在。")
         return
-    async with session_factory.begin() as session:
-        provider = await repo.create_provider(session, name, api_base, key_enc)
+    try:
+        async with session_factory.begin() as session:
+            provider = await repo.create_provider(session, name, api_base, key_enc)
+    except IntegrityError:
+        # 并发重名：预检通过后另一方先写入，唯一约束触发回滚；给友好提示并清掉 FSM，
+        # 否则下一条消息仍会被当作本次新增输入消费。
+        await safe_send_message(
+            message.bot, message.chat.id,
+            f"❌ 供应商 `{name}` 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+        )
+        await state.clear()
+        return
     await state.clear()
     async with session_factory() as session:
         fresh = await repo.get_provider(session, provider.id)
@@ -119,8 +130,18 @@ async def _handle_add_model_input(
     if not m_key:
         await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。")
         return
-    async with session_factory.begin() as session:
-        model = await repo.create_model(session, provider_id=provider_id, model_key=m_key, display_name=disp or m_key)
+    try:
+        async with session_factory.begin() as session:
+            model = await repo.create_model(session, provider_id=provider_id, model_key=m_key, display_name=disp or m_key)
+    except IntegrityError:
+        # 并发重名：(provider_id, model_key) 唯一约束触发回滚；给友好提示并清掉 FSM，
+        # 否则下一条消息仍会被当作本次新增输入消费。
+        await safe_send_message(
+            message.bot, message.chat.id,
+            f"❌ 模型 `{m_key}` 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+        )
+        await state.clear()
+        return
     await state.clear()
     async with session_factory() as session:
         fresh = await repo.get_model(session, model.id)

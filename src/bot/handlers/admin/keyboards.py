@@ -136,12 +136,9 @@ async def _get_chat_menu_parts(
         )
     try:
         r = redis_client or get_redis_client()
-        try:
-            flow_stats = await get_flow_control_stats(
-                r, chat_id, session_factory=session_factory, timezone_str=chat.timezone
-            )
-        except TypeError:
-            flow_stats = await get_flow_control_stats(r, chat_id)
+        flow_stats = await get_flow_control_stats(
+            r, chat_id, session_factory=session_factory, timezone_str=chat.timezone
+        )
     except Exception:
         flow_stats = None
     return chat, _render_chat_menu_text(

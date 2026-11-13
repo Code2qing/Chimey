@@ -33,7 +33,7 @@ from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
-from src.db.session import SessionFactory
+from src.db.session import SessionFactory, async_session_factory
 from src.services.billing import format_credit_amount, format_limit_amount
 
 logger = logging.getLogger(__name__)
@@ -60,10 +60,10 @@ async def _read_daily_used_safe(
     chat_id: int,
     timezone_str: str,
 ) -> float:
-    if session_factory is None:
-        return 0.0
+    """未传 session_factory 时回退全局工厂（与 chat_status 同口径）；DB 不可用时回 0.0"""
+    factory = session_factory or async_session_factory
     try:
-        async with session_factory() as session:
+        async with factory() as session:
             used = await llm_repo.get_daily_quota_used(session, chat_id, timezone_str)
         return float(used) if isinstance(used, (int, float)) else 0.0
     except Exception:
@@ -217,26 +217,11 @@ class AgentExecutionGuard:
             await self._safe_eval(_INFLIGHT_RELEASE_SCRIPT, self.inflight_key, self.permit_token)
 
 
-async def _resolve_chat_flow_control(kwargs: dict, chat_id: int) -> tuple[int, float, int, int, int, str]:
-    """从 DB 读取群级流控配置（含群时区）；群无记录 / 字段缺失 / DB 不可用时回退默认值（fail-open）。"""
-    session_factory = kwargs.get("session_factory")
-    if session_factory is None:
-        return _default_flow_control()
-    chat_repo = kwargs.get("chat_repo") or default_chat_repo
-    try:
-        async with session_factory() as session:
-            chat = await chat_repo.get_chat(session, chat_id)
-        return _extract_chat_flow_control(chat)
-    except Exception:
-        return _default_flow_control()
-
-
 async def _load_rate_limit_context(kwargs: dict, chat_id: int) -> tuple[int, float, int, int, int, str, float]:
-    """在单次短只读会话内同时获取群流控配置与今日已用限额积分（fail-open）"""
+    """在单次短只读会话内同时获取群流控配置与今日已用限额积分（fail-open）；
+    未传 session_factory 时回退全局工厂（与 chat_status 同口径）"""
     flow_cfg = _default_flow_control()
-    session_factory = kwargs.get("session_factory")
-    if session_factory is None:
-        return (*flow_cfg, 0.0)
+    session_factory = kwargs.get("session_factory") or async_session_factory
     chat_repo: ChatRepository = kwargs.get("chat_repo") or default_chat_repo
     llm_repository: LLMRepository = kwargs.get("llm_repo") or default_llm_repo
     try:

@@ -13,7 +13,7 @@ class BaseRepository[ModelType: Base]:
         self.model = model
 
     async def get_by_id(self, session: AsyncSession, id_val: Any) -> ModelType | None:
-        return await session.get(self.model, id_val)
+        return await session.get(self.model, id_val, populate_existing=True)
 
     async def delete_by_id(self, session: AsyncSession, id_val: Any) -> bool:
         stmt = delete(self.model).where(self.model.id == id_val)
@@ -23,6 +23,11 @@ class BaseRepository[ModelType: Base]:
     async def list_all(
         self, session: AsyncSession, limit: int = 100, offset: int = 0
     ) -> list[ModelType]:
-        stmt = select(self.model).limit(limit).offset(offset)
+        stmt = (
+            select(self.model)
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())

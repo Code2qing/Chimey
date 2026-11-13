@@ -179,8 +179,6 @@ async def cb_llm_cycle_effort(
     field_name = f"{slot}_reasoning_effort"
     cur = getattr(chat_cfg, field_name, None) if chat_cfg else None
     next_eff = _EFFORT_CYCLE[((_EFFORT_CYCLE.index(cur) if cur in _EFFORT_CYCLE else 0) + 1) % len(_EFFORT_CYCLE)]
-    if chat_cfg is not None:
-        setattr(chat_cfg, field_name, next_eff)
     async with session_factory.begin() as session:
         await l_repo.upsert_binding(session, chat_id, **{field_name: next_eff})
     disp = next_eff or "关闭"
