@@ -64,7 +64,9 @@ class FakeRedis:
         return val
 
     async def expire(self, key: str, ttl: int) -> bool:
-        _ = (key, ttl)
+        # 记录 TTL（set(ex=...) 同款语义）；不做惰性过期——不少测试依赖
+        # 键在设置 ex 后仍可读，真实过期语义由调用方显式 delete 模拟。
+        self.ttls[key] = ttl
         return True
 
     async def delete(self, *keys):
@@ -129,7 +131,7 @@ class FakeRedis:
             key, token = args[0], args[1]
             zset = self.sorted_sets.get(key, {})
             return 1 if zset.pop(token, None) is not None else 0
-        if "tg-daily-allow" in script or "tg-user-rate-allow" in script:
+        if "tg-user-rate-allow" in script:
             key, now, window, limit, member = args[0], float(args[1]), float(args[2]), int(args[3]), args[4]
             zset = self.sorted_sets.setdefault(key, {})
             for m, s in list(zset.items()):
@@ -139,6 +141,17 @@ class FakeRedis:
                 zset[member] = now
                 return 1
             return 0
+        if "unpack(task_ids)" in script:
+            # LUA_POP_DUE_TASKS（src/services/proactive/state.py）：按 score 取
+            # 已到期任务并原子删除，返回任务 id 列表（按 score 升序）。
+            queue_key, now_ts, limit = args[0], float(args[1]), int(args[2])
+            zset = self.sorted_sets.get(queue_key, {})
+            due = sorted(
+                (score, member) for member, score in zset.items() if score <= now_ts
+            )[:limit]
+            for _score, member in due:
+                del zset[member]
+            return [member for _score, member in due]
         if "tg-daily-count-reserve" in script:
             key, limit = args[0], int(args[1])
             count = int(self.data.get(key, 0)) + 1
@@ -153,13 +166,9 @@ class FakeRedis:
                 del self.data[key]
                 return 1
             return 0
-        # 旧二元锁释放脚本（兼容）
-        if len(args) >= 2:
-            key, token = args[0], args[1]
-            if self.data.get(key) == token:
-                del self.data[key]
-                return 1
-        return 0
+        # 未识别的 Lua 脚本直接抛错（fail-loud）：静默走兜底分支会返回
+        # 错误结果而不报错，曾让 pop_due_tasks 到期任务恒返回 []。
+        raise ValueError(f"FakeRedis.eval: 未识别的 Lua 脚本（前 80 字符）: {script[:80]!r}")
 
     async def aclose(self):
         pass
@@ -173,6 +182,40 @@ class FakeRedis:
                 added += 1
             zset[member] = float(score)
         return added
+
+    async def zrangebyscore(self, key: str, min="-inf", max="+inf", *args, **kwargs):
+        # 真实 ZSET 语义：按 score 升序返回区间内成员（str）；支持位置参数、
+        # min=/max= 关键字与 LIMIT offset count。
+        offset, count = 0, -1
+        if "min" in kwargs:
+            min = kwargs["min"]
+        if "max" in kwargs:
+            max = kwargs["max"]
+        rest = list(args)
+        if rest and rest[0] == "LIMIT":
+            offset, count = int(rest[1]), int(rest[2])
+        elif len(rest) >= 2:
+            min, max = rest[0], rest[1]
+
+        def _score(v) -> float:
+            if isinstance(v, str):
+                if v == "-inf":
+                    return float("-inf")
+                if v == "+inf":
+                    return float("inf")
+                return float(v)
+            return float(v)
+
+        lo, hi = _score(min), _score(max)
+        ordered = sorted(
+            (score, member) for member, score in self.sorted_sets.get(key, {}).items()
+        )
+        members = [member for score, member in ordered if lo <= score <= hi]
+        if count >= 0:
+            members = members[offset : offset + count]
+        elif offset:
+            members = members[offset:]
+        return members
 
     async def zremrangebyscore(self, key: str, min_score, max_score):
         zset = self.sorted_sets.get(key, {})
@@ -197,16 +240,23 @@ class FakeRedis:
 
 
 class _SessionContext:
-    """模拟 AsyncSession / async_sessionmaker.begin() 的异步上下文管理器"""
+    """模拟 AsyncSession / async_sessionmaker.begin() 的异步上下文管理器。
+
+    每次进入都返回一个独立的 session 对象（读/写不再共用同一对象），
+    退出即记一次 close；写事务干净退出记 commit、带异常退出记 rollback。
+    """
 
     def __init__(self, factory: "FakeSessionFactory", *, is_write: bool) -> None:
         self._factory = factory
         self._is_write = is_write
+        self.session = factory._new_session(is_write=is_write)
 
-    async def __aenter__(self) -> AsyncMock:
-        return self._factory.session
+    async def __aenter__(self) -> MagicMock:
+        return self.session
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self._factory.close_count += 1
+        self._factory.closed_sessions.append(self.session)
         if not self._is_write:
             return
         if exc_type is not None:
@@ -216,14 +266,35 @@ class _SessionContext:
 
 
 class FakeSessionFactory:
-    """轻量 session_factory 替身：跟踪只读会话与 begin() 写事务提交/回滚次数"""
+    """轻量 session_factory 替身：跟踪只读会话与 begin() 写事务提交/回滚次数。
+
+    每次 __call__/begin() 返回不同的 session 对象（S3：读/写会话隔离在
+    mock 层可证伪）；若构造时传入原型 session，新对象以 MagicMock(wraps=原型)
+    包装它——对象身份不同，但原型上配置的行为（如 execute 的 side_effect
+    列表）与调用计数仍被共享消费，且同步方法（如 add）保持同步、异步方法
+    （如 execute/close）保持可 await。factory.session 保留为该原型，仅供
+    兼容读取，不再是实际发出的会话对象。
+    """
 
     def __init__(self, session: AsyncMock | MagicMock | None = None) -> None:
         self.session: AsyncMock | MagicMock = session if session is not None else AsyncMock()
+        self.sessions: list[MagicMock] = []
+        self.read_sessions: list[MagicMock] = []
+        self.write_sessions: list[MagicMock] = []
+        self.closed_sessions: list[MagicMock] = []
         self.read_count = 0
         self.begin_count = 0
         self.commit_count = 0
         self.rollback_count = 0
+        self.close_count = 0
+
+    def _new_session(self, *, is_write: bool) -> MagicMock:
+        # 无原型时以默认 AsyncMock 为原型包装；有原型时 wraps 包装原型
+        # （身份不同、行为共享、同步/异步属性原样保留）。
+        new_session = MagicMock(wraps=self.session)
+        self.sessions.append(new_session)
+        (self.write_sessions if is_write else self.read_sessions).append(new_session)
+        return new_session
 
     def __call__(self) -> _SessionContext:
         self.read_count += 1

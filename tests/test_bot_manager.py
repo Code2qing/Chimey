@@ -200,3 +200,83 @@ async def test_bot_manager_register_new_bot_concurrent_race_closes_second_sessio
 
     racing_bot.session.close.assert_awaited_once()
     assert mgr.get_bot(12345) is mock_bot
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_persist_fallback_token_rolls_back_on_upsert_failure(
+    fake_session_factory,
+):
+    """S6 回归：_persist_token_if_possible 的 begin()（manager.py:175）内 upsert
+    失败时回滚一次、_bots 未被污染，随后一次重试仍能成功落库。"""
+    mock_repo = MagicMock()
+    mock_repo.get_bot = AsyncMock(return_value=None)
+    mock_repo.upsert_bot = AsyncMock(side_effect=RuntimeError("DB down"))
+
+    mgr = BotManager(repository=mock_repo)
+    with patch("src.bot.manager.encrypt_api_key", return_value="enc_token"):
+        await mgr._persist_token_if_possible(
+            bot_id=777,
+            token="777:token",
+            username="probe_bot",
+            display_name="Probe Bot",
+            session_factory=fake_session_factory,
+        )
+
+    assert fake_session_factory.begin_count == 1
+    assert fake_session_factory.rollback_count == 1
+    assert fake_session_factory.commit_count == 0
+    assert mgr._bots == {}
+    assert mgr.is_known_bot(777) is False
+
+    # 随后一次重试仍能成功落库（失败未毒化 factory/仓储）
+    mock_repo.upsert_bot = AsyncMock()
+    with patch("src.bot.manager.encrypt_api_key", return_value="enc_token"):
+        await mgr._persist_token_if_possible(
+            bot_id=777,
+            token="777:token",
+            username="probe_bot",
+            display_name="Probe Bot",
+            session_factory=fake_session_factory,
+        )
+    assert fake_session_factory.commit_count == 1
+    mock_repo.upsert_bot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_register_new_bot_rolls_back_on_save_failure(
+    mock_bot, fake_session_factory
+):
+    """S6 回归：_save_new_bot_account 的 begin()（manager.py:240）内 upsert
+    失败时注册抛错、回滚一次、_bots 未被污染，随后一次注册仍能成功。"""
+    mock_repo = MagicMock()
+    mock_repo.upsert_bot = AsyncMock(side_effect=RuntimeError("DB down"))
+    mock_repo.get_bot = AsyncMock(return_value=MagicMock(bot_id=12345))
+
+    mgr = BotManager(repository=mock_repo)
+    with (
+        patch("src.bot.manager.encrypt_api_key", return_value="enc_token"),
+        patch.object(BotManager, "create_bot", return_value=mock_bot),
+        patch("src.bot.manager.setup_bot_commands", new_callable=AsyncMock),
+    ):
+        with pytest.raises(RuntimeError, match="DB down"):
+            await mgr.register_new_bot(fake_session_factory, "12345:new_token")
+
+    assert fake_session_factory.begin_count == 1
+    assert fake_session_factory.rollback_count == 1
+    assert fake_session_factory.commit_count == 0
+    assert mgr._bots == {}
+    assert mgr.is_known_bot(12345) is False
+
+    # 随后一次注册仍能成功（失败未毒化 factory/内存池）
+    mock_repo.upsert_bot = AsyncMock()
+    with (
+        patch("src.bot.manager.encrypt_api_key", return_value="enc_token"),
+        patch.object(BotManager, "create_bot", return_value=mock_bot),
+        patch("src.bot.manager.setup_bot_commands", new_callable=AsyncMock),
+    ):
+        acc = await mgr.register_new_bot(fake_session_factory, "12345:new_token")
+
+    assert acc is mock_repo.get_bot.return_value
+    assert fake_session_factory.commit_count == 1
+    assert mgr.is_known_bot(12345) is True
+    assert mgr.get_bot(12345) is mock_bot

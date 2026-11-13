@@ -81,7 +81,7 @@ async def test_admin_bot_toggle():
 
     try:
         await cb_admin_bot_toggle(cb, fake_factory, bot_repository=b_repo)
-        b_repo.set_bot_active.assert_awaited_once_with(session, 1001, is_active=False)
+        b_repo.set_bot_active.assert_awaited_once_with(fake_factory.write_sessions[0], 1001, is_active=False)
         assert fake_factory.commit_count == 1
         assert bot_manager.is_bot_active(1001) is False
     finally:
@@ -115,7 +115,7 @@ async def test_admin_bot_setdefault():
     b_repo.list_all_bots = AsyncMock(return_value=[make_bot_account(1002, is_default=True)])
 
     await cb_admin_bot_setdefault(cb, fake_factory, bot_repository=b_repo)
-    b_repo.set_default_bot.assert_awaited_once_with(session, 1002)
+    b_repo.set_default_bot.assert_awaited_once_with(fake_factory.write_sessions[0], 1002)
     assert fake_factory.commit_count == 1
     assert bot_manager._default_bot_id == 1002
 

@@ -134,6 +134,48 @@ async def test_get_or_elect_chat_bot_self_heals_when_assigned_bot_inactive(fake_
 
 
 @pytest.mark.asyncio
+async def test_elect_bot_cache_has_ttl_and_re_elects_after_expiry(fake_redis, fake_session_factory):
+    """S1 回归：竞选胜者键带 TTL=3600（脏状态有界）；DB 写透失败后 TTL 到期即重读 DB 重选，不再永久命中脏缓存"""
+    from src.bot.utils.chat_status import CHAT_CACHE_TTL_SECONDS
+
+    chat_id = -1001
+    key = f"tg:chat:{chat_id}:bot_id"
+    with (
+        patch(
+            "src.bot.utils.chat_status.default_chat_repo.get_chat",
+            new_callable=AsyncMock,
+            return_value=None,
+        ) as mock_get_chat,
+        patch(
+            "src.bot.utils.chat_status.default_chat_repo.update_bot_id",
+            side_effect=Exception("DB down"),
+        ),
+    ):
+        winner1 = await get_or_elect_chat_bot(
+            redis_client=fake_redis,
+            chat_id=chat_id,
+            current_bot_id=777,
+            session_factory=fake_session_factory,
+        )
+        assert winner1 == 777
+        assert fake_redis.ttls.get(key) == CHAT_CACHE_TTL_SECONDS == 3600
+        assert fake_session_factory.begin_count == 1
+
+        # 模拟 TTL 到期（FakeRedis 不自动过期，删键即模拟到期后的状态）
+        await fake_redis.delete(key)
+        calls_before = mock_get_chat.await_count
+        winner2 = await get_or_elect_chat_bot(
+            redis_client=fake_redis,
+            chat_id=chat_id,
+            current_bot_id=888,
+            session_factory=fake_session_factory,
+        )
+        assert winner2 == 888
+        assert mock_get_chat.await_count > calls_before  # 第二次调用重读 DB，未命中脏缓存
+        assert fake_session_factory.begin_count == 2
+
+
+@pytest.mark.asyncio
 async def test_filter_atomic_occupy_on_first_bare_ask(fake_redis):
     """验证问答 Filter：主负责 Bot 响应裸 /ask，其他并发 Bot 保持沉默"""
     filt = BotInvocationFilter()

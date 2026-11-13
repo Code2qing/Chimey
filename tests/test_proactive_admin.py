@@ -61,7 +61,8 @@ async def test_cb_proactive_toggle_enable_resets_penalty(fake_redis):
     await cb_proactive_toggle(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
     # 开启时重置负反馈并解除惩罚
-    mock_repo.reset_negative_feedback.assert_called_once_with(mock_session, -1001234567890)
+    # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+    mock_repo.reset_negative_feedback.assert_called_once_with(fake_factory.write_sessions[0], -1001234567890)
     # 通过 set_chat_proactive_config 写入 enabled + 保持原 mode
     mock_repo.update_proactive_config.assert_called_once()
     kwargs = mock_repo.update_proactive_config.call_args.kwargs
@@ -173,7 +174,8 @@ async def test_cb_reset_negative_feedback(fake_redis):
 
     await cb_reset_negative_feedback(cb, fake_factory, chat_repo=mock_repo, redis_client=fake_redis)
 
-    mock_repo.reset_negative_feedback.assert_called_once_with(mock_session, -1001234567890)
+    # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+    mock_repo.reset_negative_feedback.assert_called_once_with(fake_factory.write_sessions[0], -1001234567890)
     assert fake_factory.commit_count == 1
     assert "重置" in cb.answer.call_args.args[0]
 

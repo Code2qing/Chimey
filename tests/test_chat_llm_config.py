@@ -497,7 +497,8 @@ async def test_admin_llm_hub_and_provider_crud(enc_key):
 
     cb4 = _make_cb("adm:mdltog:10:vision")
     await cb_model_toggle(cb4, fake_factory, llm_repository=repo)
-    repo.update_model.assert_called_once_with(session, 10, supports_vision=True)
+    # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+    repo.update_model.assert_called_once_with(fake_factory.write_sessions[0], 10, supports_vision=True)
     assert fake_factory.commit_count == 1
 
 
@@ -542,6 +543,14 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     l_repo.get_binding.return_value = chat_cfg
     l_repo.get_chat_and_global_bindings.return_value = (chat_cfg, None)
 
+    def _apply_binding(*args, **kwargs):
+        # M6 方案一：模拟 DB 回写——upsert 后重读应返回档位已更新的对象
+        # （旧测试靠已删的死 setattr 原地改 mock 对象来断言重渲染）
+        for key, value in kwargs.items():
+            setattr(chat_cfg, key, value)
+
+    l_repo.upsert_binding = AsyncMock(side_effect=_apply_binding)
+
     c_repo = AsyncMock()
     c_repo.get_chat.return_value = MagicMock(chat_id=-100123, title="Test Group")
 
@@ -561,7 +570,10 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     await cb_llm_bind_model(
         cb_bind, state, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
-    l_repo.upsert_binding.assert_called_with(session, -100123, main_model_id=10)
+    l_repo.upsert_binding.assert_called_with(
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], -100123, main_model_id=10
+    )
 
     # 3. 切换思考档位 (None -> low)，并验证刷新后的面板正文与弹窗提示一致显示为 low
     cb_eff = _make_cb("adm:llmeff:-100123:main")
@@ -569,7 +581,8 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
         cb_eff, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
     l_repo.upsert_binding.assert_called_with(
-        session, -100123, main_reasoning_effort="low"
+        # S3：第二次 upsert 收到的是第二次 begin() 发出的写会话
+        fake_factory.write_sessions[1], -100123, main_reasoning_effort="low"
     )
     refreshed_text = cb_eff.message.edit_text.call_args.args[0]
     assert "主模型思考档位</b>：<code>low</code>" in refreshed_text
@@ -581,7 +594,7 @@ async def test_admin_per_chat_slot_binding_and_effort_cycle(enc_key):
     await cb_llm_reset(
         cb_rst, state, fake_factory, chat_repo=c_repo, llm_repository=l_repo
     )
-    l_repo.delete_binding.assert_called_once_with(session, -100123)
+    l_repo.delete_binding.assert_called_once_with(fake_factory.write_sessions[2], -100123)
     assert fake_factory.commit_count == 3
 
 
@@ -871,7 +884,8 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
     # 点击 adm:provdelok:1 才真正执行删除
     cb_del_p = _make_cb("adm:provdelok:1")
     await cb_provider_delete(cb_del_p, state, fake_factory, llm_repository=repo)
-    repo.delete_provider.assert_called_once_with(session, 1)
+    # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+    repo.delete_provider.assert_called_once_with(fake_factory.write_sessions[0], 1)
 
     # 2. 点击 adm:mdldel:10 只弹确认框，不删库
     cb_confirm_m = _make_cb("adm:mdldel:10")
@@ -884,7 +898,9 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
     # 点击 adm:mdldelok:10 才真正执行删除
     cb_del_m = _make_cb("adm:mdldelok:10")
     await cb_model_delete(cb_del_m, state, fake_factory, llm_repository=repo)
-    repo.delete_model.assert_called_once_with(session, 10)
+    # S3：第二次删除收到的是第二次 begin() 发出的写会话，与第一次不同
+    repo.delete_model.assert_called_once_with(fake_factory.write_sessions[1], 10)
+    assert fake_factory.write_sessions[0] is not fake_factory.write_sessions[1]
     assert fake_factory.commit_count == 2
 
 

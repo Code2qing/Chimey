@@ -104,6 +104,21 @@ async def test_callback_handlers_forward_redis_client_to_menu_stats(
     }
     await dispatch[handler_name]()
     assert seen_clients == [fake_redis]
+    # M15：各 handler 的 Redis 缓存写必须落到注入的 fake_redis（而非全局/真实
+    # client）；只读面板统计、不写状态缓存的 handler 则断言注入端无任何状态写入。
+    expected_writes = {
+        "menu": {},
+        "toggle_active": {"tg:chat:-100456:is_active": "0"},
+        "toggle_source": {"tg:chat:-100456:source": "userbot"},
+        "pro_toggle": {
+            "tg:chat:-100456:proactive_enabled": "1",
+            "tg:chat:-100456:proactive_mode": "all",
+        },
+        "pmode": {"tg:chat:-100456:proactive_mode": "utility_only"},
+        "settz": {},
+        "prompt_clear": {},
+    }[handler_name]
+    assert fake_redis.data == expected_writes
 
 
 @pytest.mark.asyncio
@@ -129,3 +144,6 @@ async def test_input_and_bot_set_handlers_forward_redis_client(
         _make_cb("adm:cbot_set:-100456:1002"), factory, chat_repository=repo, redis_client=fake_redis
     )
     assert seen_clients == [fake_redis, fake_redis, fake_redis]
+    # M15：两个输入 handler 只刷新面板、不写状态缓存；bot_set 的负责 Bot 缓存写
+    # 必须落到注入的 fake_redis，且注入端除此之外无任何状态写入
+    assert fake_redis.data == {"tg:chat:-100456:bot_id": "1002"}

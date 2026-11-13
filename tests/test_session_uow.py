@@ -1,16 +1,16 @@
-"""Unit-of-Work 短会话与异步并发隔离回归测试。"""
+"""Unit-of-Work 短会话与异步并发隔离回归测试。
 
-import asyncio
-import sqlite3
-import sys
-import types
+注：两条纯 SQLite 语义测试（读零 commit、回滚后 factory 健康）已拆到
+tests/test_sqlalchemy_session_semantics.py，并注明为"SQLAlchemy 语义回归
+锚点"而非 PR 行为钉子（M13）。
+"""
+
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram.types import ReactionTypeEmoji
-from sqlalchemy import event, text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.dispatcher import create_dispatcher
 from src.bot.handlers.chat import handle_message_reaction
@@ -18,79 +18,6 @@ from src.services.search import HybridSearchService
 from src.services.tools.memory import exec_search_episodic_memory_uow
 from src.workers.chunker_worker import ChunkerWorker
 from tests.conftest import FakeRedis, FakeSessionFactory
-
-
-class _MiniAsyncCursor:
-    def __init__(self, cur: sqlite3.Cursor) -> None:
-        self._cur = cur
-
-    def __getattr__(self, name: str):
-        return getattr(self._cur, name)
-
-    async def execute(self, *args, **kwargs):
-        return self._cur.execute(*args, **kwargs)
-
-    async def executemany(self, *args, **kwargs):
-        return self._cur.executemany(*args, **kwargs)
-
-    async def fetchone(self):
-        return self._cur.fetchone()
-
-    async def fetchall(self):
-        return self._cur.fetchall()
-
-    async def fetchmany(self, *args, **kwargs):
-        return self._cur.fetchmany(*args, **kwargs)
-
-    async def close(self):
-        return self._cur.close()
-
-
-class _MiniAsyncConn:
-    def __init__(self, raw: sqlite3.Connection) -> None:
-        self._raw = raw
-        self._thread = types.SimpleNamespace(daemon=False)
-
-    def __getattr__(self, name: str):
-        return getattr(self._raw, name)
-
-    async def create_function(self, *args, **kwargs):
-        return self._raw.create_function(*args, **kwargs)
-
-    async def cursor(self):
-        return _MiniAsyncCursor(self._raw.cursor())
-
-    async def execute(self, *args, **kwargs):
-        return _MiniAsyncCursor(self._raw.execute(*args, **kwargs))
-
-    async def commit(self):
-        return self._raw.commit()
-
-    async def rollback(self):
-        return self._raw.rollback()
-
-    async def close(self):
-        return self._raw.close()
-
-    def stop(self) -> None:
-        pass
-
-    def __await__(self):
-        async def _ready():
-            return self
-
-        return _ready().__await__()
-
-
-def _install_sqlite_async_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    mod = types.ModuleType("aiosqlite")
-    for attr in dir(sqlite3):
-        if "Error" in attr or attr in ("Warning", "sqlite_version", "sqlite_version_info", "paramstyle", "Binary"):
-            setattr(mod, attr, getattr(sqlite3, attr))
-    mod.Connection = _MiniAsyncConn
-    mod.Cursor = _MiniAsyncCursor
-    mod.connect = lambda database, **kw: _MiniAsyncConn(sqlite3.connect(database, check_same_thread=False))
-    monkeypatch.setitem(sys.modules, "aiosqlite", mod)
 
 
 class _TrackedUoWFactory:
@@ -127,66 +54,6 @@ class _TrackedUoWFactory:
 
 
 @pytest.mark.asyncio
-async def test_real_async_sessionmaker_read_and_concurrent_isolation(monkeypatch, tmp_path):
-    """验证真实 async_sessionmaker 读操作零 commit，且并发协程互不干扰。"""
-    _install_sqlite_async_module(monkeypatch)
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'read.db'}")
-    commits = 0
-
-    def _count_commit(conn):
-        nonlocal commits
-        commits += 1
-
-    event.listen(engine.sync_engine, "commit", _count_commit)
-    async with engine.begin() as conn:
-        await conn.execute(text("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"))
-        await conn.execute(text("INSERT INTO items (name) VALUES ('alpha'), ('beta')"))
-
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    commits_before_reads = commits
-
-    async def _read_all() -> list[str]:
-        async with factory() as session:
-            await asyncio.sleep(0.01)
-            res = await session.execute(text("SELECT name FROM items ORDER BY id"))
-            return list(res.scalars().all())
-
-    results = await asyncio.gather(*(_read_all() for _ in range(5)))
-    assert all(r == ["alpha", "beta"] for r in results)
-    assert commits == commits_before_reads
-    await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_real_async_sessionmaker_begin_rollback_leaves_factory_healthy(monkeypatch, tmp_path):
-    """验证 .begin() 异常自动回滚后不会污染后续会话（无 PendingRollbackError）。"""
-    _install_sqlite_async_module(monkeypatch)
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'write.db'}")
-    async with engine.begin() as conn:
-        await conn.execute(text("CREATE TABLE ledger (id INTEGER PRIMARY KEY, tag TEXT)"))
-
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    async def _failing_write() -> None:
-        async with factory.begin() as session:
-            await session.execute(text("INSERT INTO ledger (tag) VALUES ('should_rollback')"))
-            raise RuntimeError("simulated handler failure")
-
-    async def _succeeding_write() -> None:
-        await asyncio.sleep(0.01)
-        async with factory.begin() as session:
-            await session.execute(text("INSERT INTO ledger (tag) VALUES ('committed')"))
-
-    res = await asyncio.gather(_failing_write(), _succeeding_write(), return_exceptions=True)
-    assert isinstance(res[0], RuntimeError) and res[1] is None
-
-    async with factory() as session:
-        rows = list((await session.execute(text("SELECT tag FROM ledger ORDER BY id"))).scalars().all())
-    assert rows == ["committed"]
-    await engine.dispose()
-
-
-@pytest.mark.asyncio
 async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     """验证长期记忆检索 UoW：Embedding -> 关库前 Stage-1 -> 关库后 Rerank HTTP。"""
     timeline: list[str] = []
@@ -205,10 +72,14 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     search_svc._second_stage_rerank = AsyncMock(side_effect=lambda **kw: timeline.append("rerank:http") or kw["candidates"])  # type: ignore[method-assign]
 
     factory = _TrackedUoWFactory(timeline, AsyncMock())
-    await exec_search_episodic_memory_uow(factory, chat_id=-1001, query="测试", search_service=search_svc, user_repo=AsyncMock())
+    result = await exec_search_episodic_memory_uow(factory, chat_id=-1001, query="测试", search_service=search_svc, user_repo=AsyncMock())
 
     assert timeline.index("embed:http") < timeline.index("read:enter")
     assert timeline.index("read:exit") < timeline.index("rerank:http")
+    # M14：只断言时序不够——返回 [] 也能过；须断言真实返回了 Stage-1 的两条候选
+    assert isinstance(result, list) and len(result) == 2
+    assert {r["chunk_id"] for r in result} == {1, 2}
+    assert {r["raw_content"] for r in result} == {"c1", "c2"}
 
 
 @pytest.mark.asyncio
@@ -301,4 +172,36 @@ async def test_apply_negative_feedback_penalty_skips_redis_penalty_on_db_error(f
 
     assert "tg:proactive:penalty:-1001" not in fake_redis.data
     assert "tg:chat:-1001:proactive_enabled" not in fake_redis.data
+    # M1 回归：DB 写失败时 ZREM 补偿已删掉本次刚写入的负反馈成员，zset 不留残留
+    assert fake_redis.sorted_sets.get("tg:proactive:neg_feedbacks:-1001", {}) == {}
     assert factory.rollback_count == 1
+
+
+@pytest.mark.asyncio
+async def test_fake_session_factory_issues_distinct_sessions_and_tracks_close():
+    """S3 回归：每次 __call__/begin() 返回不同的 session 对象（读/写不再共用），
+    退出记 close；写事务干净退出记 commit、带异常退出记 rollback 不记 commit。"""
+    factory = FakeSessionFactory()
+    async with factory() as read_session:
+        pass
+    async with factory.begin() as write_session:
+        pass
+    assert read_session is not write_session
+    assert read_session in factory.read_sessions
+    assert write_session in factory.write_sessions
+    assert read_session not in factory.write_sessions
+    assert write_session not in factory.read_sessions
+    assert factory.read_count == 1
+    assert factory.begin_count == 1
+    assert factory.commit_count == 1
+    assert factory.rollback_count == 0
+    assert factory.close_count == 2
+    assert factory.closed_sessions == [read_session, write_session]
+
+    # 写事务内抛错：记 rollback 不记 commit，close 照记
+    with pytest.raises(RuntimeError, match="boom"):
+        async with factory.begin():
+            raise RuntimeError("boom")
+    assert factory.rollback_count == 1
+    assert factory.commit_count == 1
+    assert factory.close_count == 3

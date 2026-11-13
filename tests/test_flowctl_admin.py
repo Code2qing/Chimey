@@ -113,7 +113,8 @@ async def test_handle_config_value_input_agent_flow_saves(fake_redis):
     )
 
     mock_repo.update_agent_flow_control.assert_called_once_with(
-        mock_session, chat_id=-1001234567890, agent_daily_limit=100
+        # S3：写仓储收到的是本次 begin() 发出的写会话，而非构造时传入的原型
+        fake_factory.write_sessions[0], chat_id=-1001234567890, agent_daily_limit=100
     )
     assert fake_factory.commit_count == 1
     state.clear.assert_called_once()
@@ -133,7 +134,8 @@ async def test_handle_config_value_input_user_rate_saves(fake_redis):
         make_message("10"), state1, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_called_with(
-        mock_session, chat_id=-1001234567890, agent_user_rate_limit_count=10
+        # S3：第一次保存收到的是第一次 begin() 发出的写会话
+        fake_factory.write_sessions[0], chat_id=-1001234567890, agent_user_rate_limit_count=10
     )
 
     # 2. 保存时间窗口
@@ -142,8 +144,10 @@ async def test_handle_config_value_input_user_rate_saves(fake_redis):
         make_message("120"), state2, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
     )
     mock_repo.update_agent_flow_control.assert_called_with(
-        mock_session, chat_id=-1001234567890, agent_user_rate_limit_window=120
+        # S3：第二次保存收到的是第二次 begin() 发出的写会话，与第一次不同
+        fake_factory.write_sessions[1], chat_id=-1001234567890, agent_user_rate_limit_window=120
     )
+    assert fake_factory.write_sessions[0] is not fake_factory.write_sessions[1]
     assert fake_factory.commit_count == 2
 
 

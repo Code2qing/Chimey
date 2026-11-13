@@ -79,16 +79,21 @@ async def test_worker_check_already_answered(mock_bot):
 
 @pytest.mark.asyncio
 async def test_worker_run_once_batch_isolation(mock_bot):
-    # 验证 run_once 对每条任务逐个委派 process_task 处理（不在 run_once 外层持有会话）
+    # S5 回归：run_once 对每条任务逐个委派 process_task 处理，不在 run_once 外层持有会话。
+    # 旧版断言 mock_session_factory.call_count == 2（旧 run_once 逐任务开会话）；
+    # 重构后会话改由 process_task 内部按需申请（本测试 mock 了 process_task），
+    # 等价断言改为 run_once 全程零次触碰 session_factory——若 run_once 回退到
+    # 外层持一个长会话跑两条任务，本测试立即变红。
     state_mock = AsyncMock()
     state_mock.pop_due_tasks.return_value = [
         {"task_id": "t1", "chat_id": 1, "message_id": 10},
         {"task_id": "t2", "chat_id": 2, "message_id": 20},
     ]
 
+    factory = FakeSessionFactory()
     worker = ProactiveWorker(
         bot=mock_bot,
-        session_factory=FakeSessionFactory(),
+        session_factory=factory,
         redis_client=AsyncMock(),
         state_manager=state_mock,
     )
@@ -100,6 +105,10 @@ async def test_worker_run_once_batch_isolation(mock_bot):
         assert mock_process.await_count == 2
         mock_process.assert_any_await({"task_id": "t1", "chat_id": 1, "message_id": 10})
         mock_process.assert_any_await({"task_id": "t2", "chat_id": 2, "message_id": 20})
+        assert factory.read_count == 0
+        assert factory.begin_count == 0
+        assert factory.sessions == []
+        assert factory.close_count == 0
 
 
 @pytest.mark.asyncio
@@ -723,3 +732,77 @@ async def test_worker_logs_partial_usage_on_agent_failure(mock_bot):
     state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
         chat_id=100, track="banter", cooldown_seconds=300
     )
+
+
+@pytest.mark.asyncio
+async def test_worker_process_task_push_to_stream_failure_still_cools_down(mock_bot):
+    """S2 回归：主动回复已发往 Telegram 后回推 Redis Stream 抛错，冷却必须已
+    占位、process_task 不抛错、返回 True（不再出现"已发出、但冷却未设、不入库"
+    的半残路径——回推失败仅记日志）。"""
+    chat_repo_mock = AsyncMock()
+    chat_repo_mock.get_chat.return_value = Chat(
+        chat_id=100,
+        title="Test Group",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        proactive_cooldown_banter=7200,
+        proactive_cooldown_utility=1800,
+        proactive_quiet_hours=None,
+        timezone="Asia/Shanghai",
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    scorer_mock = AsyncMock()
+    scorer_mock.evaluate.return_value = ScorerDecision(
+        decision="BANTER",
+        confidence=0.96,
+        reason="立Flag打脸",
+    )
+    mem_mock = AsyncMock()
+    mem_mock.build_working_memory.return_value = [
+        {"role": "user", "content": "[message_id: 50] Bob: 我发誓不熬夜了"}
+    ]
+    agent_mock = AsyncMock()
+    agent_mock.chat.return_value = "翻了翻小本本，某人上周二也是这么说的。"
+
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        scorer=scorer_mock,
+        memory_service=mem_mock,
+        agent_service=agent_mock,
+        chat_repo=chat_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 50,
+        "user_id": 10,
+        "speaker": "Bob",
+        "text": "我发誓不熬夜了",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "flag",
+        "trigger_time": time.time(),
+    }
+
+    sent_msg = MagicMock()
+    sent_msg.message_id = 999
+    with (
+        patch(
+            "src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock
+        ) as mock_send,
+        patch(
+            "src.workers.proactive_worker.push_message_to_stream",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("redis down"),
+        ),
+    ):
+        mock_send.return_value = [sent_msg]
+        success = await worker.process_task(task_payload)
+
+    assert success is True
+    # 发送成功即先占冷却：回推失败也不应导致冷却缺失
+    assert state_mock.set_intervention_cooldown.await_count == 1
