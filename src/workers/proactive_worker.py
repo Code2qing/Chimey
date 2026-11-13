@@ -281,7 +281,7 @@ class ProactiveWorker:
         decision_label: str,
         target_reply_id: int | None,
     ) -> bool:
-        """解析跳转链接、发往 Telegram、回推 Stream 并设置成功介入冷却。"""
+        """解析跳转链接、发往 Telegram、先占成功介入冷却、再回推 Stream（回推失败仅记日志）。"""
         resolved_text = resolve_telegram_message_links(text=reply_content, chat_id=parsed.chat_id, chat_username=None)
         sent_messages = await safe_send_message(
             bot=sender_bot,
@@ -292,19 +292,28 @@ class ProactiveWorker:
         )
         if not sent_messages:
             return False
-        source_chunks = split_message_text(resolved_text)
-        for idx, s_msg in enumerate(sent_messages[: len(source_chunks)]):
-            await push_message_to_stream(
-                redis_client=self.redis_client,
-                message=s_msg,
-                is_self=True,
-                reply_to_message_id=target_reply_id if idx == 0 else None,
-                text_override=source_chunks[idx],
-                bot_id=sender_bot.id,
-            )
+        # 发送成功即先占冷却：回推 Stream 失败也不应导致冷却缺失而重复介入。
         await self.state.set_intervention_cooldown(
             chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=cfg.cooldown_sec, timezone_str=cfg.timezone_str
         )
+        source_chunks = split_message_text(resolved_text)
+        for idx, s_msg in enumerate(sent_messages[: len(source_chunks)]):
+            try:
+                await push_message_to_stream(
+                    redis_client=self.redis_client,
+                    message=s_msg,
+                    is_self=True,
+                    reply_to_message_id=target_reply_id if idx == 0 else None,
+                    text_override=source_chunks[idx],
+                    bot_id=sender_bot.id,
+                )
+            except Exception as exc:
+                # 回推失败仅记日志：消息已发出、冷却已占，不再让异常上抛导致任务半残
+                # （该回复将缺失入库，接受此降级；用量此前已在 _execute_and_send 落账）。
+                logger.warning(
+                    "群组 %s 主动回复回推 Redis Stream 失败 (message_id=%s): %s",
+                    parsed.chat_id, getattr(s_msg, "message_id", None), exc,
+                )
         logger.info("✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s", parsed.chat_id, decision_label, target_reply_id, [m.message_id for m in sent_messages])
         return True
 

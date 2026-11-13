@@ -2,6 +2,7 @@
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -138,15 +139,33 @@ async def apply_negative_feedback_penalty(
     redis_client: aioredis.Redis,
     chat_id: int,
 ) -> int:
-    """记录负反馈惩罚并在独立写事务提交后按需关闭 Redis 主动发言缓存。"""
+    """记录负反馈惩罚并在独立写事务提交后按需关闭 Redis 主动发言缓存。
+
+    顺序说明：DB 更新需要 Redis 窗口计数（window_count），故 Redis ZADD 仍先行；
+    若 DB 提交失败，用 ZREM 补偿删掉本次刚写入的成员，避免 Redis/DB 镜像差 1
+    （成员为毫秒时间戳字符串，与 ProactiveStateManager.record_negative_feedback
+    的成员格式一致，显式传入 now_ts 以便失败时能精确补偿）。
+    """
     state_mgr = ProactiveStateManager(redis_client)
-    window_count = await state_mgr.record_negative_feedback(chat_id)
+    now_ts = time.time()
+    window_count = await state_mgr.record_negative_feedback(chat_id, now_ts=now_ts)
 
     update_kwargs: dict[str, Any] = {"proactive_negative_feedback_count": window_count}
     if window_count >= 3:
         update_kwargs["proactive_enabled"] = False
-    async with session_factory.begin() as session:
-        await chat_repo.update_proactive_config(session, chat_id=chat_id, **update_kwargs)
+    try:
+        async with session_factory.begin() as session:
+            await chat_repo.update_proactive_config(session, chat_id=chat_id, **update_kwargs)
+    except Exception:
+        member = f"{int(now_ts * 1000)}"
+        try:
+            await redis_client.zrem(f"tg:proactive:neg_feedbacks:{chat_id}", member)
+        except Exception as comp_exc:
+            logger.warning(
+                "负反馈 DB 写失败后补偿删除 Redis 成员失败 (chat=%s, member=%s): %s",
+                chat_id, member, comp_exc,
+            )
+        raise
 
     await state_mgr.set_penalty(chat_id, penalty_seconds=14400)
     if window_count >= 3:

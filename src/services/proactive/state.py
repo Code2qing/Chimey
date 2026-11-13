@@ -70,6 +70,12 @@ class ProactiveStateManager:
 
     DELAYED_QUEUE_KEY = "tg:proactive:delayed_queue"
 
+    # 门禁占位持有时长（秒）：仅覆盖"门禁通过 → 成功介入落 last_intervention
+    # 时间戳"的在途窗口。成功介入后由 last_intervention 时间戳接管拦截；
+    # 中途失败（无发送方、LLM 失败等）则占位 300 秒后自动过期放行，与被拒
+    # 退避（300 秒）同量级，不把失败任务的拦截延长到整段冷却时长。
+    GATE_HOLD_SECONDS = 300
+
     def __init__(self, redis_client: aioredis.Redis):
         self.redis = redis_client
 
@@ -240,6 +246,22 @@ class ProactiveStateManager:
                     chat_id, daily_count, max_daily_banter, timezone_str, today_str
                 )
                 return False
+
+        # 6. 门禁占位：全部检查通过后用 SET NX 原子占位，防止并发任务
+        # （双 worker 进程 / 同一触发重复入队）双双通过门禁重复介入。
+        # 占位键 tg:proactive:gate:{chat_id}:{track} 与冷却时间戳键
+        # (last_intervention)、退避键 (rejection) 语义不同：它只标记"已有
+        # 一条任务在途"，不参与冷却时长计算；占位失败或 Redis 异常均按
+        # 不通过处理（fail-closed，避免无法保证互斥时放行）。
+        gate_key = f"tg:proactive:gate:{chat_id}:{track}"
+        try:
+            held = await self.redis.set(gate_key, "1", ex=self.GATE_HOLD_SECONDS, nx=True)
+        except Exception as exc:
+            logger.warning("群组 %s 轨道 %s 门禁占位失败，拦截主动交互: %s", chat_id, track, exc)
+            return False
+        if not held:
+            logger.info("群组 %s 轨道 %s 已有在途介入任务占位 (key: %s)，拦截重复介入", chat_id, track, gate_key)
+            return False
 
         return True
 

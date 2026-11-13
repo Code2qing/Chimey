@@ -272,7 +272,9 @@ async def _elect_bot_via_redis(
 ) -> int:
     """通过 Redis SETNX 原子竞选主负责 Bot 并异步写透 DB"""
     try:
-        won = await redis_client.set(cache_key, str(current_bot_id), nx=True)
+        won = await redis_client.set(
+            cache_key, str(current_bot_id), nx=True, ex=CHAT_CACHE_TTL_SECONDS
+        )
         if won:
             await _persist_chat_bot_id(chat_id, current_bot_id, title, session_factory)
             return current_bot_id
