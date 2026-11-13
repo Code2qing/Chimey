@@ -233,26 +233,6 @@ class HybridSearchService:
         )
         return rows, time.perf_counter() - t_start
 
-    async def _first_stage_retrieval(
-        self,
-        session: AsyncSession,
-        chat_id: int,
-        query: str,
-        participant_user_id: int | None = None,
-        alias_names: list[str] | None = None,
-        candidate_limit: int = 15,
-        start_time: Any | None = None,
-        end_time: Any | None = None,
-    ) -> list[dict[str, Any]]:
-        """执行 pgvector 向量检索与 pg_trgm 关键词检索，并通过 RRF 算法合并排序"""
-        query_vector, embed_elapsed = await self.compute_query_embedding(query)
-        return await self.retrieve_stage1(
-            session=session, chat_id=chat_id, query=query, query_vector=query_vector,
-            embed_elapsed=embed_elapsed, participant_user_id=participant_user_id,
-            alias_names=alias_names, candidate_limit=candidate_limit,
-            start_time=start_time, end_time=end_time,
-        )
-
     async def _second_stage_rerank(
         self, query: str, candidates: list[dict[str, Any]], top_n: int = 3
     ) -> list[dict[str, Any]]:

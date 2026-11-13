@@ -56,7 +56,15 @@ async def exec_search_episodic_memory(
     search_service: HybridSearchService | None = None,
     user_repo: UserRepository | None = None,
 ) -> list[dict[str, Any]]:
-    """在长期会话分块中执行向量 + 关键词混合检索并精排"""
+    """在长期会话分块中执行向量 + 关键词混合检索并精排
+
+    .. deprecated::
+        本函数持同一 DB 会话横跨 embed 与 rerank 两段外部 HTTP 调用（旧的长会话
+        模式），新代码请改用 :func:`exec_search_episodic_memory_uow`（三段式：
+        Embedding HTTP -> 短只读 DB 会话 -> Rerank HTTP）。本函数仅因
+        ``tests/test_search.py:226`` 仍在使用而保留，行为不变，未来删除前需先
+        迁移该测试。
+    """
     service = search_service or HybridSearchService()
     u_repo = user_repo or default_user_repo
 
