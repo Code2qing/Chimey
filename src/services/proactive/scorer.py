@@ -6,7 +6,8 @@ from typing import Any
 
 import litellm
 
-from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
+from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 
 logger = logging.getLogger("memoflow.proactive.scorer")
 
@@ -96,35 +97,106 @@ def _extract_json_from_llm(raw_text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
+def _build_target_section(
+    target_speaker: str | None,
+    target_text: str | None,
+    target_message_id: int | None,
+) -> str:
+    if not (target_speaker or target_text or target_message_id):
+        return ""
+    lines = ["【待评估的目标消息】"]
+    if target_speaker:
+        lines.append(f"- 目标发言人：{target_speaker}")
+    if target_message_id:
+        lines.append(f"- 目标消息 ID：{target_message_id}")
+    if target_text:
+        lines.append(f"- 目标消息内容：{target_text}")
+    lines.append(
+        "（注意：系统初筛认为该条发言可能值得 AI 介入。请以此消息为核心锚点，结合其后群聊的发展情况评估是否仍需要介入）"
+    )
+    return "\n".join(lines) + "\n\n"
+
+
+def _build_scorer_messages(
+    chat_title: str,
+    timezone_str: str,
+    current_time_str: str,
+    recent_context: str,
+    candidate_track: str,
+    sub_type: str,
+    target_speaker: str | None,
+    target_text: str | None,
+    target_message_id: int | None,
+    historical_hint: str | None,
+) -> list[dict[str, str]]:
+    target_section = _build_target_section(target_speaker, target_text, target_message_id)
+    hint_section = f"【历史记忆检索参考】\n{historical_hint}\n" if historical_hint else ""
+    meaning = CANDIDATE_TRACK_EXPLANATIONS.get(
+        (candidate_track, sub_type),
+        f"群聊特征分类: {candidate_track} - {sub_type}",
+    )
+    prompt = PROACTIVE_DECISION_PROMPT.format(
+        current_time=current_time_str,
+        timezone=timezone_str,
+        chat_title=chat_title,
+        candidate_track=candidate_track,
+        sub_type=sub_type,
+        candidate_track_meaning=meaning,
+        target_message_section=target_section,
+        recent_context=recent_context,
+        historical_hint_section=hint_section,
+    )
+    return [
+        {
+            "role": "system",
+            "content": "你是一个高情商、懂群聊文化的智能体决策器。你理解公开群聊作为轻松社交吹水场所的氛围，在守住红线的前提下，积极捕捉立Flag、夸张断言或轻松热聊中的幽默补刀契机。",
+        },
+        {"role": "user", "content": prompt},
+    ]
+
+
+def _build_scorer_call_kwargs(
+    llm_config: ResolvedScorerConfig,
+    messages: list[dict[str, str]],
+) -> dict[str, Any]:
+    target_model = normalize_model_name(llm_config.model, llm_config.api_base)
+    if not target_model:
+        raise ValueError("打分模型配置缺少有效的 model 标识")
+    call_kwargs: dict[str, Any] = {
+        "model": target_model,
+        "messages": messages,
+        "api_key": llm_config.api_key or "sk-dummy",
+        "temperature": 0.2,
+        "max_tokens": 400,
+    }
+    if llm_config.api_base:
+        call_kwargs["api_base"] = llm_config.api_base
+    if llm_config.reasoning_effort:
+        call_kwargs["reasoning_effort"] = llm_config.reasoning_effort
+    return call_kwargs
+
+
+def _parse_scorer_decision(raw_content: str, usage: LLMCallUsage | None) -> ScorerDecision:
+    data = _extract_json_from_llm(raw_content)
+    raw_reply_id = data.get("reply_to_message_id")
+    reply_to_id: int | None = None
+    if raw_reply_id is not None:
+        try:
+            parsed_id = int(raw_reply_id)
+            reply_to_id = parsed_id if parsed_id > 0 else None
+        except (ValueError, TypeError):
+            reply_to_id = None
+    return ScorerDecision(
+        decision=str(data.get("decision", "NONE")).upper(),
+        confidence=float(data.get("confidence", 0.0)),
+        reason=str(data.get("reason", "")),
+        reply_to_message_id=reply_to_id,
+        usage=usage,
+    )
+
+
 class ProactiveScorer:
-    """Stage 3: Fast LLM 决策与意愿打分器 (支持独立轻量小模型与思考程度配置)"""
-
-    def __init__(
-        self,
-        model: str | None = None,
-        api_base: str | None = None,
-        api_key: str | None = None,
-        reasoning_effort: str | None = None,
-        pricing: ModelPricing | None = None,
-    ):
-        target_model = model or "openai/deepseek-chat"
-        target_base = api_base
-        target_key = api_key or ""
-
-        if "/" not in target_model:
-            if target_base:
-                target_model = f"openai/{target_model}"
-            elif target_model.startswith("gemini"):
-                target_model = f"gemini/{target_model}"
-            elif target_model.startswith("claude"):
-                target_model = f"anthropic/{target_model}"
-
-        self.model = target_model
-        self.api_base = target_base
-        self.api_key = target_key
-        self.reasoning_effort = reasoning_effort
-        self.pricing = pricing
-        self.last_usage: LLMCallUsage | None = None
+    """Stage 3: Fast LLM 决策与意愿打分器（无状态，按次接收 ResolvedScorerConfig）。"""
 
     async def evaluate(
         self,
@@ -134,96 +206,38 @@ class ProactiveScorer:
         recent_context: str,
         candidate_track: str,
         sub_type: str,
+        llm_config: ResolvedScorerConfig,
         target_speaker: str | None = None,
         target_text: str | None = None,
         target_message_id: int | None = None,
         historical_hint: str | None = None,
     ) -> ScorerDecision:
-        """评估最近上下文并返回是否主动介入的决策对象"""
-        target_message_section = ""
-        if target_speaker or target_text or target_message_id:
-            lines = ["【待评估的目标消息】"]
-            if target_speaker:
-                lines.append(f"- 目标发言人：{target_speaker}")
-            if target_message_id:
-                lines.append(f"- 目标消息 ID：{target_message_id}")
-            if target_text:
-                lines.append(f"- 目标消息内容：{target_text}")
-            lines.append(
-                "（注意：系统初筛认为该条发言可能值得 AI 介入。请以此消息为核心锚点，结合其后群聊的发展情况评估是否仍需要介入）"
-            )
-            target_message_section = "\n".join(lines) + "\n\n"
-
-        hint_section = ""
-        if historical_hint:
-            hint_section = f"【历史记忆检索参考】\n{historical_hint}\n"
-
-        meaning = CANDIDATE_TRACK_EXPLANATIONS.get(
-            (candidate_track, sub_type),
-            f"群聊特征分类: {candidate_track} - {sub_type}",
-        )
-
-        prompt = PROACTIVE_DECISION_PROMPT.format(
-            current_time=current_time_str,
-            timezone=timezone_str,
+        """按群配置评估上下文并返回是否主动介入的决策对象。"""
+        messages = _build_scorer_messages(
             chat_title=chat_title,
+            timezone_str=timezone_str,
+            current_time_str=current_time_str,
+            recent_context=recent_context,
             candidate_track=candidate_track,
             sub_type=sub_type,
-            candidate_track_meaning=meaning,
-            target_message_section=target_message_section,
-            recent_context=recent_context,
-            historical_hint_section=hint_section,
+            target_speaker=target_speaker,
+            target_text=target_text,
+            target_message_id=target_message_id,
+            historical_hint=historical_hint,
         )
-
-        messages = [
-            {
-                "role": "system",
-                "content": "你是一个高情商、懂群聊文化的智能体决策器。你理解公开群聊作为轻松社交吹水场所的氛围，在守住红线的前提下，积极捕捉立Flag、夸张断言或轻松热聊中的幽默补刀契机。",
-            },
-            {"role": "user", "content": prompt},
-        ]
-
-        call_kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "api_base": self.api_base,
-            "api_key": self.api_key or "sk-dummy",
-            "temperature": 0.2,
-            "max_tokens": 400,
-        }
-        if self.reasoning_effort:
-            call_kwargs["reasoning_effort"] = self.reasoning_effort
-
+        call_kwargs = _build_scorer_call_kwargs(llm_config, messages)
+        target_model = call_kwargs["model"]
         usage: LLMCallUsage | None = None
-        self.last_usage = None
         try:
             response = await litellm.acompletion(**call_kwargs)
             usage = build_call_usage(
                 response,
-                self.pricing,
-                model_fallback=self.model,
+                llm_config.pricing,
+                model_fallback=target_model,
                 scene="proactive_scorer",
             )
-            self.last_usage = usage
             raw_content = response.choices[0].message.content or ""
-            data = _extract_json_from_llm(raw_content)
-
-            reply_to_id = data.get("reply_to_message_id")
-            if reply_to_id is not None:
-                try:
-                    reply_to_id = int(reply_to_id)
-                    if reply_to_id <= 0:
-                        reply_to_id = None
-                except (ValueError, TypeError):
-                    reply_to_id = None
-
-            return ScorerDecision(
-                decision=str(data.get("decision", "NONE")).upper(),
-                confidence=float(data.get("confidence", 0.0)),
-                reason=str(data.get("reason", "")),
-                reply_to_message_id=reply_to_id,
-                usage=usage,
-            )
+            return _parse_scorer_decision(raw_content, usage)
         except Exception as e:
             logger.error("Fast LLM 主动交互决策调用异常: %s", e)
             return ScorerDecision(
@@ -232,3 +246,8 @@ class ProactiveScorer:
                 reason=f"LLM 调用异常: {e}",
                 usage=usage,
             )
+
+
+proactive_scorer = ProactiveScorer()
+
+__all__ = ["ProactiveScorer", "ScorerDecision", "proactive_scorer"]

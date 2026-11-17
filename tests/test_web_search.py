@@ -52,6 +52,23 @@ async def test_tavily_provider_success():
         assert res.results[0].snippet.endswith("...")
         assert len(res.results[0].snippet) == 103  # 100 + "..."
         assert res.results[1].snippet == "短文本内容"
+        mock_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tavily_provider_closes_client_even_on_search_error():
+    """TavilySearchProvider 按次创建并在异常/成功路径上确保关闭 AsyncTavilyClient。"""
+    mock_client = AsyncMock()
+    mock_client.search.side_effect = RuntimeError("tavily boom")
+    with patch(
+        "src.services.tools.web_search.providers.tavily.AsyncTavilyClient",
+        return_value=mock_client,
+    ):
+        provider = TavilySearchProvider(api_key="tvly-test")
+        with pytest.raises(RuntimeError, match="tavily boom"):
+            await provider.search("test")
+
+    mock_client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -197,17 +214,13 @@ async def test_dispatch_tool_call_web_search():
 @pytest.mark.asyncio
 async def test_agent_with_web_search_flow():
     """测试 Agent 在启用网络搜索时触发工具调用与安全沙箱隔离标签注入"""
-    mock_search_service = AsyncMock()
-    mock_search_service.search.return_value = {
-        "query": "2026年最新人工智能新闻",
-        "provider": "tavily",
-        "results": [{"title": "AI新闻", "url": "https://news.com", "snippet": "新闻摘要"}],
-    }
+    from src.services.llm_types import ResolvedLLMConfig
 
-    agent = AgentService(
+    agent = AgentService(enable_web_search=True)
+    llm_cfg = ResolvedLLMConfig(
         model="openai/gpt-4o",
-        enable_web_search=True,
-        web_search_service=mock_search_service,
+        api_base="https://api.openai.com/v1",
+        api_key="sk-test",
     )
 
     # 模拟第一轮：LLM 请求调用 web_search
@@ -237,7 +250,18 @@ async def test_agent_with_web_search_flow():
     ]
     second_resp.usage = MagicMock(prompt_tokens=30, completion_tokens=20)
 
-    with patch("litellm.acompletion", side_effect=[first_resp, second_resp]) as mock_acompletion:
+    mock_search_res = {
+        "query": "2026年最新人工智能新闻",
+        "provider": "tavily",
+        "results": [{"title": "AI新闻", "url": "https://news.com", "snippet": "新闻摘要"}],
+    }
+    with (
+        patch("litellm.acompletion", side_effect=[first_resp, second_resp]) as mock_acompletion,
+        patch(
+            "src.services.tools.web_search.executor.WebSearchService.search",
+            new=AsyncMock(return_value=mock_search_res),
+        ),
+    ):
         reply = await agent.chat(
             session_factory=MagicMock(),
             chat_id=-100123456,
@@ -245,6 +269,7 @@ async def test_agent_with_web_search_flow():
             timezone_str="Asia/Shanghai",
             user_query="请帮我搜一下最新的AI新闻",
             recent_context=[],
+            llm_config=llm_cfg,
         )
 
         assert "重大突破" in reply

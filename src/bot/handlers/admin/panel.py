@@ -36,12 +36,11 @@ async def cb_panel_groups(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     await state.clear()
-    repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chats = await repo.list_all_chats(session)
+        chats = await chat_repo.list_all_chats(session)
         kb = _build_groups_keyboard(chats) if chats else None
     if not kb:
         await _edit_panel(
@@ -62,13 +61,12 @@ async def cb_panel_proxy_entry(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """控制台上的代理对话入口：复用群组选择键盘"""
     await state.clear()
-    repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chats = await repo.list_all_chats(session)
+        chats = await chat_repo.list_all_chats(session)
         kb = _build_proxy_chat_keyboard(chats) if chats else None
     if not kb:
         await callback.answer("暂无可用群组，请先将 Bot 添加到目标群组", show_alert=True)
@@ -82,7 +80,7 @@ async def cb_chat_menu(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     await state.clear()
@@ -91,7 +89,7 @@ async def cb_chat_menu(
         await callback.answer("参数解析失败", show_alert=True)
         return
     await _refresh_chat_menu(
-        callback, session_factory, chat_id, chat_repo or default_chat_repo, redis_client
+        callback, session_factory, chat_id, chat_repo, redis_client
     )
     await callback.answer()
 
@@ -100,41 +98,39 @@ async def cb_chat_menu(
 async def cb_toggle_active(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     new_active = not chat.is_active
     r = redis_client or get_redis_client()
-    await set_chat_active(r, session_factory, chat_id, new_active, title=None, chat_repo=repo)
+    await set_chat_active(r, session_factory, chat_id, new_active, title=None, chat_repo=chat_repo)
     await callback.answer("🟢 已启用" if new_active else "🔴 已停用")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)
 
 
 @admin_router.callback_query(F.data.startswith("adm:toggle_source:"), SuperAdminFilter())
 async def cb_toggle_source(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     new_source = "userbot" if chat.ingestion_source == "bot" else "bot"
     r = redis_client or get_redis_client()
-    await set_chat_ingestion_source(r, session_factory, chat_id, new_source, chat_repo=repo)
+    await set_chat_ingestion_source(r, session_factory, chat_id, new_source, chat_repo=chat_repo)
     await callback.answer(f"导入源已切换为 {new_source}")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)

@@ -3,7 +3,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.billing import ModelPricing
+from src.services.llm_types import ResolvedVisionConfig
 from src.services.vision import (
+    VisionResult,
     VisionService,
     format_image_content_block,
     resolve_effective_vision_mode,
@@ -72,7 +74,9 @@ async def test_vision_service_describe_image_success_with_usage():
         input_price_per_m=1000.0,
         output_price_per_m=2000.0,
     )
-    svc = VisionService(
+    svc = VisionService()
+    cfg = ResolvedVisionConfig(
+        mode="adapter",
         model="Qwen/Qwen2.5-VL-72B",
         api_base="https://api.siliconflow.cn/v1",
         api_key="sk-test",
@@ -89,21 +93,25 @@ async def test_vision_service_describe_image_success_with_usage():
     )
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=mock_resp)) as mock_call:
-        res = await svc.describe_image("data:image/jpeg;base64,abc", user_query="报错是什么？")
-        assert "<image_content>" in res
-        assert "404 Not Found" in res
+        res = await svc.describe_image(
+            "data:image/jpeg;base64,abc", vision_config=cfg, user_query="报错是什么？"
+        )
+        assert isinstance(res, VisionResult)
+        assert "<image_content>" in res.content_block
+        assert "404 Not Found" in res.content_block
         mock_call.assert_called_once()
         assert mock_call.call_args.kwargs["timeout"] == 15.0
-        assert svc.last_usage is not None
-        assert svc.last_usage.prompt_tokens == 1000
-        assert svc.last_usage.completion_tokens == 200
+        assert res.usage is not None
+        assert res.usage.prompt_tokens == 1000
+        assert res.usage.completion_tokens == 200
         # 1000 * 1000 / 1M + 200 * 2000 / 1M = 1.0 + 0.4 = 1.4
-        assert pytest.approx(svc.last_usage.credits_cost) == 1.4
+        assert pytest.approx(res.usage.credits_cost) == 1.4
 
 
 @pytest.mark.asyncio
 async def test_vision_service_retry_success():
-    svc = VisionService(model="gpt-6-luna", api_key="sk-test")
+    svc = VisionService()
+    cfg = ResolvedVisionConfig(mode="adapter", model="openai/gpt-6-luna", api_key="sk-test")
 
     mock_resp = MagicMock()
     mock_resp.choices = [MagicMock(message=MagicMock(content="重试成功识别"))]
@@ -114,19 +122,20 @@ async def test_vision_service_retry_success():
         "litellm.acompletion",
         new=AsyncMock(side_effect=[RuntimeError("First timeout"), mock_resp]),
     ) as mock_call:
-        res = await svc.describe_image("data:image/jpeg;base64,abc")
-        assert "<image_content>" in res
-        assert "重试成功识别" in res
+        res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
+        assert "<image_content>" in res.content_block
+        assert "重试成功识别" in res.content_block
         assert mock_call.call_count == 2
 
 
 @pytest.mark.asyncio
 async def test_vision_service_describe_image_error_fallback():
-    svc = VisionService(model="gpt-6-luna", api_key="sk-test")
+    svc = VisionService()
+    cfg = ResolvedVisionConfig(mode="adapter", model="openai/gpt-6-luna", api_key="sk-test")
 
     with patch("litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
-        res = await svc.describe_image("data:image/jpeg;base64,abc")
-        assert "<image_content>" in res
-        assert "【提示：图片视觉模型解析暂时不可用】" in res
+        res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
+        assert "<image_content>" in res.content_block
+        assert "【提示：图片视觉模型解析暂时不可用】" in res.content_block
         assert mock_call.call_count == 2
-        assert svc.last_usage is None
+        assert res.usage is None

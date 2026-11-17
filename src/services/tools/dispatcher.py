@@ -5,8 +5,11 @@ from src.db.repositories import (
     MessageRepository,
     UserRepository,
 )
+from src.db.repositories import message_repo as default_message_repo
+from src.db.repositories import user_repo as default_user_repo
 from src.db.session import SessionFactory, async_session_factory
 from src.services.search import HybridSearchService
+from src.services.search import hybrid_search_service as default_search_service
 from src.services.tools.history import (
     exec_count_messages_or_events,
     exec_get_message_context,
@@ -14,6 +17,9 @@ from src.services.tools.history import (
 )
 from src.services.tools.memory import exec_search_episodic_memory_uow
 from src.services.tools.web_search import WebSearchService, exec_web_search
+from src.services.tools.web_search.factory import (
+    web_search_service as default_web_search_service,
+)
 
 
 def _parse_int(val: Any, default: int | None = None) -> int | None:
@@ -28,8 +34,8 @@ async def _handle_search_chat_history(
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
-    message_repo: MessageRepository | None,
-    user_repo: UserRepository | None,
+    message_repo: MessageRepository,
+    user_repo: UserRepository,
 ) -> dict[str, Any]:
     raw_limit = _parse_int(args.get("limit"))
     limit_val = 50 if raw_limit is None else raw_limit
@@ -57,7 +63,7 @@ async def _handle_get_message_context(
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
-    message_repo: MessageRepository | None,
+    message_repo: MessageRepository,
 ) -> dict[str, Any]:
     message_id = _parse_int(args.get("message_id"))
     if message_id is None or message_id <= 0:
@@ -90,8 +96,8 @@ async def _handle_count_messages_or_events(
     chat_id: int,
     args: dict[str, Any],
     timezone_str: str,
-    message_repo: MessageRepository | None,
-    user_repo: UserRepository | None,
+    message_repo: MessageRepository,
+    user_repo: UserRepository,
 ) -> dict[str, Any]:
     raw_kw = args.get("keywords", [])
     keywords = [raw_kw] if isinstance(raw_kw, str) else list(raw_kw)
@@ -111,7 +117,7 @@ async def _handle_count_messages_or_events(
 
 async def _handle_web_search(
     args: dict[str, Any],
-    web_search_service: WebSearchService | None,
+    web_search_service: WebSearchService,
 ) -> dict[str, Any]:
     query = str(args.get("query", "")).strip()
     if not query:
@@ -131,10 +137,10 @@ async def dispatch_tool_call(
     func_name: str,
     args: dict[str, Any],
     timezone_str: str = "Asia/Shanghai",
-    search_service: HybridSearchService | None = None,
-    web_search_service: WebSearchService | None = None,
-    message_repo: MessageRepository | None = None,
-    user_repo: UserRepository | None = None,
+    search_service: HybridSearchService = default_search_service,
+    web_search_service: WebSearchService = default_web_search_service,
+    message_repo: MessageRepository = default_message_repo,
+    user_repo: UserRepository = default_user_repo,
 ) -> Any:
     """工具调度中心（每个 DB 工具独立短只读会话，外部 HTTP 与工具调用不占连接）"""
     args.pop("chat_id", None)

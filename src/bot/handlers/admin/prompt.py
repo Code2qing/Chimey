@@ -22,15 +22,14 @@ async def cb_prompt_input(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入人设文本输入状态"""
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 
@@ -58,21 +57,20 @@ async def cb_prompt_input(
 async def cb_prompt_clear(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     async with session_factory.begin() as session:
-        await repo.update_system_prompt(session, chat_id=chat_id, system_prompt=None)
+        await chat_repo.update_system_prompt(session, chat_id=chat_id, system_prompt=None)
     await callback.answer("已清除自定义人设，恢复默认")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, redis_client)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client)
 
 
 async def _reply_prompt_updated(
@@ -104,7 +102,7 @@ async def handle_prompt_input(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     bot = message.bot
@@ -125,8 +123,7 @@ async def handle_prompt_input(
         )
         return  # 保持在输入状态，允许重试
 
-    repo = chat_repo or default_chat_repo
     async with session_factory.begin() as session:
-        await repo.update_system_prompt(session, chat_id=chat_id, system_prompt=new_prompt)
+        await chat_repo.update_system_prompt(session, chat_id=chat_id, system_prompt=new_prompt)
     await state.clear()
-    await _reply_prompt_updated(bot, message.chat.id, session_factory, chat_id, repo, redis_client)
+    await _reply_prompt_updated(bot, message.chat.id, session_factory, chat_id, chat_repo, redis_client)

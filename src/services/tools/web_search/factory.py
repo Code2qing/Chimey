@@ -123,3 +123,14 @@ class WebSearchService:
 
             # 无备用或降级失败，抛出原异常
             raise primary_exc
+
+
+web_search_service = WebSearchService()
+
+__all__ = [
+    "PROVIDER_REGISTRY",
+    "WebSearchService",
+    "get_search_provider",
+    "register_search_provider",
+    "web_search_service",
+]

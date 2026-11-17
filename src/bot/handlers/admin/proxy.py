@@ -11,7 +11,6 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
-from src.bot.handlers.chat_helpers import build_agent_service
 from src.bot.states import AdminProxyChatState
 from src.bot.utils.media import extract_and_download_photo, extract_target_photo
 from src.bot.utils.sender import (
@@ -29,11 +28,11 @@ from src.db.repositories import ChatRepository, LLMRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
-from src.services.agent import AgentService
+from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
-from src.services.memory import MemoryService
+from src.services.memory import memory_service
 
 from .keyboards import _build_proxy_chat_keyboard
 
@@ -46,16 +45,15 @@ async def _safe_log_proxy_usage(
     user_id: int | None,
     message_id: int,
     records: list[LLMCallUsage],
-    llm_repo: LLMRepository | None = None,
+    llm_repo: LLMRepository = default_llm_repo,
 ) -> None:
     """在独立写事务中记录超管代理对话积分流水。"""
     if not records:
         return
-    repo = llm_repo or default_llm_repo
     try:
         async with session_factory.begin() as session:
             for rec in records:
-                await repo.record_usage(
+                await llm_repo.record_usage(
                     session=session,
                     chat_id=target_chat_id,
                     user_id=user_id,
@@ -99,7 +97,7 @@ async def cb_select_proxy_chat(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """响应内联按钮点击，进入指定群组的代理会话状态"""
     try:
@@ -107,9 +105,8 @@ async def cb_select_proxy_chat(
     except (ValueError, IndexError):
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chat_rec = await repo.get_chat(session, target_chat_id)
+        chat_rec = await chat_repo.get_chat(session, target_chat_id)
     if not chat_rec:
         await callback.answer("未找到该群组记录", show_alert=True)
         return
@@ -138,12 +135,11 @@ async def cb_exit_proxy_chat(callback: CallbackQuery, state: FSMContext) -> None
 async def cb_switch_proxy_chat(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """重新展示群组列表供管理员切换"""
-    repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chats = await repo.list_all_chats(session)
+        chats = await chat_repo.list_all_chats(session)
         kb = _build_proxy_chat_keyboard(chats) if chats else None
     if not kb:
         await callback.answer("无可用群组", show_alert=True)
@@ -165,20 +161,15 @@ async def _load_proxy_context(
     session_factory: SessionFactory,
     target_chat_id: int,
     timezone_str: str,
-    mem_svc: MemoryService,
-    needs_llm_cfg: bool,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> tuple[ResolvedLLMConfig | None, list[dict[str, str]], str | None]:
     """短只读事务：解析目标群按群 LLM 配置并构建工作记忆。"""
-    c_repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        llm_cfg = None
-        if needs_llm_cfg:
-            try:
-                llm_cfg = await resolve_chat_llm_config(session, target_chat_id, c_repo)
-            except LLMConfigError as exc:
-                return None, [], f"⚠️ {exc}"
-        recent_context = await mem_svc.build_working_memory(
+        try:
+            llm_cfg = await resolve_chat_llm_config(session, target_chat_id, chat_repo)
+        except LLMConfigError as exc:
+            return None, [], f"⚠️ {exc}"
+        recent_context = await memory_service.build_working_memory(
             session=session, chat_id=target_chat_id, timezone_str=timezone_str
         )
     return llm_cfg, recent_context, None
@@ -186,14 +177,13 @@ async def _load_proxy_context(
 
 async def _handle_proxy_turn_error(
     exc: Exception,
-    agt_svc: AgentService,
     session_factory: SessionFactory,
     target_chat_id: int,
     sender_id: int | None,
     message: Message,
     bot: Any,
     is_custom_llm: bool,
-    llm_repo: LLMRepository | None = None,
+    llm_repo: LLMRepository = default_llm_repo,
 ) -> None:
     """代理对话失败时落账部分消耗并在自定义 Key 失效时反馈管理员。"""
     await _safe_log_proxy_usage(
@@ -201,7 +191,7 @@ async def _handle_proxy_turn_error(
         target_chat_id,
         sender_id,
         message.message_id,
-        extract_partial_usage_records(exc, agt_svc),
+        extract_partial_usage_records(exc),
         llm_repo=llm_repo,
     )
     if isinstance(exc, litellm.AuthenticationError) and is_custom_llm:
@@ -220,7 +210,7 @@ async def _send_proxy_success_reply(
     message: Message,
     bot: Any,
     reply_content: Any,
-    llm_repo: LLMRepository | None,
+    llm_repo: LLMRepository,
 ) -> None:
     """记录成功调用流水并将转换后的回复消息发回管理员私聊。"""
     records = list(getattr(reply_content, "usage_records", None) or [])
@@ -237,8 +227,7 @@ async def _execute_proxy_turn(
     message: Message,
     bot: Any,
     session_factory: SessionFactory,
-    agt_svc: AgentService,
-    is_custom_llm: bool,
+    llm_cfg: ResolvedLLMConfig,
     target_chat_id: int,
     target_chat_title: str,
     timezone_str: str,
@@ -246,7 +235,7 @@ async def _execute_proxy_turn(
     user_query: str,
     image_data_url: str | None,
     recent_context: list[dict[str, str]],
-    llm_repo: LLMRepository | None = None,
+    llm_repo: LLMRepository = default_llm_repo,
 ) -> None:
     """在无长事务状态下执行代理 Agent 对话、记录流水并返回给管理员私聊。"""
     sender = message.from_user
@@ -254,16 +243,17 @@ async def _execute_proxy_turn(
     sender_id = sender.id if sender else None
     bot_info = await bot.get_me()
     try:
-        reply_content = await agt_svc.chat(
+        reply_content = await agent_service.chat(
             session_factory=session_factory, chat_id=target_chat_id, chat_title=target_chat_title,
             timezone_str=timezone_str, user_query=user_query, recent_context=recent_context,
+            llm_config=llm_cfg,
             custom_system_prompt=custom_system_prompt, sender_name=sender_name,
             bot_name=bot_info.full_name or bot_info.username or "Memoflow", image_data_url=image_data_url,
         )
     except Exception as exc:
         await _handle_proxy_turn_error(
-            exc, agt_svc, session_factory, target_chat_id, sender_id,
-            message, bot, is_custom_llm, llm_repo=llm_repo,
+            exc, session_factory, target_chat_id, sender_id,
+            message, bot, llm_cfg.is_custom, llm_repo=llm_repo,
         )
         return
     await _send_proxy_success_reply(
@@ -293,10 +283,8 @@ async def handle_proxy_chat_message(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    agent_service: AgentService | None = None,
-    memory_service: MemoryService | None = None,
-    chat_repo: ChatRepository | None = None,
-    llm_repo: LLMRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repo: LLMRepository = default_llm_repo,
 ) -> None:
     """处于群组代理状态下，将管理员私聊发言代入目标群执行问答并将结果发回私聊"""
     bot = message.bot
@@ -311,17 +299,16 @@ async def handle_proxy_chat_message(
         return
     timezone_str = data.get("timezone", "Asia/Shanghai")
     llm_cfg, recent_context, err_text = await _load_proxy_context(
-        session_factory, target_chat_id, timezone_str, memory_service or MemoryService(),
-        agent_service is None, chat_repo=chat_repo,
+        session_factory, target_chat_id, timezone_str, chat_repo=chat_repo,
     )
-    if err_text:
-        await safe_send_message(bot, message.chat.id, err_text, reply_to_message_id=message.message_id)
+    if err_text or llm_cfg is None:
+        if err_text:
+            await safe_send_message(bot, message.chat.id, err_text, reply_to_message_id=message.message_id)
         return
-    agt_svc, is_custom_llm = build_agent_service(agent_service, llm_cfg)
     typing_task = asyncio.create_task(_keep_typing_alive(bot, message.chat.id))
     try:
         await _execute_proxy_turn(
-            message, bot, session_factory, agt_svc, is_custom_llm, target_chat_id,
+            message, bot, session_factory, llm_cfg, target_chat_id,
             data.get("target_chat_title", "群聊"), timezone_str, data.get("custom_prompt"),
             user_query, image_data_url, recent_context, llm_repo=llm_repo,
         )

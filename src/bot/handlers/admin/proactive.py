@@ -32,15 +32,14 @@ from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 async def cb_proactive_toggle(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 
@@ -52,7 +51,7 @@ async def cb_proactive_toggle(
         r,
         session_factory,
         chat_id=chat_id,
-        chat_repo=repo,
+        chat_repo=chat_repo,
         reset_neg_feedback=new_enabled,
         proactive_enabled=new_enabled,
         proactive_mode=chat.proactive_mode or "all",
@@ -61,14 +60,14 @@ async def cb_proactive_toggle(
         await ProactiveStateManager(r).clear_penalty_and_negative_feedbacks(chat_id)
 
     await callback.answer("🟢 主动讨论已开启" if new_enabled else "🔴 主动讨论已关闭")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)
 
 
 @admin_router.callback_query(F.data.startswith("adm:pmode:"), SuperAdminFilter())
 async def cb_proactive_mode(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     parts = callback.data.split(":", 3)
@@ -78,17 +77,16 @@ async def cb_proactive_mode(
         await callback.answer("参数解析失败", show_alert=True)
         return
 
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     r = redis_client or get_redis_client()
     await set_chat_proactive_config(
-        r, session_factory, chat_id=chat_id, chat_repo=repo, proactive_mode=mode
+        r, session_factory, chat_id=chat_id, chat_repo=chat_repo, proactive_mode=mode
     )
 
     await callback.answer(f"介入模式已设为：{PROACTIVE_MODES[mode]}")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)
 
 
 @admin_router.callback_query(F.data.startswith("adm:cfgmenu:"), SuperAdminFilter())
@@ -96,15 +94,14 @@ async def cb_advanced_config_menu(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     await _edit_panel(
@@ -120,7 +117,7 @@ async def cb_advanced_config_input(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入某高级配置项的文本输入状态"""
     parts = callback.data.split(":", 3)
@@ -129,8 +126,7 @@ async def cb_advanced_config_input(
     if chat_id is None or key not in ADVANCED_CONFIG_ITEMS:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 
@@ -244,7 +240,7 @@ async def handle_config_value_input(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     bot = message.bot
@@ -268,38 +264,36 @@ async def handle_config_value_input(
         await safe_send_message(bot, message.chat.id, f"❌ {bound_err}\n请重新发送，或发送 /cancel 取消。", reply_to_message_id=message.message_id)
         return  # 保持在输入状态，允许重试
     db_field, label, _hint = items[key]
-    repo = chat_repo or default_chat_repo
-    await _persist_config_value(session_factory, repo, redis_client, scope, key, db_field, parsed, chat_id)
+    await _persist_config_value(session_factory, chat_repo, redis_client, scope, key, db_field, parsed, chat_id)
     await state.clear()
     display = parsed if parsed is not None else "已清除"
     await safe_send_message(bot, message.chat.id, f"✅ **{label}** 已更新为 `{display}`。")
-    await _send_updated_config_menu(bot, message.chat.id, chat_id, scope, session_factory, repo)
+    await _send_updated_config_menu(bot, message.chat.id, chat_id, scope, session_factory, chat_repo)
 
 
 @admin_router.callback_query(F.data.startswith("adm:reset_neg:"), SuperAdminFilter())
 async def cb_reset_negative_feedback(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 
     async with session_factory.begin() as session:
-        await repo.reset_negative_feedback(session, chat_id)
+        await chat_repo.reset_negative_feedback(session, chat_id)
     r = redis_client or get_redis_client()
     await ProactiveStateManager(r).clear_penalty_and_negative_feedbacks(chat_id)
 
     await callback.answer("负反馈计数与惩罚静默已重置")
     async with session_factory() as session:
-        chat = await repo.get_chat(session, chat_id)
+        chat = await chat_repo.get_chat(session, chat_id)
     if chat:
         await _edit_panel(
             callback,

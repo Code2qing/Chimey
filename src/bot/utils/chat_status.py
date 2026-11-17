@@ -105,16 +105,15 @@ async def set_chat_active(
     chat_id: int,
     is_active: bool,
     title: str | None = "Telegram Group",
-    chat_repo: Any | None = None,
+    chat_repo: Any = default_chat_repo,
 ) -> None:
     """更新群组激活状态并在事务提交后同步写入 Redis 缓存"""
     factory = session_factory or async_session_factory
-    repo = chat_repo or default_chat_repo
     async with factory.begin() as session:
         if title is None:
-            await repo.update_is_active(session, chat_id=chat_id, is_active=is_active)
+            await chat_repo.update_is_active(session, chat_id=chat_id, is_active=is_active)
         else:
-            await repo.update_is_active(session, chat_id=chat_id, is_active=is_active, title=title)
+            await chat_repo.update_is_active(session, chat_id=chat_id, is_active=is_active, title=title)
     await sync_redis_cache_value(
         redis_client, f"tg:chat:{chat_id}:is_active", "1" if is_active else "0"
     )
@@ -125,13 +124,12 @@ async def set_chat_ingestion_source(
     session_factory: SessionFactory | None,
     chat_id: int,
     source: str,
-    chat_repo: Any | None = None,
+    chat_repo: Any = default_chat_repo,
 ) -> None:
     """更新群组消息导入源并在事务提交后同步写入 Redis 缓存"""
     factory = session_factory or async_session_factory
-    repo = chat_repo or default_chat_repo
     async with factory.begin() as session:
-        await repo.update_ingestion_source(session, chat_id=chat_id, source=source)
+        await chat_repo.update_ingestion_source(session, chat_id=chat_id, source=source)
     await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:source", source)
 
 
@@ -192,17 +190,16 @@ async def set_chat_proactive_config(
     session_factory: SessionFactory | None,
     chat_id: int,
     title: str = "Telegram Group",
-    chat_repo: Any | None = None,
+    chat_repo: Any = default_chat_repo,
     reset_neg_feedback: bool = False,
     **kwargs: Any,
 ) -> None:
     """更新群组主动交互配置并在事务提交后同步刷新 Redis 缓存"""
     factory = session_factory or async_session_factory
-    repo = chat_repo or default_chat_repo
     async with factory.begin() as session:
         if reset_neg_feedback:
-            await repo.reset_negative_feedback(session, chat_id)
-        await repo.update_proactive_config(session, chat_id=chat_id, title=title, **kwargs)
+            await chat_repo.reset_negative_feedback(session, chat_id)
+        await chat_repo.update_proactive_config(session, chat_id=chat_id, title=title, **kwargs)
     updates: dict[str, str] = {}
     if "proactive_enabled" in kwargs:
         updates[f"tg:chat:{chat_id}:proactive_enabled"] = (
@@ -324,13 +321,12 @@ async def set_chat_assigned_bot_id(
     chat_id: int,
     bot_id: int | None,
     title: str = "Telegram Group",
-    chat_repo: Any | None = None,
+    chat_repo: Any = default_chat_repo,
 ) -> None:
     """设置群组绑定的 Bot ID 并在事务提交后刷新 Redis 缓存"""
     factory = session_factory or async_session_factory
-    repo = chat_repo or default_chat_repo
     async with factory.begin() as session:
-        await repo.update_bot_id(
+        await chat_repo.update_bot_id(
             session, chat_id=chat_id, bot_id=bot_id, title=title
         )
     cache_key = f"tg:chat:{chat_id}:bot_id"

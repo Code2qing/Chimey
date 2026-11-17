@@ -3,7 +3,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.agent import AgentService
+from src.services.billing import LLMCallUsage
+from src.services.llm_types import ResolvedLLMConfig, ResolvedVisionConfig
+from src.services.vision import VisionResult
 from tests.conftest import FakeSessionFactory
+
+
+def _llm_cfg(**overrides) -> ResolvedLLMConfig:
+    defaults = {
+        "model": "openai/deepseek-chat",
+        "api_base": "https://api.deepseek.com/v1",
+        "api_key": "sk-test",
+    }
+    defaults.update(overrides)
+    return ResolvedLLMConfig(**defaults)
 
 
 @pytest.mark.asyncio
@@ -27,6 +40,7 @@ async def test_agent_early_exit_without_tools():
             timezone_str="Asia/Shanghai",
             user_query="你好呀",
             recent_context=[],
+            llm_config=_llm_cfg(),
             bot_name="MyCustomBot",
         )
 
@@ -63,6 +77,7 @@ async def test_agent_sender_identity_prefix():
             timezone_str="Asia/Shanghai",
             user_query="我昨天说了什么？",
             recent_context=[],
+            llm_config=_llm_cfg(),
             sender_name="张三",
         )
 
@@ -93,6 +108,7 @@ async def test_agent_message_id_and_reply_pointer():
             timezone_str="Asia/Shanghai",
             user_query="这家店怎么样？",
             recent_context=[],
+            llm_config=_llm_cfg(),
             sender_name="Dave",
             current_message_id=9099,
             target_reply_info={
@@ -153,6 +169,7 @@ async def test_agent_react_tool_calling_loop():
                 timezone_str="Asia/Shanghai",
                 user_query="昨天张三说了什么？",
                 recent_context=[],
+                llm_config=_llm_cfg(),
             )
 
             assert reply == "昨天张三讨论了关于 PostgreSQL 向量库的选型。"
@@ -204,6 +221,7 @@ async def test_agent_tool_error_resilience():
                 timezone_str="Asia/Shanghai",
                 user_query="帮我查下记忆",
                 recent_context=[],
+                llm_config=_llm_cfg(),
             )
             # 对话没有被中断，成功返回模型降级后的回复
             assert reply == "抱歉，检索暂时出现波动，但群里讨论很少。"
@@ -234,6 +252,7 @@ async def test_agent_assistant_role_in_context():
             timezone_str="Asia/Shanghai",
             user_query="第二点具体展开讲讲",
             recent_context=recent_context,
+            llm_config=_llm_cfg(),
             sender_name="Alice",
         )
 
@@ -277,6 +296,7 @@ async def test_agent_strips_mimicked_prefix():
             timezone_str="Asia/Shanghai",
             user_query="你好",
             recent_context=[],
+            llm_config=_llm_cfg(),
         )
 
         assert reply == "这是干净的回答正文。"
@@ -298,7 +318,7 @@ async def test_agent_reasoning_effort_configurable():
 
     # 1. 配置 reasoning_effort="high"
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
-        agent = AgentService(reasoning_effort="high")
+        agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
             chat_id=123,
@@ -306,13 +326,14 @@ async def test_agent_reasoning_effort_configurable():
             timezone_str="Asia/Shanghai",
             user_query="复杂逻辑推理",
             recent_context=[],
+            llm_config=_llm_cfg(reasoning_effort="high"),
         )
         assert mock_litellm.call_count == 1
         assert mock_litellm.call_args.kwargs.get("reasoning_effort") == "high"
 
     # 2. 默认 None 时不污染额外参数
     with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
-        agent = AgentService(reasoning_effort=None)
+        agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
             chat_id=123,
@@ -320,6 +341,7 @@ async def test_agent_reasoning_effort_configurable():
             timezone_str="Asia/Shanghai",
             user_query="常规问答",
             recent_context=[],
+            llm_config=_llm_cfg(reasoning_effort=None),
         )
         assert mock_litellm.call_count == 1
         assert "reasoning_effort" not in mock_litellm.call_args.kwargs
@@ -366,6 +388,7 @@ async def test_agent_tool_and_llm_timing_logging(caplog):
                     timezone_str="Asia/Shanghai",
                     user_query="查记录",
                     recent_context=[],
+                    llm_config=_llm_cfg(),
                 )
 
     log_text = caplog.text
@@ -404,6 +427,7 @@ async def test_agent_empty_content_returns_honest_message():
             timezone_str="Asia/Shanghai",
             user_query="讲个恐怖故事",
             recent_context=[],
+            llm_config=_llm_cfg(),
         )
 
         assert "无法回答" in reply
@@ -448,6 +472,7 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
                 timezone_str="Asia/Shanghai",
                 user_query="查记录",
                 recent_context=[],
+                llm_config=_llm_cfg(),
             )
 
             assert reply == "根据已有结果总结如下。"
@@ -473,16 +498,16 @@ def _make_usage(prompt=1000, completion=50, cached=800):
 
 
 def test_get_cached_tokens():
-    from src.services.agent import _get_cached_tokens
+    from src.services.agent_types import get_cached_tokens
 
     # 标准位置有值
-    assert _get_cached_tokens(MagicMock(usage=_make_usage(cached=800))) == 800
+    assert get_cached_tokens(MagicMock(usage=_make_usage(cached=800))) == 800
     # 无 details
-    assert _get_cached_tokens(MagicMock(usage=MagicMock(prompt_tokens_details=None))) == 0
+    assert get_cached_tokens(MagicMock(usage=MagicMock(prompt_tokens_details=None))) == 0
     # 无 usage
-    assert _get_cached_tokens(MagicMock(usage=None)) == 0
+    assert get_cached_tokens(MagicMock(usage=None)) == 0
     # cached 为 None
-    assert _get_cached_tokens(MagicMock(usage=_make_usage(cached=None))) == 0
+    assert get_cached_tokens(MagicMock(usage=_make_usage(cached=None))) == 0
 
 
 @pytest.mark.asyncio
@@ -504,6 +529,7 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
                 timezone_str="Asia/Shanghai",
                 user_query="你好呀",
                 recent_context=[],
+                llm_config=_llm_cfg(),
             )
 
     assert reply == "你好呀。"
@@ -517,7 +543,7 @@ async def test_agent_direct_multimodal_image():
     resp = _make_text_response("我看到了一只猫。")
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call:
-        agent = AgentService(model="gpt-6-luna", supports_vision=True)
+        agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
             chat_id=123,
@@ -525,6 +551,7 @@ async def test_agent_direct_multimodal_image():
             timezone_str="Asia/Shanghai",
             user_query="图里有什么？",
             recent_context=[],
+            llm_config=_llm_cfg(model="gpt-6-luna", supports_vision=True),
             image_data_url="data:image/jpeg;base64,cat123",
         )
         assert reply == "我看到了一只猫。"
@@ -541,14 +568,32 @@ async def test_agent_vision_adapter_image():
     session_factory = FakeSessionFactory(AsyncMock())
     resp = _make_text_response("根据图片分析，报错原因是端口冲突。")
 
-    mock_vision = AsyncMock()
-    mock_vision.describe_image.return_value = "<image_content>【OCR】：Port 8080 already in use</image_content>"
+    vision_usage = LLMCallUsage(
+        provider_name="SiliconFlow",
+        model_key="Qwen/Qwen2.5-VL-72B",
+        prompt_tokens=100,
+        cached_tokens=0,
+        completion_tokens=20,
+        credits_cost=0.5,
+    )
+    mock_describe = AsyncMock(
+        return_value=VisionResult(
+            content_block="<image_content>【OCR】：Port 8080 already in use</image_content>",
+            usage=vision_usage,
+        )
+    )
 
+    vision_cfg = ResolvedVisionConfig(
+        mode="adapter",
+        model="Qwen/Qwen2.5-VL-72B",
+        api_base="https://api.siliconflow.cn/v1",
+        api_key="sk-vision",
+    )
     with (
-        patch("src.services.agent.resolve_effective_vision_mode", return_value="adapter"),
+        patch("src.services.agent.vision_service.describe_image", mock_describe),
         patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call,
     ):
-        agent = AgentService(model="openai/deepseek-chat", vision_service=mock_vision)
+        agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
             chat_id=123,
@@ -556,10 +601,13 @@ async def test_agent_vision_adapter_image():
             timezone_str="Asia/Shanghai",
             user_query="为什么启动失败？",
             recent_context=[],
+            llm_config=_llm_cfg(model="openai/deepseek-chat", vision=vision_cfg),
             image_data_url="data:image/jpeg;base64,err456",
         )
         assert reply == "根据图片分析，报错原因是端口冲突。"
-        mock_vision.describe_image.assert_called_once()
+        mock_describe.assert_awaited_once()
+        assert len(reply.usage_records) == 1
+        assert reply.usage_records[0] == vision_usage
         sent_messages = mock_call.call_args.kwargs["messages"]
         user_msg = [m for m in sent_messages if m.get("role") == "user"][0]
         assert isinstance(user_msg["content"], str)
@@ -590,7 +638,7 @@ async def test_agent_attaches_partial_usage_to_exception_without_mutable_state()
         ),
     )
 
-    agent = AgentService(model="openai/deepseek-chat")
+    agent = AgentService()
     assert not hasattr(agent, "last_response")
 
     with (
@@ -605,6 +653,7 @@ async def test_agent_attaches_partial_usage_to_exception_without_mutable_state()
                 timezone_str="Asia/Shanghai",
                 user_query="查历史",
                 recent_context=[],
+                llm_config=_llm_cfg(model="openai/deepseek-chat"),
             )
 
     assert not hasattr(agent, "last_response")
@@ -612,4 +661,123 @@ async def test_agent_attaches_partial_usage_to_exception_without_mutable_state()
     assert partial is not None and len(partial) == 1
     assert partial[0].prompt_tokens == 120
     assert partial[0].completion_tokens == 30
+
+
+@pytest.mark.asyncio
+async def test_agent_concurrent_vision_adapter_usage_isolated():
+    """共享同一 AgentService 与 VisionService 并发看图时，各请求用量相互隔离不串账。"""
+    import asyncio
+
+    from src.services.billing import ModelPricing
+
+    session_factory = FakeSessionFactory(AsyncMock())
+    agent = AgentService()
+
+    async def fake_acompletion(**kwargs):
+        model = kwargs["model"]
+        await asyncio.sleep(0.01)
+        if model == "vision-a":
+            resp = MagicMock(choices=[MagicMock(message=MagicMock(content="图A描述"))])
+            resp.usage = _make_usage(prompt=100, completion=10, cached=0)
+            return resp
+        if model == "vision-b":
+            resp = MagicMock(choices=[MagicMock(message=MagicMock(content="图B描述"))])
+            resp.usage = _make_usage(prompt=500, completion=50, cached=0)
+            return resp
+        if model == "openai/model-a":
+            resp = _make_text_response("回答A")
+            resp.usage = _make_usage(prompt=200, completion=20, cached=0)
+            return resp
+        resp = _make_text_response("回答B")
+        resp.usage = _make_usage(prompt=800, completion=80, cached=0)
+        return resp
+
+    cfg_a = _llm_cfg(
+        model="openai/model-a",
+        pricing=ModelPricing("ProvA", "model-a", input_price_per_m=1000.0, output_price_per_m=1000.0),
+        vision=ResolvedVisionConfig(
+            mode="adapter",
+            model="vision-a",
+            api_key="sk-va",
+            pricing=ModelPricing("VisA", "vision-a", input_price_per_m=1000.0, output_price_per_m=1000.0),
+        ),
+    )
+    cfg_b = _llm_cfg(
+        model="openai/model-b",
+        pricing=ModelPricing("ProvB", "model-b", input_price_per_m=1000.0, output_price_per_m=1000.0),
+        vision=ResolvedVisionConfig(
+            mode="adapter",
+            model="vision-b",
+            api_key="sk-vb",
+            pricing=ModelPricing("VisB", "vision-b", input_price_per_m=1000.0, output_price_per_m=1000.0),
+        ),
+    )
+
+    with patch("litellm.acompletion", side_effect=fake_acompletion):
+        res_a, res_b = await asyncio.gather(
+            agent.chat(
+                session_factory=session_factory,
+                chat_id=1,
+                chat_title="Group A",
+                timezone_str="Asia/Shanghai",
+                user_query="看图A",
+                recent_context=[],
+                llm_config=cfg_a,
+                image_data_url="data:image/jpeg;base64,a",
+            ),
+            agent.chat(
+                session_factory=session_factory,
+                chat_id=2,
+                chat_title="Group B",
+                timezone_str="Asia/Shanghai",
+                user_query="看图B",
+                recent_context=[],
+                llm_config=cfg_b,
+                image_data_url="data:image/jpeg;base64,b",
+            ),
+        )
+
+    assert res_a == "回答A"
+    assert res_b == "回答B"
+    assert [r.model_key for r in res_a.usage_records] == ["vision-a", "model-a"]
+    assert res_a.prompt_tokens == 300 and res_a.completion_tokens == 30
+    assert [r.model_key for r in res_b.usage_records] == ["vision-b", "model-b"]
+    assert res_b.prompt_tokens == 1300 and res_b.completion_tokens == 130
+
+
+@pytest.mark.asyncio
+async def test_agent_vision_adapter_partial_usage_preserved_on_main_llm_failure():
+    """视觉调用成功但主模型报错时，已产生的视觉模型用量仍挂到异常 partial_usage_records。"""
+    from src.services.billing import ModelPricing
+
+    session_factory = FakeSessionFactory(AsyncMock())
+    agent = AgentService()
+    v_resp = MagicMock(choices=[MagicMock(message=MagicMock(content="OCR 结果"))])
+    v_resp.usage = _make_usage(prompt=300, completion=40, cached=0)
+
+    cfg = _llm_cfg(
+        vision=ResolvedVisionConfig(
+            mode="adapter",
+            model="openai/vl-model",
+            api_key="sk-v",
+            pricing=ModelPricing("Vis", "vl-model", input_price_per_m=1000.0, output_price_per_m=2000.0),
+        )
+    )
+    with patch("litellm.acompletion", new=AsyncMock(side_effect=[v_resp, RuntimeError("main down")])):
+        with pytest.raises(RuntimeError, match="main down") as exc_info:
+            await agent.chat(
+                session_factory=session_factory,
+                chat_id=123,
+                chat_title="Test",
+                timezone_str="Asia/Shanghai",
+                user_query="看图",
+                recent_context=[],
+                llm_config=cfg,
+                image_data_url="data:image/jpeg;base64,img",
+            )
+
+    partial = getattr(exc_info.value, "partial_usage_records", None)
+    assert partial is not None and len(partial) == 1
+    assert partial[0].model_key == "vl-model"
+    assert partial[0].prompt_tokens == 300
 

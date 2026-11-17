@@ -1,7 +1,6 @@
 """动态 LLM 供应商与角色槽位配置：加密存取、三级回退解析与连通性测试。"""
 
 import logging
-from dataclasses import dataclass, field
 
 import litellm
 from cryptography.fernet import Fernet, InvalidToken
@@ -11,7 +10,13 @@ from src.config import settings
 from src.db.models import ChatLLMConfig, LLMModel
 from src.db.repositories.llm import LLMRepository, llm_repo
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, ModelPricing
-from src.services.vision import VisionService, resolve_effective_vision_mode
+from src.services.llm_types import (
+    ResolvedLLMConfig,
+    ResolvedScorerConfig,
+    ResolvedVisionConfig,
+    normalize_model_name,
+)
+from src.services.vision import resolve_effective_vision_mode
 
 logger = logging.getLogger("memoflow.llm_config")
 
@@ -79,55 +84,6 @@ def mask_api_key(plain: str | None) -> str:
     return f"{plain[:3]}…{plain[-4:]}"
 
 
-def normalize_model_name(model: str, api_base: str | None) -> str:
-    """LiteLLM Provider 前缀防呆补全"""
-    model = model.strip()
-    if "/" not in model:
-        if api_base:
-            model = f"openai/{model}"
-        elif model.startswith("gemini"):
-            model = f"gemini/{model}"
-        elif model.startswith("claude"):
-            model = f"anthropic/{model}"
-    return model
-
-
-@dataclass
-class ResolvedVisionConfig:
-    """解析后的生效视觉配置；为 None 表示当前无可用多模态看图能力"""
-
-    mode: str  # 'direct' | 'adapter'
-    service: VisionService | None = None
-    pricing: ModelPricing | None = None
-
-
-@dataclass
-class ResolvedScorerConfig:
-    """解析后的打分模型配置（主动交互决策模型）"""
-
-    model: str
-    api_key: str
-    api_base: str
-    reasoning_effort: str | None
-    is_custom: bool
-    pricing: ModelPricing = field(default_factory=ModelPricing)
-
-
-@dataclass
-class ResolvedLLMConfig:
-    """解析后的群组完整 LLM 运行时配置"""
-
-    model: str
-    api_key: str
-    api_base: str
-    reasoning_effort: str | None
-    is_custom: bool
-    supports_vision: bool = False
-    pricing: ModelPricing = field(default_factory=ModelPricing)
-    vision: ResolvedVisionConfig | None = None
-    scorer: ResolvedScorerConfig | None = None
-
-
 def _extract_model_credentials(
     model_obj: LLMModel, label: str
 ) -> tuple[str, str, str, ModelPricing]:
@@ -181,18 +137,18 @@ def _resolve_vision_slot(
     if mode == "none":
         return None
     if mode == "direct":
-        return ResolvedVisionConfig(mode="direct", service=None, pricing=main_pricing)
+        return ResolvedVisionConfig(mode="direct", pricing=main_pricing)
     norm_m, api_key, api_base, v_pricing = _extract_model_credentials(
         v_model_obj, "视觉模型"
     )
-    service = VisionService(
+    return ResolvedVisionConfig(
+        mode="adapter",
         model=norm_m,
-        api_base=api_base,
         api_key=api_key,
+        api_base=api_base,
         timeout=settings.VISION_TIMEOUT,
         pricing=v_pricing,
     )
-    return ResolvedVisionConfig(mode="adapter", service=service, pricing=v_pricing)
 
 
 def _resolve_scorer_slot(

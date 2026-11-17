@@ -68,13 +68,12 @@ async def cb_admin_bots_root(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    bot_repository: BotRepository | None = None,
+    bot_repository: BotRepository = default_bot_repo,
 ) -> None:
     """机器人管理首页：列出系统内所有纳管的机器人"""
     await state.clear()
-    repo = bot_repository or default_bot_repo
     async with session_factory() as session:
-        bots = await repo.list_all_bots(session)
+        bots = await bot_repository.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
     await callback.answer()
 
@@ -84,8 +83,8 @@ async def cb_admin_bot_view(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    bot_repository: BotRepository | None = None,
-    chat_repository: ChatRepository | None = None,
+    bot_repository: BotRepository = default_bot_repo,
+    chat_repository: ChatRepository = default_chat_repo,
 ) -> None:
     """查看指定 Bot 的详情、管辖群数与快捷操作"""
     await state.clear()
@@ -94,11 +93,9 @@ async def cb_admin_bot_view(
         await callback.answer("参数非法", show_alert=True)
         return
 
-    b_repo = bot_repository or default_bot_repo
-    c_repo = chat_repository or default_chat_repo
     async with session_factory() as session:
-        bot_acc = await b_repo.get_bot(session, int(bot_id_str))
-        chats = await c_repo.list_chats_by_bot(session, bot_acc.bot_id) if bot_acc else []
+        bot_acc = await bot_repository.get_bot(session, int(bot_id_str))
+        chats = await chat_repository.list_chats_by_bot(session, bot_acc.bot_id) if bot_acc else []
     if not bot_acc:
         await callback.answer("机器人记录不存在", show_alert=True)
         return
@@ -112,15 +109,14 @@ async def cb_admin_bot_view(
 async def cb_admin_bot_toggle(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    bot_repository: BotRepository | None = None,
+    bot_repository: BotRepository = default_bot_repo,
 ) -> None:
     """切换指定机器人的激活调度状态"""
     bot_id_str = (callback.data or "").split(":")[-1]
     if not bot_id_str.isdigit():
         return
-    b_repo = bot_repository or default_bot_repo
     async with session_factory() as session:
-        bot_acc = await b_repo.get_bot(session, int(bot_id_str))
+        bot_acc = await bot_repository.get_bot(session, int(bot_id_str))
     if not bot_acc:
         return
     if bot_acc.is_default and bot_acc.is_active:
@@ -128,12 +124,12 @@ async def cb_admin_bot_toggle(
         return
     new_active = not bot_acc.is_active
     async with session_factory.begin() as session:
-        await b_repo.set_bot_active(session, bot_acc.bot_id, is_active=new_active)
+        await bot_repository.set_bot_active(session, bot_acc.bot_id, is_active=new_active)
     bot_manager.set_bot_active(bot_acc.bot_id, is_active=new_active)
     msg = "已启用该机器人" if new_active else "已在运行时停用该机器人（下次重启将彻底停止轮询）"
     await callback.answer(msg)
     async with session_factory() as session:
-        bots = await b_repo.list_all_bots(session)
+        bots = await bot_repository.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
 
 
@@ -141,20 +137,19 @@ async def cb_admin_bot_toggle(
 async def cb_admin_bot_setdefault(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    bot_repository: BotRepository | None = None,
+    bot_repository: BotRepository = default_bot_repo,
 ) -> None:
     """将指定机器人设为主控默认机器人"""
     bot_id_str = (callback.data or "").split(":")[-1]
     if not bot_id_str.isdigit():
         return
-    b_repo = bot_repository or default_bot_repo
     bot_id = int(bot_id_str)
     async with session_factory.begin() as session:
-        await b_repo.set_default_bot(session, bot_id)
+        await bot_repository.set_default_bot(session, bot_id)
     bot_manager.set_default_bot_id(bot_id)
     await callback.answer("已设为主控默认机器人")
     async with session_factory() as session:
-        bots = await b_repo.list_all_bots(session)
+        bots = await bot_repository.list_all_bots(session)
     await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
 
 
@@ -209,19 +204,17 @@ async def msg_admin_bot_token_input(
 async def cb_admin_chat_bot_menu(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repository: ChatRepository | None = None,
-    bot_repository: BotRepository | None = None,
+    chat_repository: ChatRepository = default_chat_repo,
+    bot_repository: BotRepository = default_bot_repo,
 ) -> None:
     """打开群组负责机器人切换列表"""
     chat_id = _parse_cb_chat_id(callback.data)
     if not chat_id:
         await callback.answer("参数非法", show_alert=True)
         return
-    c_repo = chat_repository or default_chat_repo
-    b_repo = bot_repository or default_bot_repo
     async with session_factory() as session:
-        chat = await c_repo.get_chat(session, chat_id)
-        bots = await b_repo.list_active_bots(session) if chat else []
+        chat = await chat_repository.get_chat(session, chat_id)
+        bots = await bot_repository.list_active_bots(session) if chat else []
     if not chat:
         await callback.answer("群组不存在", show_alert=True)
         return
@@ -240,7 +233,7 @@ async def cb_admin_chat_bot_menu(
 async def cb_admin_chat_bot_set(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repository: ChatRepository | None = None,
+    chat_repository: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """保存群组负责机器人的切换设置"""
@@ -251,8 +244,7 @@ async def cb_admin_chat_bot_set(
         await callback.answer("参数错误", show_alert=True)
         return
     chat_id, bot_id = int(parts[2]), int(parts[3])
-    c_repo = chat_repository or default_chat_repo
     r = redis_client or get_redis_client()
-    await set_chat_assigned_bot_id(r, session_factory, chat_id, bot_id, chat_repo=c_repo)
+    await set_chat_assigned_bot_id(r, session_factory, chat_id, bot_id, chat_repo=chat_repository)
     await callback.answer("负责 Bot 切换成功")
-    await _refresh_chat_menu(callback, session_factory, chat_id, c_repo, r)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repository, r)

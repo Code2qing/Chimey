@@ -2,19 +2,31 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.llm_types import ResolvedScorerConfig
 from src.services.proactive.scorer import ProactiveScorer
+
+
+def _scorer_cfg(**overrides) -> ResolvedScorerConfig:
+    defaults = {
+        "model": "openai/deepseek-chat",
+        "api_base": "https://api.deepseek.com/v1",
+        "api_key": "sk-test",
+    }
+    defaults.update(overrides)
+    return ResolvedScorerConfig(**defaults)
 
 
 @pytest.mark.asyncio
 async def test_proactive_scorer_utility_decision():
-    scorer = ProactiveScorer(
+    scorer = ProactiveScorer()
+    cfg = _scorer_cfg(
         model="openai/gpt-4o-mini",
         api_base="https://api.openai.com/v1",
         api_key="sk-test",
         reasoning_effort="low",
     )
-    assert scorer.model == "openai/gpt-4o-mini"
-    assert scorer.reasoning_effort == "low"
+    assert cfg.model == "openai/gpt-4o-mini"
+    assert cfg.reasoning_effort == "low"
 
     mock_resp = MagicMock()
     mock_resp.choices = [
@@ -35,6 +47,7 @@ async def test_proactive_scorer_utility_decision():
             recent_context="[message_id: 105] [2026-09-23 19:58:00] Alice: 请问有人知道怎么解决这个问题吗？",
             candidate_track="utility",
             sub_type="question",
+            llm_config=cfg,
             target_speaker="Alice",
             target_text="请问有人知道怎么解决这个问题吗？",
             target_message_id=105,
@@ -75,6 +88,7 @@ async def test_proactive_scorer_banter_decision():
             recent_context="[message_id: 201] [2026-09-23 19:59:50] Bob: 我发誓再也不熬夜了！",
             candidate_track="banter",
             sub_type="flag",
+            llm_config=_scorer_cfg(),
             target_speaker="Bob",
             target_text="我发誓再也不熬夜了！",
             target_message_id=201,
@@ -115,6 +129,7 @@ async def test_proactive_scorer_ky_silent_fallback():
             recent_context="[message_id: 301] A: 吵死了闭嘴\n[message_id: 302] B: 滚",
             candidate_track="banter",
             sub_type="hot_velocity",
+            llm_config=_scorer_cfg(),
         )
 
         assert decision.decision == "NONE"
@@ -145,6 +160,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
             recent_context="[message_id: 304] A: 今天吃了5碗饭\n[message_id: 305] B: 我甚至吃了10碗",
             candidate_track="banter",
             sub_type="hot_velocity",
+            llm_config=_scorer_cfg(),
             target_speaker=None,
             target_text=None,
             target_message_id=None,
@@ -180,6 +196,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
             recent_context="[message_id: 304] A: 哈哈哈\n[message_id: 305] B: 冲冲冲",
             candidate_track="banter",
             sub_type="hot_velocity",
+            llm_config=_scorer_cfg(),
         )
 
         assert decision2.decision == "BANTER"
@@ -207,6 +224,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
             recent_context="[message_id: 304] A: 哈哈哈",
             candidate_track="banter",
             sub_type="hot_velocity",
+            llm_config=_scorer_cfg(),
         )
 
         assert decision3.reply_to_message_id is None

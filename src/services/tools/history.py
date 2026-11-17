@@ -62,18 +62,15 @@ async def exec_search_chat_history(
     after_message_id: int | None = None,
     before_message_id: int | None = None,
     timezone_str: str = "Asia/Shanghai",
-    message_repo: MessageRepository | None = None,
-    user_repo: UserRepository | None = None,
+    message_repo: MessageRepository = default_message_repo,
+    user_repo: UserRepository = default_user_repo,
 ) -> dict[str, Any]:
     """检索指定时间区间的原始群聊记录（支持不可变 user_id 实体消歧与时区防呆对齐）"""
-    m_repo = message_repo or default_message_repo
-    u_repo = user_repo or default_user_repo
-
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, speaker_name, u_repo
+        session, speaker_name, user_repo
     )
 
-    messages, has_more = await m_repo.search_chat_history(
+    messages, has_more = await message_repo.search_chat_history(
         session=session,
         chat_id=chat_id,
         start_time=start_time,
@@ -105,18 +102,15 @@ async def exec_count_messages_or_events(
     keywords: list[str],
     speaker_name: str | None = None,
     timezone_str: str = "Asia/Shanghai",
-    message_repo: MessageRepository | None = None,
-    user_repo: UserRepository | None = None,
+    message_repo: MessageRepository = default_message_repo,
+    user_repo: UserRepository = default_user_repo,
 ) -> dict[str, Any]:
     """统计时间段内的关键词匹配频次与样本提取（支持不可变 user_id 穿透改名与时区防呆对齐）"""
-    m_repo = message_repo or default_message_repo
-    u_repo = user_repo or default_user_repo
-
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, speaker_name, u_repo
+        session, speaker_name, user_repo
     )
 
-    stats = await m_repo.count_messages_or_events(
+    stats = await message_repo.count_messages_or_events(
         session=session,
         chat_id=chat_id,
         start_time=start_time,
@@ -142,11 +136,10 @@ async def exec_get_message_context(
     before_limit: int = 5,
     after_limit: int = 5,
     timezone_str: str = "Asia/Shanghai",
-    message_repo: MessageRepository | None = None,
+    message_repo: MessageRepository = default_message_repo,
 ) -> dict[str, Any]:
     """以指定的 message_id 为中心锚点，获取其前后指定条数的原始群聊上下文"""
-    m_repo = message_repo or default_message_repo
-    return await m_repo.get_message_context(
+    return await message_repo.get_message_context(
         session=session,
         chat_id=chat_id,
         message_id=message_id,

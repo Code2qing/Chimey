@@ -138,13 +138,12 @@ async def cmd_proxy_chat(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """在私聊中发起指定群组的代理问答会话（基于 FSM 有限状态机）"""
     bot = message.bot
-    repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chats = await repo.list_all_chats(session)
+        chats = await chat_repo.list_all_chats(session)
         kb = _build_proxy_chat_keyboard(chats) if chats else None
     if not kb:
         await safe_send_message(

@@ -278,7 +278,7 @@ async def test_resolve_inherits_global_when_chat_not_configured(enc_key):
     assert cfg.pricing.input_price_per_m == 1500.0
     assert cfg.vision is not None
     assert cfg.vision.mode == "adapter"
-    assert cfg.vision.service.model == "Qwen/Qwen2.5-VL-72B"
+    assert cfg.vision.model == "Qwen/Qwen2.5-VL-72B"
     # 打分模型未单独指定，自动回退至主模型
     assert cfg.scorer.model == "openai/deepseek-chat"
 
@@ -317,7 +317,7 @@ async def test_resolve_per_chat_override_and_direct_vision(enc_key):
     # 主模型原生支持多模态且未配独立视觉转写模型 -> direct
     assert cfg.vision is not None
     assert cfg.vision.mode == "direct"
-    assert cfg.vision.service is None
+    assert cfg.vision.model == ""
 
 
 # ---------- 4. 群聊回答计费落库 + 消息尾部展示 + 入库剥离防污染 ----------
@@ -366,11 +366,14 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
         completion_tokens=300,
         usage_records=[usage_item],
     )
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = agent_reply
+    mock_run_agent = AsyncMock(return_value=agent_reply)
 
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
+    prov = _make_provider()
+    main_mdl = _make_model(mid=1, provider=prov)
+    global_cfg = ChatLLMConfig(chat_id=0, main_model_id=1)
+    global_cfg.main_model = main_mdl
+    global_cfg.vision_model = None
+    global_cfg.scorer_model = None
 
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_chat.return_value = MagicMock(
@@ -380,6 +383,9 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
         agent_max_concurrency=2,
         agent_user_rate_limit_count=5,
         agent_user_rate_limit_window=600,
+    )
+    mock_chat_repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: global_cfg if cid == 0 else None
     )
 
     mock_llm_repo = AsyncMock()
@@ -413,12 +419,12 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
             new=AsyncMock(side_effect=_fake_send),
         ) as mock_send,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
     ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             llm_repo=mock_llm_repo,
             redis_client=fake_redis,
@@ -774,6 +780,13 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     chat_cfg.vision_model = None
     chat_cfg.scorer_model = None
 
+    prov = _make_provider()
+    main_mdl = _make_model(mid=1, provider=prov)
+    global_cfg = ChatLLMConfig(chat_id=0, main_model_id=1)
+    global_cfg.main_model = main_mdl
+    global_cfg.vision_model = None
+    global_cfg.scorer_model = None
+
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_chat.return_value = MagicMock(
         timezone="Asia/Shanghai",
@@ -784,27 +797,28 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
         agent_user_rate_limit_window=600,
     )
     mock_chat_repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: global_cfg if cid == 0 else None
+    )
+    mock_chat_repo.get_llm_config = AsyncMock(
         side_effect=lambda _s, cid: chat_cfg if cid == -100123456789 else None
     )
 
     # 1. 验证按群 Key 失效时直接给群内发友好报错
-    auth_err_agent = AsyncMock()
-    auth_err_agent.chat.side_effect = litellm.AuthenticationError(
+    auth_err = litellm.AuthenticationError(
         message="invalid key", llm_provider="openai", model=chat_cfg_main.model_key
     )
-    auth_err_agent.last_response = None
 
     with (
         patch(
             "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
         ) as mock_send,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", new=AsyncMock(side_effect=auth_err)),
     ):
         await handle_agent_chat(
             message=message,
             session_factory=FakeSessionFactory(),
-            agent_service=auth_err_agent,
-            memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
             chat_repo=mock_chat_repo,
             llm_repo=AsyncMock(),
             redis_client=fake_redis,
@@ -812,8 +826,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
         assert "API Key 已失效" in mock_send.call_args.kwargs["text"]
 
     # 2. 验证写账本 DB 异常时回答依然正常发送
-    ok_agent = AsyncMock()
-    ok_agent.chat.return_value = AgentChatResponse(
+    ok_reply = AgentChatResponse(
         "正常生成的回复",
         total_credits=2.5,
         usage_records=[
@@ -838,12 +851,12 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
             "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
         ) as mock_send2,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", new=AsyncMock(return_value=ok_reply)),
     ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory2,
-            agent_service=ok_agent,
-            memory_service=AsyncMock(build_working_memory=AsyncMock(return_value=[])),
             chat_repo=mock_chat_repo,
             llm_repo=failing_llm_repo,
             redis_client=fake_redis,
@@ -907,6 +920,7 @@ async def test_admin_delete_provider_and_model_require_two_step_confirmation(enc
 @pytest.mark.asyncio
 async def test_scorer_retains_usage_on_json_parse_failure():
     """M8 回归：打分器上游响应已产生 Token 消耗但 JSON 解析异常时，仍保留 usage 供账本记录"""
+    from src.services.llm_types import ResolvedScorerConfig
     from src.services.proactive.scorer import ProactiveScorer
 
     pricing = ModelPricing(
@@ -915,7 +929,8 @@ async def test_scorer_retains_usage_on_json_parse_failure():
         input_price_per_m=1000.0,
         output_price_per_m=2000.0,
     )
-    scorer = ProactiveScorer(
+    scorer = ProactiveScorer()
+    scorer_cfg = ResolvedScorerConfig(
         model="Qwen2.5-7B",
         api_base="https://api.siliconflow.cn/v1",
         api_key="sk-test",
@@ -937,6 +952,7 @@ async def test_scorer_retains_usage_on_json_parse_failure():
             recent_context="hi",
             candidate_track="utility",
             sub_type="question",
+            llm_config=scorer_cfg,
         )
     assert decision.decision == "NONE"
     assert decision.usage is not None
@@ -1013,3 +1029,105 @@ def test_migration_0011_legacy_configs_conversion():
     assert len(prov_inserts) == 2
     assert len(mdl_inserts) == 2
     assert len(cfg_inserts) == 2
+
+
+def test_llm_types_fail_fast_on_empty_model_and_effective_scorer():
+    """纯配置对象构造期即校验模型标识非空（无幽灵默认值），effective_scorer 自动回退主模型。"""
+    from src.services.llm_types import (
+        ResolvedLLMConfig,
+        ResolvedScorerConfig,
+        ResolvedVisionConfig,
+    )
+
+    with pytest.raises(ValueError, match="主模型标识"):
+        ResolvedLLMConfig(model="")
+    with pytest.raises(ValueError, match="打分模型标识"):
+        ResolvedScorerConfig(model="   ")
+    with pytest.raises(ValueError, match="视觉模型标识"):
+        ResolvedVisionConfig(mode="adapter", model="")
+
+    cfg = ResolvedLLMConfig(
+        model="gemini-2.5-flash",
+        api_key="sk-g",
+        reasoning_effort="low",
+    )
+    assert cfg.model == "gemini/gemini-2.5-flash"
+    eff = cfg.effective_scorer
+    assert eff.model == "gemini/gemini-2.5-flash"
+    assert eff.reasoning_effort == "low"
+    assert eff.is_custom is False
+
+
+@pytest.mark.asyncio
+async def test_handle_agent_chat_routes_distinct_per_chat_configs(fake_redis, enc_key):
+    """不同群聊调用 handle_agent_chat 时，均按各自解析出的 ResolvedLLMConfig 透传给 agent_service.chat。"""
+    prov = _make_provider(pid=1, name="DeepSeek", api_base="https://api.deepseek.com/v1")
+    global_mdl = _make_model(mid=1, provider=prov, model_key="deepseek-chat")
+    custom_mdl = _make_model(mid=2, provider=prov, model_key="deepseek-reasoner", supports_reasoning=True)
+    global_row = ChatLLMConfig(chat_id=0, main_model_id=1)
+    global_row.main_model = global_mdl
+    custom_row = ChatLLMConfig(chat_id=-100222, main_model_id=2, main_reasoning_effort="high")
+    custom_row.main_model = custom_mdl
+
+    def _get_llm(_s, cid):
+        if cid == -100222:
+            return custom_row
+        if cid == 0:
+            return global_row
+        return None
+
+    chat_repo = AsyncMock()
+    chat_repo.get_chat.return_value = MagicMock(
+        timezone="Asia/Shanghai",
+        system_prompt=None,
+        agent_daily_limit=1000.0,
+        agent_max_concurrency=2,
+        agent_user_rate_limit_count=5,
+        agent_user_rate_limit_window=600,
+    )
+    chat_repo.get_llm_config = AsyncMock(side_effect=_get_llm)
+
+    mock_run_agent = AsyncMock(return_value=AgentChatResponse("ok"))
+
+    def _make_msg(chat_id: int, msg_id: int):
+        m = MagicMock()
+        m.chat.type = "supergroup"
+        m.chat.id = chat_id
+        m.chat.title = f"Group {chat_id}"
+        m.chat.username = None
+        m.message_id = msg_id
+        m.text = "@test_bot hi"
+        m.caption = None
+        m.reply_to_message = None
+        m.photo = None
+        m.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
+        m.bot = AsyncMock()
+        m.bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+        return m
+
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
+        await handle_agent_chat(
+            message=_make_msg(-100111, 1),
+            session_factory=FakeSessionFactory(),
+            chat_repo=chat_repo,
+            llm_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+        await handle_agent_chat(
+            message=_make_msg(-100222, 2),
+            session_factory=FakeSessionFactory(),
+            chat_repo=chat_repo,
+            llm_repo=AsyncMock(),
+            redis_client=fake_redis,
+        )
+
+    assert mock_run_agent.await_count == 2
+    cfg1 = mock_run_agent.call_args_list[0].kwargs["llm_config"]
+    cfg2 = mock_run_agent.call_args_list[1].kwargs["llm_config"]
+    assert cfg1.model == "openai/deepseek-chat" and cfg1.is_custom is False
+    assert cfg2.model == "openai/deepseek-reasoner" and cfg2.is_custom is True and cfg2.reasoning_effort == "high"

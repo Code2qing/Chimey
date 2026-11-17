@@ -21,7 +21,7 @@ async def cb_flowctl_menu(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入 Agent 问答流控配置菜单；顺带清理可能残留的文本输入状态"""
     await state.clear()
@@ -29,8 +29,7 @@ async def cb_flowctl_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     await _edit_panel(
@@ -46,7 +45,7 @@ async def cb_flowctl_input(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入某流控配置项的文本输入状态"""
     parts = callback.data.split(":", 3)
@@ -55,8 +54,7 @@ async def cb_flowctl_input(
     if chat_id is None or key not in AGENT_FLOW_CONTROL_ITEMS:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 

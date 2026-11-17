@@ -210,20 +210,19 @@ async def handle_llm_hub_input(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    llm_repository: LLMRepository | None = None,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """统一分发「🌐 模型与供应商」面板的文本输入"""
     data = await state.get_data()
     key = data.get("config_key")
-    repo = llm_repository or default_llm_repo
     if key == "add_provider":
-        await _handle_add_provider_input(message, state, session_factory, repo)
+        await _handle_add_provider_input(message, state, session_factory, llm_repository)
         return
     if key in _EDIT_PROVIDER_KEYS and data.get("provider_id"):
-        await _handle_edit_provider_input(message, state, session_factory, repo, key, int(data["provider_id"]))
+        await _handle_edit_provider_input(message, state, session_factory, llm_repository, key, int(data["provider_id"]))
         return
     if key == "add_model" and data.get("provider_id"):
-        await _handle_add_model_input(message, state, session_factory, repo, int(data["provider_id"]))
+        await _handle_add_model_input(message, state, session_factory, llm_repository, int(data["provider_id"]))
         return
     if key in _EDIT_MODEL_KEYS and data.get("model_id"):
-        await _handle_edit_model_input(message, state, session_factory, repo, key, int(data["model_id"]))
+        await _handle_edit_model_input(message, state, session_factory, llm_repository, key, int(data["model_id"]))

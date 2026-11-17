@@ -22,6 +22,7 @@ from src.db.repositories import (
 )
 from src.db.session import SessionFactory
 from src.services.embedding import EmbeddingService
+from src.services.embedding import embedding_service as default_embedding_service
 from src.utils.timezone import format_datetime_for_chat
 
 logger = logging.getLogger("memoflow.chunker")
@@ -44,19 +45,19 @@ class ChunkerWorker:
     def __init__(
         self,
         session_factory: SessionFactory | async_sessionmaker,
-        embedding_service: EmbeddingService | None = None,
+        embedding_service: EmbeddingService = default_embedding_service,
         poll_interval: float = 10.0,
-        message_repo: MessageRepository | None = None,
-        chunk_repo: DialogueChunkRepository | None = None,
-        chat_repo: ChatRepository | None = None,
+        message_repo: MessageRepository = default_message_repo,
+        chunk_repo: DialogueChunkRepository = default_chunk_repo,
+        chat_repo: ChatRepository = default_chat_repo,
         recent_days: int | None = settings.CHUNKER_RECENT_DAYS,
     ):
         self.session_factory = session_factory
-        self.embedding_service = embedding_service or EmbeddingService()
+        self.embedding_service = embedding_service
         self.poll_interval = poll_interval
-        self.message_repo = message_repo or default_message_repo
-        self.chunk_repo = chunk_repo or default_chunk_repo
-        self.chat_repo = chat_repo or default_chat_repo
+        self.message_repo = message_repo
+        self.chunk_repo = chunk_repo
+        self.chat_repo = chat_repo
         self.recent_days = recent_days
         self.running = True
 
