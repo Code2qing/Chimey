@@ -4,6 +4,7 @@ import re
 import litellm
 
 from src.config import settings
+from src.services.llm_types import normalize_model_name
 
 
 def clean_embedding_text(text: str) -> str:
@@ -30,10 +31,7 @@ class EmbeddingService:
         batch_size: int = 32,
         max_retries: int = 3,
     ):
-        if "/" not in model and api_base:
-            model = f"openai/{model}"
-
-        self.model = model
+        self.model = normalize_model_name(model, api_base)
         self.api_base = api_base
         self.api_key = api_key
         self.dimensions = dimensions
@@ -101,3 +99,8 @@ class EmbeddingService:
                 await asyncio.sleep(2**attempt)
 
         raise last_exception or RuntimeError("Embedding failed after retries")
+
+
+embedding_service = EmbeddingService()
+
+__all__ = ["EmbeddingService", "clean_embedding_text", "embedding_service"]

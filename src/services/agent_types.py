@@ -1,10 +1,16 @@
-"""Agent 响应模型、用量累加器、文本清理与模型前缀规范化辅助模块。"""
+"""Agent 响应模型、用量累加器、日志收尾与文本清理辅助模块。"""
 
+import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from src.services.billing import LLMCallUsage
+from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
+from src.utils import format_duration
+
+logger = logging.getLogger("memoflow.agent")
 
 
 class AgentChatResponse(str):
@@ -55,6 +61,36 @@ class _UsageAccumulator:
         self.completion_tokens += usage.completion_tokens
         self.credits += usage.credits_cost
 
+    def attach_partial_usage(self, exc: Exception) -> None:
+        """将中断前已产生的 LLM/Vision 用量账单挂载至异常对象，避免可变实例状态并发串扰。"""
+        if self.records and not hasattr(exc, "partial_usage_records"):
+            exc.partial_usage_records = list(self.records)  # type: ignore[attr-defined]
+
+    def record_completion(
+        self,
+        response: Any,
+        llm_config: ResolvedLLMConfig,
+        chat_id: int,
+        label: str,
+    ) -> None:
+        """从单轮 completion 响应中抽取并累计 Token 与积分消耗。"""
+        if not (hasattr(response, "usage") and response.usage):
+            return
+        norm_model = normalize_model_name(llm_config.model, llm_config.api_base)
+        usage = build_call_usage(
+            response, llm_config.pricing, model_fallback=norm_model, scene="agent_chat"
+        )
+        self.add(usage)
+        logger.info(
+            "🧠 [LLM Call] Chat: %s | %s | prompt=%d (cached=%d) completion=%d | credits=%.4f",
+            chat_id,
+            label,
+            usage.prompt_tokens,
+            usage.cached_tokens,
+            usage.completion_tokens,
+            usage.credits_cost,
+        )
+
     def to_response(self, content: str) -> AgentChatResponse:
         return AgentChatResponse(
             content,
@@ -65,18 +101,46 @@ class _UsageAccumulator:
             usage_records=self.records,
         )
 
-
-def normalize_agent_model_name(model: str, api_base: str) -> str:
-    """为未显式带 provider 前缀的模型名称自动补全 litellm 路由前缀。"""
-    if "/" in model:
-        return model
-    if api_base:
-        return f"openai/{model}"
-    if model.startswith("gemini"):
-        return f"gemini/{model}"
-    if model.startswith("claude"):
-        return f"anthropic/{model}"
-    return model
+    def finalize_response(
+        self,
+        prefix: str,
+        chat_id: int,
+        chat_title: str,
+        rounds_executed: int,
+        max_iterations: int,
+        start_time: float,
+        total_llm_time: float,
+        total_tool_time: float,
+        tools_invoked: list[str],
+        content: str | None,
+        empty_fallback: str,
+        finish_reason: Any = None,
+    ) -> AgentChatResponse:
+        """记录 ReAct 完成日志并规范化最终回复文本。"""
+        total_tokens = self.prompt_tokens + self.completion_tokens
+        finish_suffix = f" | Finish reason: {finish_reason}" if finish_reason is not None else ""
+        logger.info(
+            f'🎯 [{prefix}] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
+            "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Credits: %.4f"
+            f"{finish_suffix}",
+            chat_id,
+            chat_title,
+            rounds_executed,
+            max_iterations,
+            format_duration(time.perf_counter() - start_time),
+            format_duration(total_llm_time),
+            format_duration(total_tool_time),
+            tools_invoked or "None",
+            total_tokens,
+            self.prompt_tokens,
+            self.cached_tokens,
+            self.completion_tokens,
+            self.credits,
+        )
+        cleaned = clean_bot_response(content)
+        if not cleaned and finish_reason is not None:
+            logger.warning("⚠️ [Empty Response] Chat: %s | Finish reason: %s", chat_id, finish_reason)
+        return self.to_response(cleaned or empty_fallback)
 
 
 def clean_bot_response(content: str | None) -> str:
@@ -101,10 +165,7 @@ def get_cached_tokens(response: Any) -> int:
         return 0
 
 
-def extract_partial_usage_records(exc: Exception, agt_svc: Any = None) -> list[LLMCallUsage]:
-    """优先从异常附带的部分用量账单中提取流水，兼容旧桩对象的 last_response。"""
+def extract_partial_usage_records(exc: Exception) -> list[LLMCallUsage]:
+    """从异常附带的部分用量账单中提取已产生的调用流水。"""
     partial = getattr(exc, "partial_usage_records", None)
-    if partial:
-        return list(partial)
-    partial_resp = getattr(agt_svc, "last_response", None) if agt_svc is not None else None
-    return list(getattr(partial_resp, "usage_records", None) or [])
+    return list(partial) if partial else []

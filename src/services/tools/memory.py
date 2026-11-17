@@ -10,6 +10,7 @@ from src.db.repositories import (
 )
 from src.db.session import SessionFactory
 from src.services.search import HybridSearchService
+from src.services.search import hybrid_search_service as default_search_service
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 
@@ -53,8 +54,8 @@ async def exec_search_episodic_memory(
     end_time: str | None = None,
     limit: int = 5,
     timezone_str: str = "Asia/Shanghai",
-    search_service: HybridSearchService | None = None,
-    user_repo: UserRepository | None = None,
+    search_service: HybridSearchService = default_search_service,
+    user_repo: UserRepository = default_user_repo,
 ) -> list[dict[str, Any]]:
     """在长期会话分块中执行向量 + 关键词混合检索并精排
 
@@ -65,17 +66,14 @@ async def exec_search_episodic_memory(
         ``tests/test_search.py:226`` 仍在使用而保留，行为不变，未来删除前需先
         迁移该测试。
     """
-    service = search_service or HybridSearchService()
-    u_repo = user_repo or default_user_repo
-
-    user_id, alias_names = await _resolve_episodic_user(session, speaker_name, u_repo)
+    user_id, alias_names = await _resolve_episodic_user(session, speaker_name, user_repo)
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
     et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
 
     actual_limit = min(limit, 10)
     first_stage_limit = max(25, actual_limit * 3)
 
-    chunks = await service.search(
+    chunks = await search_service.search(
         session=session,
         chat_id=chat_id,
         query=query,
@@ -98,23 +96,21 @@ async def exec_search_episodic_memory_uow(
     end_time: str | None = None,
     limit: int = 5,
     timezone_str: str = "Asia/Shanghai",
-    search_service: HybridSearchService | None = None,
-    user_repo: UserRepository | None = None,
+    search_service: HybridSearchService = default_search_service,
+    user_repo: UserRepository = default_user_repo,
 ) -> list[dict[str, Any]]:
     """三段式长期记忆检索：Embedding HTTP -> 短只读 DB 会话 -> Rerank HTTP"""
     if not query.strip():
         return []
-    service = search_service or HybridSearchService()
-    u_repo = user_repo or default_user_repo
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
     et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
     actual_limit = min(limit, 10)
     first_stage_limit = max(25, actual_limit * 3)
 
-    query_vector, embed_elapsed = await service.compute_query_embedding(query)
+    query_vector, embed_elapsed = await search_service.compute_query_embedding(query)
     async with session_factory() as session:
-        user_id, alias_names = await _resolve_episodic_user(session, speaker_name, u_repo)
-        candidates = await service.retrieve_stage1(
+        user_id, alias_names = await _resolve_episodic_user(session, speaker_name, user_repo)
+        candidates = await search_service.retrieve_stage1(
             session=session,
             chat_id=chat_id,
             query=query,
@@ -126,7 +122,7 @@ async def exec_search_episodic_memory_uow(
             start_time=st_dt,
             end_time=et_dt,
         )
-    chunks = await service.finalize_rerank(
+    chunks = await search_service.finalize_rerank(
         chat_id=chat_id,
         query=query,
         candidates=candidates,

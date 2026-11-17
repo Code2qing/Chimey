@@ -15,7 +15,6 @@ from src.bot.handlers.chat_helpers import (
     INACTIVE_PROMPT_COOLDOWN_SECONDS,
     ChatAgentContext,
     apply_negative_feedback_penalty,
-    build_agent_service,
     clean_query_text,
     extract_invoking_message,
     extract_reply_info,
@@ -47,9 +46,8 @@ from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import llm_repo as default_llm_repo
 from src.db.repositories import message_repo as default_message_repo
 from src.db.session import SessionFactory
-from src.services.agent import AgentService
+from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
-from src.services.memory import MemoryService
 
 logger = logging.getLogger("memoflow.chat")
 
@@ -170,7 +168,6 @@ async def handle_inactive_group_prompt(
 
 async def _handle_agent_turn_exception(
     exc: Exception,
-    agt_svc: AgentService,
     session_factory: SessionFactory,
     l_repo: LLMRepository,
     bot: Bot,
@@ -178,7 +175,7 @@ async def _handle_agent_turn_exception(
     is_custom_llm: bool,
 ) -> None:
     """Agent 对话失败时落账部分用量，并在自定义 Key 失效时发群通知。"""
-    partial_records = extract_partial_usage_records(exc, agt_svc)
+    partial_records = extract_partial_usage_records(exc)
     sender_id = message.from_user.id if message.from_user else None
     await safe_record_usage_list(
         session_factory, l_repo, message.chat.id, sender_id, message.message_id, partial_records
@@ -195,7 +192,6 @@ async def _handle_agent_turn_exception(
 
 
 async def _run_agent_chat_turn(
-    agt_svc: AgentService,
     session_factory: SessionFactory,
     l_repo: LLMRepository,
     bot: Bot,
@@ -205,20 +201,20 @@ async def _run_agent_chat_turn(
     target_reply_info: dict[str, Any] | None,
     bot_name: str,
     image_data_url: str | None,
-    is_custom_llm: bool,
 ) -> Any | None:
     """执行 Agent 对话并在出错时转交异常处理。"""
     chat_title = message.chat.title or message.chat.full_name or "Telegram Chat"
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Unknown") if sender else None
     try:
-        return await agt_svc.chat(
+        return await agent_service.chat(
             session_factory=session_factory,
             chat_id=message.chat.id,
             chat_title=chat_title,
             timezone_str=ctx.timezone_str,
             user_query=user_query,
             recent_context=ctx.recent_context,
+            llm_config=ctx.llm_cfg,
             custom_system_prompt=ctx.custom_system_prompt,
             sender_name=sender_name,
             current_message_id=message.message_id,
@@ -228,7 +224,7 @@ async def _run_agent_chat_turn(
         )
     except Exception as exc:
         await _handle_agent_turn_exception(
-            exc, agt_svc, session_factory, l_repo, bot, message, is_custom_llm
+            exc, session_factory, l_repo, bot, message, ctx.llm_cfg.is_custom
         )
         return None
 
@@ -241,7 +237,6 @@ async def _send_and_stream_reply(
     r: aioredis.Redis,
     ctx: ChatAgentContext,
     reply_content: Any,
-    agt_svc: AgentService,
 ) -> None:
     """落账结算积分尾巴、发送群消息并将原文分段回推 Redis Stream。"""
     chat_id = message.chat.id
@@ -251,7 +246,7 @@ async def _send_and_stream_reply(
     )
     display_reply = await settle_usage_and_append_footer(
         session_factory, l_repo, chat_id, sender_id, message.message_id,
-        ctx.timezone_str, ctx.daily_limit, reply_content, agt_svc, clean_reply,
+        ctx.timezone_str, ctx.daily_limit, reply_content, clean_reply,
     )
     sent_messages = await safe_send_message(
         bot=bot, chat_id=chat_id, text=display_reply, reply_to_message_id=message.message_id, parse_mode="HTML"
@@ -269,8 +264,6 @@ async def _invoke_and_reply_agent(
     c_repo: ChatRepository,
     l_repo: LLMRepository,
     r: aioredis.Redis,
-    agent_service: AgentService | None,
-    memory_service: MemoryService,
     user_query: str,
     target_reply_info: dict[str, Any] | None,
     bot_info: Any,
@@ -281,27 +274,24 @@ async def _invoke_and_reply_agent(
     ctx, err_text = await load_chat_agent_context(
         session_factory,
         c_repo,
-        memory_service,
         message.chat.id,
         message.message_id,
         target_reply_id,
         bot_info.id,
-        agent_service is not None,
     )
     if ctx is None:
         if err_text:
             await safe_send_message(bot=bot, chat_id=message.chat.id, text=err_text, reply_to_message_id=message.message_id)
         return
-    agt_svc, is_custom_llm = build_agent_service(agent_service, ctx.llm_cfg)
     bot_name = bot_info.full_name or bot_info.username or "Memoflow"
     typing_task = asyncio.create_task(_keep_typing_alive(bot, message.chat.id))
     try:
         reply_content = await _run_agent_chat_turn(
-            agt_svc, session_factory, l_repo, bot, message, ctx,
-            user_query, target_reply_info, bot_name, image_data_url, is_custom_llm,
+            session_factory, l_repo, bot, message, ctx,
+            user_query, target_reply_info, bot_name, image_data_url,
         )
         if reply_content is not None:
-            await _send_and_stream_reply(bot, message, session_factory, l_repo, r, ctx, reply_content, agt_svc)
+            await _send_and_stream_reply(bot, message, session_factory, l_repo, r, ctx, reply_content)
     finally:
         await _stop_typing_task(typing_task)
 
@@ -312,11 +302,9 @@ async def _invoke_and_reply_agent(
 async def handle_agent_chat(
     message: Message,
     session_factory: SessionFactory,
-    agent_service: AgentService | None = None,
-    memory_service: MemoryService | None = None,
-    chat_repo: ChatRepository | None = None,
-    llm_repo: LLMRepository | None = None,
-    redis_client: aioredis.Redis | None = None,
+    redis_client: aioredis.Redis,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repo: LLMRepository = default_llm_repo,
 ) -> None:
     """核心智能体问答处理器（短事务读配置/记忆、短事务写账本，不持有长连接跨 LLM/HTTP）"""
     if message.chat.type not in ("group", "supergroup"):
@@ -335,15 +323,13 @@ async def handle_agent_chat(
             reply_to_message_id=message.message_id,
         )
         return
-    r = redis_client or get_redis_client()
-    c_repo = chat_repo or default_chat_repo
-    if await check_and_handle_negative_feedback(message, bot, session_factory, c_repo, r, user_query, bot_info.id):
+    if await check_and_handle_negative_feedback(message, bot, session_factory, chat_repo, redis_client, user_query, bot_info.id):
         return
     if not user_query:
         return
     await _invoke_and_reply_agent(
-        bot, message, session_factory, c_repo, llm_repo or default_llm_repo, r,
-        agent_service, memory_service or MemoryService(), user_query, target_reply_info, bot_info, image_data_url,
+        bot, message, session_factory, chat_repo, llm_repo, redis_client,
+        user_query, target_reply_info, bot_info, image_data_url,
     )
 
 
@@ -351,8 +337,8 @@ async def handle_agent_chat(
 async def handle_message_reaction(
     event: MessageReactionUpdated,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
-    message_repo: MessageRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    message_repo: MessageRepository = default_message_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """监听群聊消息 Reaction，针对点踩表情实施退避静默惩罚 (严格校验目标消息属于机器人自身)"""
@@ -360,12 +346,11 @@ async def handle_message_reaction(
         return
     if not has_added_negative_reaction(event):
         return
-    m_repo = message_repo or default_message_repo
     async with session_factory() as session:
-        is_self_msg = await m_repo.is_message_from_self(
+        is_self_msg = await message_repo.is_message_from_self(
             session=session, chat_id=event.chat.id, message_id=event.message_id
         )
     if not is_self_msg:
         return
     r = redis_client or get_redis_client()
-    await apply_negative_feedback_penalty(session_factory, chat_repo or default_chat_repo, r, event.chat.id)
+    await apply_negative_feedback_penalty(session_factory, chat_repo, r, event.chat.id)

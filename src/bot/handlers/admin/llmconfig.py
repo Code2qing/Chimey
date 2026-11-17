@@ -55,8 +55,8 @@ async def cb_llm_menu(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
-    llm_repository: LLMRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """进入单群 LLM 角色槽位配置菜单"""
     await state.clear()
@@ -64,9 +64,7 @@ async def cb_llm_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    c_repo = chat_repo or default_chat_repo
-    l_repo = llm_repository or default_llm_repo
-    await _refresh_chat_llm_panel(callback, session_factory, chat_id, c_repo, l_repo)
+    await _refresh_chat_llm_panel(callback, session_factory, chat_id, chat_repo, llm_repository)
     await callback.answer()
 
 
@@ -75,7 +73,7 @@ async def cb_llm_slot_picker(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    llm_repository: LLMRepository | None = None,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """打开某角色槽位 (main / scorer / vision) 的模型点选列表"""
     await state.clear()
@@ -85,10 +83,9 @@ async def cb_llm_slot_picker(
     if chat_id is None or slot not in LLM_SLOT_LABELS:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    l_repo = llm_repository or default_llm_repo
     async with session_factory() as session:
-        models = await l_repo.list_models(session)
-        binding = await l_repo.get_binding(session, chat_id) if models else None
+        models = await llm_repository.list_models(session)
+        binding = await llm_repository.get_binding(session, chat_id) if models else None
     if not models:
         await callback.answer(
             "尚未注册任何模型，请先在控制台【🌐 模型与供应商】中添加供应商与模型",
@@ -112,8 +109,8 @@ async def cb_llm_bind_model(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
-    llm_repository: LLMRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """点选模型后绑定至对应角色槽位（model_id=0 表示清除并跟随默认）"""
     await state.clear()
@@ -128,15 +125,13 @@ async def cb_llm_bind_model(
         await callback.answer("参数解析失败", show_alert=True)
         return
     slot = parts[3]
-    l_repo = llm_repository or default_llm_repo
-    c_repo = chat_repo or default_chat_repo
     target_val = model_id if model_id > 0 else None
     async with session_factory.begin() as session:
-        await l_repo.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
+        await llm_repository.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
     label = LLM_SLOT_LABELS[slot]
     msg = f"✅ {label}已更新。" if target_val else f"🧹 {label}已恢复默认。"
     await _refresh_chat_llm_panel(
-        callback, session_factory, chat_id, c_repo, l_repo, prefix=msg
+        callback, session_factory, chat_id, chat_repo, llm_repository, prefix=msg
     )
     await callback.answer(msg)
 
@@ -158,8 +153,8 @@ def _resolve_effective_slot_model(chat_cfg, global_cfg, slot: str):
 async def cb_llm_cycle_effort(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
-    llm_repository: LLMRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """一键循环切换主模型或打分模型的思考档位 (关闭 -> low -> medium -> high)"""
     parts = callback.data.split(":", 3)
@@ -168,10 +163,8 @@ async def cb_llm_cycle_effort(
     if chat_id is None or slot not in ("main", "scorer"):
         await callback.answer("参数解析失败", show_alert=True)
         return
-    l_repo = llm_repository or default_llm_repo
-    c_repo = chat_repo or default_chat_repo
     async with session_factory() as session:
-        chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
+        chat_cfg, global_cfg = await llm_repository.get_chat_and_global_bindings(session, chat_id)
     eff_model = _resolve_effective_slot_model(chat_cfg, global_cfg, slot)
     if eff_model is None or not eff_model.supports_reasoning:
         await callback.answer("当前生效模型未开启思考档位支持（可在模型详情中开启）", show_alert=True)
@@ -180,9 +173,9 @@ async def cb_llm_cycle_effort(
     cur = getattr(chat_cfg, field_name, None) if chat_cfg else None
     next_eff = _EFFORT_CYCLE[((_EFFORT_CYCLE.index(cur) if cur in _EFFORT_CYCLE else 0) + 1) % len(_EFFORT_CYCLE)]
     async with session_factory.begin() as session:
-        await l_repo.upsert_binding(session, chat_id, **{field_name: next_eff})
+        await llm_repository.upsert_binding(session, chat_id, **{field_name: next_eff})
     disp = next_eff or "关闭"
-    await _refresh_chat_llm_panel(callback, session_factory, chat_id, c_repo, l_repo, prefix=f"🧠 思考档位已切换为 `{disp}`。")
+    await _refresh_chat_llm_panel(callback, session_factory, chat_id, chat_repo, llm_repository, prefix=f"🧠 思考档位已切换为 `{disp}`。")
     await callback.answer(f"思考档位：{disp}")
 
 
@@ -191,8 +184,8 @@ async def cb_llm_reset(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
-    llm_repository: LLMRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """删除按群 LLM 配置，恢复全部跟随全局默认"""
     await state.clear()
@@ -200,12 +193,10 @@ async def cb_llm_reset(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    c_repo = chat_repo or default_chat_repo
-    l_repo = llm_repository or default_llm_repo
     async with session_factory.begin() as session:
-        deleted = await l_repo.delete_binding(session, chat_id)
+        deleted = await llm_repository.delete_binding(session, chat_id)
     msg = "🧹 已恢复全局默认配置。" if deleted else "本来就是全局默认配置，无需恢复。"
     await _refresh_chat_llm_panel(
-        callback, session_factory, chat_id, c_repo, l_repo, prefix=msg
+        callback, session_factory, chat_id, chat_repo, llm_repository, prefix=msg
     )
     await callback.answer()

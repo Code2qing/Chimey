@@ -57,7 +57,7 @@ async def _build_pstats_text(chat: Any, chat_id: int, r: aioredis.Redis) -> str:
 async def cb_proactive_stats(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     """查看群组主动讨论实时统计与配置报告。"""
@@ -65,7 +65,7 @@ async def cb_proactive_stats(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo or default_chat_repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     text = await _build_pstats_text(chat, chat_id, redis_client or get_redis_client())

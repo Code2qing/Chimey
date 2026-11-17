@@ -107,10 +107,14 @@ async def test_chunker_worker_separates_read_embedding_write_sessions():
 
 
 def test_create_dispatcher_wires_session_factory_without_db_middleware():
-    """验证 create_dispatcher 将 session_factory 注入工作流数据并移除 DatabaseSessionMiddleware。"""
+    """验证 create_dispatcher 将 session_factory 与 redis_client 注入工作流数据，不掺入无状态业务服务与 DatabaseSessionMiddleware。"""
     sentinel_factory = MagicMock()
-    dp = create_dispatcher(session_factory=sentinel_factory, redis_client=FakeRedis())
+    fake_redis = FakeRedis()
+    dp = create_dispatcher(session_factory=sentinel_factory, redis_client=fake_redis)
     assert dp["session_factory"] is sentinel_factory
+    assert dp["redis_client"] is fake_redis
+    assert "agent_service" not in dp.workflow_data
+    assert "memory_service" not in dp.workflow_data
     names = [type(mw).__name__ for mw in dp.update.outer_middleware]
     assert "DatabaseSessionMiddleware" not in names
 

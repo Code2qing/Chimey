@@ -26,7 +26,6 @@ class TavilySearchProvider(BaseSearchProvider):
 
         if not self.api_key:
             raise ValueError("TavilySearchProvider 需要提供有效的 api_key")
-        self.client = AsyncTavilyClient(api_key=self.api_key)
 
     async def search(self, query: str, max_results: int = 5) -> WebSearchResponse:
         logger.info(
@@ -34,15 +33,19 @@ class TavilySearchProvider(BaseSearchProvider):
             query,
             max_results,
         )
-        response = await asyncio.wait_for(
-            self.client.search(
-                query=query,
-                max_results=max_results,
-                search_depth="basic",
-                include_answer=True,
-            ),
-            timeout=self.timeout,
-        )
+        client = AsyncTavilyClient(api_key=self.api_key)
+        try:
+            response = await asyncio.wait_for(
+                client.search(
+                    query=query,
+                    max_results=max_results,
+                    search_depth="basic",
+                    include_answer=True,
+                ),
+                timeout=self.timeout,
+            )
+        finally:
+            await client.close()
 
         results: list[SearchResult] = []
         for item in response.get("results", []):

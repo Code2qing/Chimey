@@ -1,10 +1,48 @@
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 
 from src.bot.handlers.chat import handle_agent_chat, handle_inactive_group_prompt
+from src.config import settings
+from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
+from src.services.llm_config import encrypt_api_key
 from tests.conftest import FakeSessionFactory
+
+
+@pytest.fixture(autouse=True)
+def _llm_enc_key(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+
+def _make_chat_repo(timezone: str = "Asia/Shanghai", system_prompt: str | None = None) -> AsyncMock:
+    prov = LLMProvider(
+        id=1,
+        name="DeepSeek",
+        api_base="https://api.deepseek.com/v1",
+        api_key_enc=encrypt_api_key("sk-test"),
+    )
+    mdl = LLMModel(
+        id=1,
+        provider_id=1,
+        model_key="deepseek-chat",
+        display_name="DeepSeek-V3",
+        supports_vision=False,
+        supports_reasoning=False,
+    )
+    mdl.provider = prov
+    cfg_row = ChatLLMConfig(chat_id=0, main_model_id=1)
+    cfg_row.main_model = mdl
+    cfg_row.vision_model = None
+    cfg_row.scorer_model = None
+
+    repo = AsyncMock()
+    repo.get_chat.return_value = MagicMock(timezone=timezone, system_prompt=system_prompt)
+    repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: cfg_row if cid == 0 else None
+    )
+    return repo
 
 
 @pytest.mark.asyncio
@@ -25,17 +63,12 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
     bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
-    # 构造 Session 与 Service mocks
+    # 构造 Session 与 mocks
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = "这是我的回答内容。"
-
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_run_agent = AsyncMock(return_value="这是我的回答内容。")
+    mock_build_mem = AsyncMock(return_value=[])
+    mock_chat_repo = _make_chat_repo()
 
     # 模拟 safe_send_message 返回发送成功的 bot message
     bot_sent_msg = MagicMock()
@@ -54,14 +87,15 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
     bot_sent_msg.reply_to_message = message
     bot_sent_msg.date = datetime(2026, 9, 18, 12, 0, 0)
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])) as mock_send, \
-         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
-
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])) as mock_send,
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", mock_build_mem),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
@@ -70,13 +104,14 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         mock_send.assert_called_once()
 
         # 验证透传了 current_message_id=1001 与 target_reply_info 给 agent_service.chat
-        mock_agent_svc.chat.assert_called_once_with(
+        mock_run_agent.assert_called_once_with(
             session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
             user_query="帮我总结一下",
             recent_context=[],
+            llm_config=ANY,
             custom_system_prompt=None,
             sender_name="Alice",
             current_message_id=1001,
@@ -86,8 +121,8 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         )
 
         # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
-        mock_mem_svc.build_working_memory.assert_called_once()
-        _wm_kwargs = mock_mem_svc.build_working_memory.call_args.kwargs
+        mock_build_mem.assert_called_once()
+        _wm_kwargs = mock_build_mem.call_args.kwargs
         assert _wm_kwargs["chat_id"] == -100123456789
         assert _wm_kwargs["reply_to_message_id"] is None
         assert _wm_kwargs["current_message_id"] == 1001
@@ -130,14 +165,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
     long_reply = "甲" * 3000 + "\n\n" + "乙" * 3000  # 两段各 3000 字，合计超 4096 必被分段
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = long_reply
-
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_chat_repo = _make_chat_repo()
 
     def _sent_msg(message_id, rendered_text, reply_to):
         m = MagicMock()
@@ -162,13 +190,15 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
         _sent_msg(1003, "渲染后文本二", None),
     ]
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)), \
-         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", new=AsyncMock(return_value=long_reply)),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
@@ -220,20 +250,17 @@ async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
     bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = agent_reply
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_chat_repo = _make_chat_repo()
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)), \
-         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=sent_messages)),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", new=AsyncMock(return_value=agent_reply)),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=FakeSessionFactory(),
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
@@ -319,14 +346,8 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
 
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = "找到了相关链接..."
-
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_run_agent = AsyncMock(return_value="找到了相关链接...")
+    mock_chat_repo = _make_chat_repo()
 
     bot_sent_msg = MagicMock()
     bot_sent_msg.chat.id = -100123456789
@@ -343,21 +364,22 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
     bot_sent_msg.forward_origin = None
     bot_sent_msg.reply_to_message = message
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])), \
-         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
-
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
 
-        # 验证传入 agent_service 的 query 是去除 /ask 后的干净文本
-        mock_agent_svc.chat.assert_called_once()
-        call_kwargs = mock_agent_svc.chat.call_args.kwargs
+        # 验证传入 agent_service.chat 的 query 是去除 /ask 后的干净文本
+        mock_run_agent.assert_called_once()
+        call_kwargs = mock_run_agent.call_args.kwargs
         assert call_kwargs["user_query"] == "昨天群里发了什么链接？"
 
 
@@ -388,14 +410,8 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
 
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = "挺不错的！"
-
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_run_agent = AsyncMock(return_value="挺不错的！")
+    mock_chat_repo = _make_chat_repo()
 
     bot_sent_msg = MagicMock(
         chat=MagicMock(id=-100123456789, title="Test Group"),
@@ -407,20 +423,21 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
         reply_to_message=message,
     )
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])), \
-         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()):
-
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[bot_sent_msg])),
+        patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
 
-        mock_agent_svc.chat.assert_called_once()
-        call_kwargs = mock_agent_svc.chat.call_args.kwargs
+        mock_run_agent.assert_called_once()
+        call_kwargs = mock_run_agent.call_args.kwargs
         assert call_kwargs["current_message_id"] == 9999
         assert call_kwargs["target_reply_info"] == {
             "message_id": 8888,
@@ -510,20 +527,21 @@ async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
     bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
-    mock_agent_svc = AsyncMock()
+    mock_run_agent = AsyncMock()
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send,
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
         await handle_agent_chat(
             message=message,
             session_factory=FakeSessionFactory(),
-            agent_service=mock_agent_svc,
-            memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
             redis_client=fake_redis,
         )
 
     # Agent 未被调用（省 token）
-    mock_agent_svc.chat.assert_not_called()
+    mock_run_agent.assert_not_called()
     # 返回了用法说明
     mock_send.assert_called_once()
     text = mock_send.call_args.args[2]
@@ -550,29 +568,28 @@ def _make_empty_query_message(msg_id=1001):
 @pytest.mark.asyncio
 async def test_handle_agent_chat_empty_query_cooldown(fake_redis):
     """空消息用法说明按群+用户 30s 冷却：冷却期内不再重复发送，且全程不消耗配额"""
-    mock_agent_svc = AsyncMock()
+    mock_run_agent = AsyncMock()
 
-    with patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send:
+    with (
+        patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send,
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
+    ):
         await handle_agent_chat(
             message=_make_empty_query_message(1001),
             session_factory=FakeSessionFactory(),
-            agent_service=mock_agent_svc,
-            memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
             redis_client=fake_redis,
         )
         await handle_agent_chat(
             message=_make_empty_query_message(1002),
             session_factory=FakeSessionFactory(),
-            agent_service=mock_agent_svc,
-            memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
             redis_client=fake_redis,
         )
 
     # 只发送一次用法说明
     assert mock_send.call_count == 1
-    mock_agent_svc.chat.assert_not_called()
+    mock_run_agent.assert_not_called()
     # 未消耗任何配额：用户级窗口与 24h 窗口均无计数
     assert await fake_redis.zcard("tg:ratelimit:-100123456789:101") == 0
     assert await fake_redis.zcard("tg:ratelimit:daily:-100123456789") == 0
@@ -597,12 +614,8 @@ async def test_handle_agent_chat_with_image(fake_redis):
 
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = "识别结果如下"
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
+    mock_run_agent = AsyncMock(return_value="识别结果如下")
+    mock_chat_repo = _make_chat_repo()
 
     with (
         patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])) as mock_send,
@@ -611,24 +624,25 @@ async def test_handle_agent_chat_with_image(fake_redis):
             "src.bot.handlers.chat.extract_and_download_photo",
             new=AsyncMock(return_value="data:image/jpeg;base64,mockb64"),
         ),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
     ):
         await handle_agent_chat(
             message=message,
             session_factory=fake_factory,
-            agent_service=mock_agent_svc,
-            memory_service=mock_mem_svc,
             chat_repo=mock_chat_repo,
             redis_client=fake_redis,
         )
 
         mock_send.assert_called_once()
-        mock_agent_svc.chat.assert_called_once_with(
+        mock_run_agent.assert_called_once_with(
             session_factory=fake_factory,
             chat_id=-100123456789,
             chat_title="Test Group",
             timezone_str="Asia/Shanghai",
             user_query="提取图里的文字",
             recent_context=[],
+            llm_config=ANY,
             custom_system_prompt=None,
             sender_name="Bob",
             current_message_id=2001,
@@ -655,24 +669,22 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
     bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
-    mock_agent_svc = AsyncMock()
-    mock_agent_svc.chat.return_value = "图片下载失败提示"
+    mock_run_agent = AsyncMock(return_value="图片下载失败提示")
 
     with (
         patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])) as mock_send,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
         patch("src.bot.handlers.chat.extract_and_download_photo", new=AsyncMock(return_value=None)),
+        patch("src.bot.handlers.chat.agent_service.chat", mock_run_agent),
     ):
         await handle_agent_chat(
             message=message,
             session_factory=FakeSessionFactory(),
-            agent_service=mock_agent_svc,
-            memory_service=AsyncMock(),
             chat_repo=AsyncMock(),
             redis_client=fake_redis,
         )
 
-        mock_agent_svc.chat.assert_not_called()
+        mock_run_agent.assert_not_called()
         mock_send.assert_called_once()
         assert "图片获取失败" in mock_send.call_args.kwargs["text"]
 
@@ -700,7 +712,6 @@ async def test_handle_agent_chat_records_partial_usage_when_agent_raises(fake_re
     message.bot = bot
 
     fake_factory = FakeSessionFactory()
-    mock_agent_svc = AsyncMock()
     err = RuntimeError("round 2 timeout")
     err.partial_usage_records = [  # type: ignore[attr-defined]
         LLMCallUsage(
@@ -712,26 +723,20 @@ async def test_handle_agent_chat_records_partial_usage_when_agent_raises(fake_re
             credits_cost=0.5,
         )
     ]
-    mock_agent_svc.chat.side_effect = err
 
-    mock_mem_svc = AsyncMock()
-    mock_mem_svc.build_working_memory.return_value = []
-
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai", system_prompt=None)
-
+    mock_chat_repo = _make_chat_repo()
     mock_llm_repo = AsyncMock()
 
     with (
         patch("src.bot.handlers.chat.safe_send_message", new=AsyncMock()) as mock_send,
         patch("src.bot.handlers.chat._keep_typing_alive", new=AsyncMock()),
+        patch("src.bot.handlers.chat_helpers.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.chat.agent_service.chat", new=AsyncMock(side_effect=err)),
     ):
         with pytest.raises(RuntimeError, match="round 2 timeout"):
             await handle_agent_chat(
                 message=message,
                 session_factory=fake_factory,
-                agent_service=mock_agent_svc,
-                memory_service=mock_mem_svc,
                 chat_repo=mock_chat_repo,
                 llm_repo=mock_llm_repo,
                 redis_client=fake_redis,

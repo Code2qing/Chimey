@@ -12,172 +12,205 @@ from src.services.agent_prompt import (
     format_user_query_message,
     wrap_recent_context,
 )
-from src.services.agent_types import (
-    AgentChatResponse,
-    _UsageAccumulator,
-    clean_bot_response,
-    get_cached_tokens,
-    normalize_agent_model_name,
-)
-from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
-from src.services.search import HybridSearchService
-from src.services.tools import WebSearchService, dispatch_tool_call, get_tools_schema
-from src.services.vision import VisionService, resolve_effective_vision_mode
+from src.services.agent_types import AgentChatResponse, _UsageAccumulator
+from src.services.billing import LLMCallUsage
+from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
+from src.services.tools import dispatch_tool_call, get_tools_schema
+from src.services.vision import resolve_effective_vision_mode, vision_service
 from src.utils import format_duration
 
 logger = logging.getLogger("memoflow.agent")
 
-_clean_bot_response = clean_bot_response
-_get_cached_tokens = get_cached_tokens
-
-__all__ = ["AgentChatResponse", "AgentService", "prepare_agent_user_message"]
-
-
-async def prepare_agent_user_message(
-    formatted_query: str,
-    image_data_url: str | None,
-    main_model: str = "",
-    vision_service: VisionService | None = None,
-    vision_mode: str | None = None,
-    supports_vision: bool = False,
-) -> dict[str, Any]:
-    """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示)"""
-    if not image_data_url:
-        return {"role": "user", "content": formatted_query}
-
-    mode = vision_mode or resolve_effective_vision_mode(
-        main_supports_vision=supports_vision,
-        has_vision_adapter=(vision_service is not None),
-    )
-    if mode == "adapter":
-        svc = vision_service or VisionService()
-        image_content_block = await svc.describe_image(image_data_url, user_query=formatted_query)
-        return {"role": "user", "content": f"{formatted_query}\n\n{image_content_block}"}
-
-    if mode == "direct":
-        return {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": formatted_query},
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-            ],
-        }
-
-    unsupported_hint = (
-        "\n\n[系统提示：用户发送了图片，但当前系统配置的主模型为纯文本模型且未配置独立视觉模型，"
-        "无法查看图片内容。请向用户委婉说明无法看图并尝试基于已知文字回答。]"
-    )
-    return {"role": "user", "content": f"{formatted_query}{unsupported_hint}"}
-
-
-def _attach_partial_usage(exc: Exception, tracker: _UsageAccumulator) -> None:
-    """将中断前已产生的 LLM/Vision 用量账单挂载至异常对象，避免可变实例状态并发串扰。"""
-    if tracker.records and not hasattr(exc, "partial_usage_records"):
-        exc.partial_usage_records = list(tracker.records)  # type: ignore[attr-defined]
+__all__ = ["AgentChatResponse", "AgentService", "agent_service"]
 
 
 class AgentService:
-    """Bounded ReAct 智能体核心调度服务
-
-    - 时空感知：动态注入当前现实系统时间与时区，指导模型自主换算绝对时间戳
-    - 严格安全沙箱：绑定后端 chat_id，并使用 <untrusted_chat_history> 强隔离外部群聊内容
-    - 受控循环：最多执行 max_iterations 轮工具多跳查询，防止死循环与 Token 暴增
-    """
+    """Bounded ReAct 智能体核心调度服务（无状态，按次接收 ResolvedLLMConfig）。"""
 
     def __init__(
         self,
-        model: str = "openai/deepseek-chat",
-        api_base: str = "https://api.deepseek.com/v1",
-        api_key: str = "",
-        max_iterations: int = settings.LLM_MAX_ITERATIONS,
-        reasoning_effort: str | None = None,
-        search_service: HybridSearchService | None = None,
-        enable_web_search: bool = settings.WEB_SEARCH_ENABLED,
-        web_search_service: WebSearchService | None = None,
-        vision_service: VisionService | None = None,
-        vision_mode: str | None = None,
-        supports_vision: bool = False,
-        pricing: ModelPricing | None = None,
+        max_iterations: int | None = None,
+        enable_web_search: bool | None = None,
     ):
-        self.model = normalize_agent_model_name(model, api_base)
-        self.api_base = api_base
-        self.api_key = api_key
-        self.max_iterations = max_iterations
-        self.reasoning_effort = reasoning_effort
-        self.search_service = search_service
-        self.enable_web_search = enable_web_search
-        self.web_search_service = web_search_service
-        self.vision_service = vision_service
-        self.vision_mode = vision_mode
-        self.supports_vision = supports_vision
-        self.pricing = pricing
+        self._max_iterations = max_iterations
+        self._enable_web_search = enable_web_search
 
+    @property
+    def max_iterations(self) -> int:
+        return settings.LLM_MAX_ITERATIONS if self._max_iterations is None else self._max_iterations
+
+    @property
+    def enable_web_search(self) -> bool:
+        return settings.WEB_SEARCH_ENABLED if self._enable_web_search is None else self._enable_web_search
+
+    async def prepare_user_message(
+        self,
+        formatted_query: str,
+        image_data_url: str | None,
+        llm_config: ResolvedLLMConfig,
+    ) -> tuple[dict[str, Any], LLMCallUsage | None]:
+        """根据多模态视觉策略，装配 user 消息 payload (纯文本、多模态数组或降级提示) 及视觉调用用量。"""
+        if not image_data_url:
+            return {"role": "user", "content": formatted_query}, None
+
+        vision_cfg = llm_config.vision
+        mode = (
+            vision_cfg.mode
+            if vision_cfg is not None
+            else resolve_effective_vision_mode(
+                main_supports_vision=llm_config.supports_vision,
+                has_vision_adapter=False,
+            )
+        )
+        if mode == "adapter":
+            if vision_cfg is None or not vision_cfg.model:
+                raise ValueError("视觉 adapter 模式缺少有效的 ResolvedVisionConfig 配置")
+            v_result = await vision_service.describe_image(
+                image_data_url=image_data_url,
+                vision_config=vision_cfg,
+                user_query=formatted_query,
+            )
+            return {
+                "role": "user",
+                "content": f"{formatted_query}\n\n{v_result.content_block}",
+            }, v_result.usage
+
+        if mode == "direct":
+            return {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": formatted_query},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ],
+            }, None
+
+        unsupported_hint = (
+            "\n\n[系统提示：用户发送了图片，但当前系统配置的主模型为纯文本模型且未配置独立视觉模型，"
+            "无法查看图片内容。请向用户委婉说明无法看图并尝试基于已知文字回答。]"
+        )
+        return {"role": "user", "content": f"{formatted_query}{unsupported_hint}"}, None
+
+    async def _build_initial_messages(
+        self,
+        chat_id: int,
+        chat_title: str,
+        timezone_str: str,
+        user_query: str,
+        recent_context: list[dict[str, str]],
+        llm_config: ResolvedLLMConfig,
+        custom_system_prompt: str | None,
+        sender_name: str | None,
+        current_message_id: int | None,
+        target_reply_info: dict[str, Any] | None,
+        bot_name: str,
+        image_data_url: str | None,
+    ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
+        system_prompt, current_time_str = build_agent_system_prompt(
+            bot_name=bot_name,
+            chat_title=chat_title,
+            chat_id=chat_id,
+            timezone_str=timezone_str,
+            custom_system_prompt=custom_system_prompt,
+        )
+        formatted_query = format_user_query_message(
+            user_query=user_query,
+            current_time_str=current_time_str,
+            sender_name=sender_name,
+            current_message_id=current_message_id,
+            target_reply_info=target_reply_info,
+        )
+        user_message, vision_usage = await self.prepare_user_message(
+            formatted_query=formatted_query,
+            image_data_url=image_data_url,
+            llm_config=llm_config,
+        )
+        return [
+            {"role": "system", "content": system_prompt},
+            *wrap_recent_context(recent_context),
+            user_message,
+        ], vision_usage
+
+    @staticmethod
     def _build_completion_kwargs(
-        self, messages: list[dict[str, Any]], active_tools: list[dict[str, Any]]
+        llm_config: ResolvedLLMConfig,
+        messages: list[dict[str, Any]],
+        active_tools: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        """构造传给 litellm.acompletion 的请求参数字典。"""
+        norm_model = normalize_model_name(llm_config.model, llm_config.api_base)
         call_kwargs: dict[str, Any] = {
-            "model": self.model,
+            "model": norm_model,
             "messages": messages,
             "tools": active_tools,
             "tool_choice": "auto",
-            "api_base": self.api_base,
-            "api_key": self.api_key or "sk-dummy",
+            "api_key": llm_config.api_key or "sk-dummy",
         }
-        if self.reasoning_effort:
-            call_kwargs["reasoning_effort"] = self.reasoning_effort
+        if llm_config.api_base:
+            call_kwargs["api_base"] = llm_config.api_base
+        if llm_config.reasoning_effort:
+            call_kwargs["reasoning_effort"] = llm_config.reasoning_effort
         return call_kwargs
 
-    def _init_tracker(self, image_data_url: str | None) -> _UsageAccumulator:
-        tracker = _UsageAccumulator()
-        if image_data_url and self.vision_service is not None:
-            v_usage = getattr(self.vision_service, "last_usage", None)
-            if isinstance(v_usage, LLMCallUsage):
-                tracker.add(v_usage)
-        return tracker
-
-    def _record_usage(
-        self, response: Any, tracker: _UsageAccumulator, chat_id: int, label: str
-    ) -> None:
-        if not (hasattr(response, "usage") and response.usage):
-            return
-        usage = build_call_usage(
-            response, self.pricing, model_fallback=self.model, scene="agent_chat"
-        )
-        tracker.add(usage)
-        logger.info(
-            "🧠 [LLM Call] Chat: %s | %s | prompt=%d (cached=%d) completion=%d | credits=%.4f",
-            chat_id, label, usage.prompt_tokens, usage.cached_tokens, usage.completion_tokens, usage.credits_cost,
-        )
-
-    def _parse_tool_args(self, raw_args: str) -> dict[str, Any]:
+    @staticmethod
+    def _parse_tool_args(raw_args: str) -> dict[str, Any]:
         try:
             return json.loads(raw_args)
         except Exception:
             return {}
 
+    @classmethod
     async def _run_tool_call(
-        self, session_factory: SessionFactory, chat_id: int, tool_call: Any, timezone_str: str
+        cls,
+        session_factory: SessionFactory,
+        chat_id: int,
+        tool_call: Any,
+        timezone_str: str,
     ) -> tuple[dict[str, Any], float]:
         func_name = tool_call.function.name
-        args = self._parse_tool_args(tool_call.function.arguments)
-        logger.info("🛠️ [Tool Invoking] Chat: %s | Tool: %s | Args: %s", chat_id, func_name, json.dumps(args, ensure_ascii=False))
+        args = cls._parse_tool_args(tool_call.function.arguments)
+        logger.info(
+            "🛠️ [Tool Invoking] Chat: %s | Tool: %s | Args: %s",
+            chat_id,
+            func_name,
+            json.dumps(args, ensure_ascii=False),
+        )
         t_start = time.perf_counter()
         try:
             tool_result = await dispatch_tool_call(
-                session_factory=session_factory, chat_id=chat_id, func_name=func_name,
-                args=args, timezone_str=timezone_str, search_service=self.search_service,
-                web_search_service=self.web_search_service,
+                session_factory=session_factory,
+                chat_id=chat_id,
+                func_name=func_name,
+                args=args,
+                timezone_str=timezone_str,
             )
             t_elapsed = time.perf_counter() - t_start
-            logger.info("🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %s", chat_id, func_name, format_duration(t_elapsed))
+            logger.info(
+                "🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %s",
+                chat_id,
+                func_name,
+                format_duration(t_elapsed),
+            )
             return tool_result, t_elapsed
         except Exception as e:
             t_elapsed = time.perf_counter() - t_start
-            logger.error("❌ [Tool Execution Failed] Chat: %s | Tool: %s | Time: %s | Error: %s", chat_id, func_name, format_duration(t_elapsed), e, exc_info=True)
-            return {"error": f"工具 {func_name} 执行失败 ({e})。请直接根据当前已知信息回答，或尝试其它时间/关键词条件进行查询。"}, t_elapsed
+            logger.error(
+                "❌ [Tool Execution Failed] Chat: %s | Tool: %s | Time: %s | Error: %s",
+                chat_id,
+                func_name,
+                format_duration(t_elapsed),
+                e,
+                exc_info=True,
+            )
+            return {
+                "error": (
+                    f"工具 {func_name} 执行失败 ({e})。"
+                    "请直接根据当前已知信息回答，或尝试其它时间/关键词条件进行查询。"
+                )
+            }, t_elapsed
 
+    @classmethod
     async def _execute_tool_batch(
-        self,
+        cls,
         session_factory: SessionFactory,
         chat_id: int,
         tool_calls: list[Any],
@@ -185,12 +218,12 @@ class AgentService:
         messages: list[dict[str, Any]],
         tools_invoked: list[str],
     ) -> float:
-        """顺序执行本轮产出的工具调用，每次 DB 工具仅持独立短只读会话"""
+        """顺序执行本轮产出的工具调用，每次 DB 工具仅持独立短只读会话。"""
         batch_time = 0.0
         for tool_call in tool_calls:
             func_name = tool_call.function.name
             tools_invoked.append(func_name)
-            tool_result, t_elapsed = await self._run_tool_call(
+            tool_result, t_elapsed = await cls._run_tool_call(
                 session_factory, chat_id, tool_call, timezone_str
             )
             batch_time += t_elapsed
@@ -206,68 +239,22 @@ class AgentService:
             )
         return batch_time
 
-    async def _build_initial_messages(
-        self,
-        chat_id: int,
-        chat_title: str,
-        timezone_str: str,
-        user_query: str,
-        recent_context: list[dict[str, str]],
-        custom_system_prompt: str | None,
-        sender_name: str | None,
-        current_message_id: int | None,
-        target_reply_info: dict[str, Any] | None,
-        bot_name: str,
-        image_data_url: str | None,
-    ) -> list[dict[str, Any]]:
-        system_prompt, current_time_str = build_agent_system_prompt(
-            bot_name=bot_name, chat_title=chat_title, chat_id=chat_id,
-            timezone_str=timezone_str, custom_system_prompt=custom_system_prompt,
-        )
-        formatted_query = format_user_query_message(
-            user_query=user_query, current_time_str=current_time_str,
-            sender_name=sender_name, current_message_id=current_message_id,
-            target_reply_info=target_reply_info,
-        )
-        user_message = await prepare_agent_user_message(
-            formatted_query=formatted_query, image_data_url=image_data_url,
-            main_model=self.model, vision_service=self.vision_service,
-            vision_mode=self.vision_mode, supports_vision=self.supports_vision,
-        )
-        return [{"role": "system", "content": system_prompt}, *wrap_recent_context(recent_context), user_message]
-
-    def _finalize_result(
-        self,
-        prefix: str, chat_id: int, chat_title: str, rounds_executed: int,
-        start_time: float, total_llm_time: float, total_tool_time: float,
-        tools_invoked: list[str], tracker: _UsageAccumulator,
-        content: str | None, empty_fallback: str, finish_reason: Any = None,
-    ) -> AgentChatResponse:
-        total_tokens = tracker.prompt_tokens + tracker.completion_tokens
-        finish_suffix = f" | Finish reason: {finish_reason}" if finish_reason is not None else ""
-        logger.info(
-            f'🎯 [{prefix}] Chat: %s ("%s") | Rounds: %d/%d | Time: %s (LLM: %s, Tools: %s) | '
-            "Tools called: %s | Tokens: %d (prompt=%d, cached=%d, completion=%d) | Credits: %.4f"
-            f"{finish_suffix}",
-            chat_id, chat_title, rounds_executed, self.max_iterations,
-            format_duration(time.perf_counter() - start_time),
-            format_duration(total_llm_time), format_duration(total_tool_time),
-            tools_invoked or "None", total_tokens, tracker.prompt_tokens,
-            tracker.cached_tokens, tracker.completion_tokens, tracker.credits,
-        )
-        cleaned = _clean_bot_response(content)
-        if not cleaned and finish_reason is not None:
-            logger.warning("⚠️ [Empty Response] Chat: %s | Finish reason: %s", chat_id, finish_reason)
-        return tracker.to_response(cleaned or empty_fallback)
-
+    @classmethod
     async def _call_completion(
-        self, messages: list[dict[str, Any]], active_tools: list[dict[str, Any]],
-        tracker: _UsageAccumulator, chat_id: int, label: str,
+        cls,
+        llm_config: ResolvedLLMConfig,
+        messages: list[dict[str, Any]],
+        active_tools: list[dict[str, Any]],
+        tracker: _UsageAccumulator,
+        chat_id: int,
+        label: str,
     ) -> tuple[Any, float]:
         t_start = time.perf_counter()
-        response = await litellm.acompletion(**self._build_completion_kwargs(messages, active_tools))
+        response = await litellm.acompletion(
+            **cls._build_completion_kwargs(llm_config, messages, active_tools)
+        )
         elapsed = time.perf_counter() - t_start
-        self._record_usage(response, tracker, chat_id, label)
+        tracker.record_completion(response, llm_config, chat_id, label)
         return response, elapsed
 
     async def _run_react_loop(
@@ -277,6 +264,7 @@ class AgentService:
         timezone_str: str,
         messages: list[dict[str, Any]],
         active_tools: list[dict[str, Any]],
+        llm_config: ResolvedLLMConfig,
         tracker: _UsageAccumulator,
     ) -> tuple[int, float, float, list[str], Any | None]:
         """执行 Bounded ReAct 多轮循环，直到模型停止调用工具或触达最大轮数上限。"""
@@ -285,7 +273,7 @@ class AgentService:
         for _ in range(self.max_iterations):
             rounds_executed += 1
             response, llm_elapsed = await self._call_completion(
-                messages, active_tools, tracker, chat_id, f"Round {rounds_executed}"
+                llm_config, messages, active_tools, tracker, chat_id, f"Round {rounds_executed}"
             )
             total_llm_time += llm_elapsed
             response_msg = response.choices[0].message
@@ -304,31 +292,49 @@ class AgentService:
         chat_title: str,
         timezone_str: str,
         messages: list[dict[str, Any]],
+        llm_config: ResolvedLLMConfig,
         tracker: _UsageAccumulator,
         start_time: float,
     ) -> AgentChatResponse:
         """执行 ReAct 循环并汇总最终响应（含触达最大轮数时的收尾总结）。"""
         active_tools = get_tools_schema(enable_web_search=self.enable_web_search)
         rounds_executed, llm_t, tool_t, tools_invoked, done_resp = await self._run_react_loop(
-            factory, chat_id, timezone_str, messages, active_tools, tracker
+            factory, chat_id, timezone_str, messages, active_tools, llm_config, tracker
         )
         if done_resp is not None:
-            return self._finalize_result(
-                "Agent Completed", chat_id, chat_title, rounds_executed, start_time, llm_t, tool_t,
-                tools_invoked, tracker, done_resp.choices[0].message.content,
+            return tracker.finalize_response(
+                "Agent Completed",
+                chat_id,
+                chat_title,
+                rounds_executed,
+                self.max_iterations,
+                start_time,
+                llm_t,
+                tool_t,
+                tools_invoked,
+                done_resp.choices[0].message.content,
                 "抱歉，此类问题我无法回答，换个问法试试吧。",
                 finish_reason=getattr(done_resp.choices[0], "finish_reason", None),
             )
-        messages.append({
-            "role": "user",
-            "content": "[系统提示] 已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答（不要调用工具，直接输出文本；若信息不足请如实说明）。",
-        })
-        final_summary, final_llm_t = await self._call_completion(
-            messages, active_tools, tracker, chat_id, "Final summary"
+        messages.append(
+            {
+                "role": "user",
+                "content": "[系统提示] 已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答（不要调用工具，直接输出文本；若信息不足请如实说明）。",
+            }
         )
-        return self._finalize_result(
-            "Agent Completed (Max Rounds Reached)", chat_id, chat_title, rounds_executed,
-            start_time, llm_t + final_llm_t, tool_t, tools_invoked, tracker,
+        final_summary, final_llm_t = await self._call_completion(
+            llm_config, messages, active_tools, tracker, chat_id, "Final summary"
+        )
+        return tracker.finalize_response(
+            "Agent Completed (Max Rounds Reached)",
+            chat_id,
+            chat_title,
+            rounds_executed,
+            self.max_iterations,
+            start_time,
+            llm_t + final_llm_t,
+            tool_t,
+            tools_invoked,
             final_summary.choices[0].message.content,
             "未能收集到足够信息以回答此问题，请尝试更换时间范围或关键词后再次提问。",
         )
@@ -341,6 +347,7 @@ class AgentService:
         timezone_str: str,
         user_query: str,
         recent_context: list[dict[str, str]],
+        llm_config: ResolvedLLMConfig,
         custom_system_prompt: str | None = None,
         sender_name: str | None = None,
         current_message_id: int | None = None,
@@ -348,16 +355,39 @@ class AgentService:
         bot_name: str = "Memoflow",
         image_data_url: str | None = None,
     ) -> AgentChatResponse:
+        """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
-        messages = await self._build_initial_messages(
-            chat_id, chat_title, timezone_str, user_query, recent_context,
-            custom_system_prompt, sender_name, current_message_id, target_reply_info, bot_name, image_data_url,
+        messages, vision_usage = await self._build_initial_messages(
+            chat_id,
+            chat_title,
+            timezone_str,
+            user_query,
+            recent_context,
+            llm_config,
+            custom_system_prompt,
+            sender_name,
+            current_message_id,
+            target_reply_info,
+            bot_name,
+            image_data_url,
         )
-        tracker = self._init_tracker(image_data_url)
+        tracker = _UsageAccumulator()
+        if vision_usage is not None:
+            tracker.add(vision_usage)
         try:
             return await self._run_react_and_finalize(
-                factory, chat_id, chat_title, timezone_str, messages, tracker, time.perf_counter()
+                factory,
+                chat_id,
+                chat_title,
+                timezone_str,
+                messages,
+                llm_config,
+                tracker,
+                time.perf_counter(),
             )
         except Exception as exc:
-            _attach_partial_usage(exc, tracker)
+            tracker.attach_partial_usage(exc)
             raise
+
+
+agent_service = AgentService()

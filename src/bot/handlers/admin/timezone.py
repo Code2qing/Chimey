@@ -38,7 +38,7 @@ async def cb_timezone_menu(callback: CallbackQuery) -> None:
 async def cb_set_timezone(
     callback: CallbackQuery,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     parts = callback.data.split(":", 3)
@@ -53,14 +53,13 @@ async def cb_set_timezone(
         await callback.answer(f"无效的时区名称: {tz_str}", show_alert=True)
         return
 
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
     async with session_factory.begin() as session:
-        await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+        await chat_repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
     await callback.answer(f"时区已更新为 {tz_str}")
-    await _refresh_chat_menu(callback, session_factory, chat_id, repo, redis_client)
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client)
 
 
 @admin_router.callback_query(F.data.startswith("adm:tzcustom:"), SuperAdminFilter())
@@ -68,15 +67,14 @@ async def cb_timezone_custom(
     callback: CallbackQuery,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入自定义时区文本输入状态"""
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    repo = chat_repo or default_chat_repo
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
 
@@ -123,7 +121,7 @@ async def handle_custom_timezone_input(
     message: Message,
     state: FSMContext,
     session_factory: SessionFactory,
-    chat_repo: ChatRepository | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     bot = message.bot
@@ -143,10 +141,9 @@ async def handle_custom_timezone_input(
             reply_to_message_id=message.message_id,
         )
         return
-    repo = chat_repo or default_chat_repo
     async with session_factory.begin() as session:
-        await repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+        await chat_repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
     await state.clear()
     await _reply_tz_updated(
-        bot, message.chat.id, session_factory, chat_id, tz_str, repo, redis_client
+        bot, message.chat.id, session_factory, chat_id, tz_str, chat_repo, redis_client
     )

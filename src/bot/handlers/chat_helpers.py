@@ -13,7 +13,6 @@ from src.bot.utils.chat_status import sync_redis_cache_value
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository
 from src.db.session import SessionFactory
-from src.services.agent import AgentService
 from src.services.billing import (
     DEFAULT_DAILY_CREDITS_LIMIT,
     LLMCallUsage,
@@ -21,7 +20,7 @@ from src.services.billing import (
 )
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
-from src.services.memory import MemoryService
+from src.services.memory import memory_service
 from src.services.proactive.state import ProactiveStateManager
 
 logger = logging.getLogger("memoflow.chat")
@@ -54,7 +53,7 @@ class ChatAgentContext:
     timezone_str: str
     custom_system_prompt: str | None
     daily_limit: float
-    llm_cfg: ResolvedLLMConfig | None
+    llm_cfg: ResolvedLLMConfig
     recent_context: list[dict[str, str]]
 
 
@@ -205,22 +204,17 @@ async def safe_record_usage_list(
         logger.warning("记录群聊问答积分流水异常 (chat=%s): %s", chat_id, exc)
 
 
-def _extract_usage_summary(
-    reply_obj: Any, agt_svc: Any
-) -> tuple[float, int, list[LLMCallUsage]]:
+def _extract_usage_summary(reply_obj: Any) -> tuple[float, int, list[LLMCallUsage]]:
     """提取 Agent 调用产出的总积分、Token 与逐次流水列表。"""
-    resp = (
-        reply_obj
-        if hasattr(reply_obj, "usage_records")
-        else getattr(agt_svc, "last_response", None)
-    )
-    total_credits = float(getattr(resp, "total_credits", 0.0) or 0.0)
-    records: list[LLMCallUsage] = list(getattr(resp, "usage_records", None) or [])
+    if not hasattr(reply_obj, "usage_records"):
+        return 0.0, 0, []
+    total_credits = float(getattr(reply_obj, "total_credits", 0.0) or 0.0)
+    records: list[LLMCallUsage] = list(getattr(reply_obj, "usage_records", None) or [])
     total_tokens = int(
-        getattr(resp, "total_tokens", 0)
+        getattr(reply_obj, "total_tokens", 0)
         or (
-            int(getattr(resp, "prompt_tokens", 0) or 0)
-            + int(getattr(resp, "completion_tokens", 0) or 0)
+            int(getattr(reply_obj, "prompt_tokens", 0) or 0)
+            + int(getattr(reply_obj, "completion_tokens", 0) or 0)
         )
     )
     if total_tokens == 0 and records:
@@ -237,11 +231,10 @@ async def settle_usage_and_append_footer(
     timezone_str: str,
     daily_limit: float,
     reply_obj: Any,
-    agt_svc: Any,
     clean_reply: str,
 ) -> str:
     """持久化本次问答 Token 流水、短读今日已用额度，并返回带积分尾巴的展示文本。"""
-    total_credits, total_tokens, records = _extract_usage_summary(reply_obj, agt_svc)
+    total_credits, total_tokens, records = _extract_usage_summary(reply_obj)
     await safe_record_usage_list(session_factory, l_repo, chat_id, user_id, message_id, records)
     try:
         async with session_factory() as session:
@@ -263,12 +256,10 @@ async def settle_usage_and_append_footer(
 async def load_chat_agent_context(
     session_factory: SessionFactory,
     c_repo: ChatRepository,
-    mem_svc: MemoryService,
     chat_id: int,
     message_id: int,
     target_reply_id: int | None,
     bot_id: int,
-    has_injected_agent: bool,
 ) -> tuple[ChatAgentContext | None, str | None]:
     """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆。"""
     async with session_factory() as session:
@@ -282,10 +273,8 @@ async def load_chat_agent_context(
         try:
             llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
         except LLMConfigError as exc:
-            if not has_injected_agent or "非法类型" not in str(exc):
-                return None, f"⚠️ {exc}"
-            llm_cfg = None
-        recent_context = await mem_svc.build_working_memory(
+            return None, f"⚠️ {exc}"
+        recent_context = await memory_service.build_working_memory(
             session=session,
             chat_id=chat_id,
             reply_to_message_id=target_reply_id,
@@ -300,29 +289,6 @@ async def load_chat_agent_context(
         llm_cfg=llm_cfg,
         recent_context=recent_context,
     ), None
-
-
-def build_agent_service(
-    agent_service: AgentService | None, llm_cfg: ResolvedLLMConfig | None
-) -> tuple[AgentService, bool]:
-    """根据注入实例或群 LLM 配置实例化 AgentService。"""
-    is_custom_llm = bool(llm_cfg and llm_cfg.is_custom)
-    if agent_service is not None:
-        return agent_service, is_custom_llm
-    assert llm_cfg is not None
-    return (
-        AgentService(
-            model=llm_cfg.model,
-            api_key=llm_cfg.api_key,
-            api_base=llm_cfg.api_base,
-            reasoning_effort=llm_cfg.reasoning_effort,
-            vision_service=llm_cfg.vision.service if llm_cfg.vision else None,
-            vision_mode=llm_cfg.vision.mode if llm_cfg.vision else None,
-            supports_vision=llm_cfg.supports_vision,
-            pricing=llm_cfg.pricing,
-        ),
-        is_custom_llm,
-    )
 
 
 async def push_reply_chunks_to_stream(

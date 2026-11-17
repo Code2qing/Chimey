@@ -1,10 +1,12 @@
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import litellm
 
 from src.config import settings
-from src.services.billing import LLMCallUsage, ModelPricing, build_call_usage
+from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.llm_types import ResolvedVisionConfig, normalize_model_name
 
 logger = logging.getLogger("memoflow.vision")
 
@@ -45,80 +47,103 @@ def format_image_content_block(description: str) -> str:
     return f"<image_content>\n{security_notice}\n{clean_desc}\n</image_content>"
 
 
+@dataclass(slots=True)
+class VisionResult:
+    """独立视觉模型解析结果及用量明细（无状态返回，避免实例属性并发串扰）。"""
+
+    content_block: str
+    usage: LLMCallUsage | None = None
+
+
+def _build_vision_messages(
+    image_data_url: str, user_query: str | None
+) -> list[dict[str, Any]]:
+    """组装调用独立视觉模型的 prompt 与图片数据列表。"""
+    query_hint = f"用户针对此图的问题或讨论：{user_query}\n\n" if user_query else ""
+    user_prompt = f"{query_hint}请解析这张图片的内容。"
+    return [
+        {"role": "system", "content": VISION_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ],
+        },
+    ]
+
+
+def _build_vision_call_kwargs(
+    vision_config: ResolvedVisionConfig,
+    messages: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """构造 LiteLLM 视觉模型调用参数。"""
+    target_model = normalize_model_name(vision_config.model, vision_config.api_base)
+    if not target_model:
+        raise ValueError("视觉模型配置缺少有效的 model 标识")
+    call_kwargs: dict[str, Any] = {
+        "model": target_model,
+        "messages": messages,
+        "api_key": vision_config.api_key or "sk-dummy",
+        "timeout": vision_config.timeout or settings.VISION_TIMEOUT,
+    }
+    if vision_config.api_base:
+        call_kwargs["api_base"] = vision_config.api_base
+    return call_kwargs
+
+
 class VisionService:
-    """独立多模态视觉服务，专职负责将图片转写为结构化语义文本 (Adapter 模式)"""
-
-    def __init__(
-        self,
-        model: str | None = None,
-        api_base: str | None = None,
-        api_key: str | None = None,
-        timeout: float = settings.VISION_TIMEOUT,
-        pricing: ModelPricing | None = None,
-    ):
-        target_model = model or "openai/gpt-6-luna"
-        if "/" not in target_model and api_base:
-            target_model = f"openai/{target_model}"
-        self.model = target_model
-        self.api_base = api_base
-        self.api_key = api_key or ""
-        self.timeout = timeout
-        self.pricing = pricing
-        self.last_usage: LLMCallUsage | None = None
-
-    def _build_vision_messages(
-        self, image_data_url: str, user_query: str | None
-    ) -> list[dict[str, Any]]:
-        """组装调用独立视觉模型的 prompt 与图片数据列表"""
-        query_hint = f"用户针对此图的问题或讨论：{user_query}\n\n" if user_query else ""
-        user_prompt = f"{query_hint}请解析这张图片的内容。"
-        return [
-            {"role": "system", "content": VISION_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_prompt},
-                    {"type": "image_url", "image_url": {"url": image_data_url}},
-                ],
-            },
-        ]
+    """独立多模态视觉服务 (Adapter 模式)，专职负责将图片转写为结构化语义文本。"""
 
     async def describe_image(
-        self, image_data_url: str, user_query: str | None = None
-    ) -> str:
-        """调用独立视觉模型获取图片描述，支持 1 次失败重试，并记录本次调用的 Token 与积分消耗"""
-        self.last_usage = None
-        messages = self._build_vision_messages(image_data_url, user_query)
-        call_kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "api_key": self.api_key or "sk-dummy",
-            "timeout": self.timeout,
-        }
-        if self.api_base:
-            call_kwargs["api_base"] = self.api_base
+        self,
+        image_data_url: str,
+        vision_config: ResolvedVisionConfig,
+        user_query: str | None = None,
+    ) -> VisionResult:
+        """调用独立视觉模型获取图片描述，支持 1 次失败重试，并随结果返回用量明细。"""
+        messages = _build_vision_messages(image_data_url, user_query)
+        call_kwargs = _build_vision_call_kwargs(vision_config, messages)
+        target_model = call_kwargs["model"]
 
         last_error = None
         for attempt in range(2):
             try:
                 response = await litellm.acompletion(**call_kwargs)
-                self.last_usage = build_call_usage(
+                usage = build_call_usage(
                     response,
-                    self.pricing,
-                    model_fallback=self.model,
+                    vision_config.pricing,
+                    model_fallback=target_model,
                     scene="agent_chat",
                 )
                 content = response.choices[0].message.content or ""
-                return format_image_content_block(content)
+                return VisionResult(
+                    content_block=format_image_content_block(content),
+                    usage=usage,
+                )
             except Exception as exc:
                 last_error = exc
                 if attempt == 0:
                     logger.warning(
                         "独立视觉模型第1次调用失败，准备重试 (model=%s): %s",
-                        self.model,
+                        target_model,
                         exc,
                     )
-                    continue
 
-        logger.warning("独立视觉模型重试后仍解析失败 (model=%s): %s", self.model, last_error)
-        return format_image_content_block("【提示：图片视觉模型解析暂时不可用】")
+        logger.warning("独立视觉模型重试后仍解析失败 (model=%s): %s", target_model, last_error)
+        return VisionResult(
+            content_block=format_image_content_block("【提示：图片视觉模型解析暂时不可用】"),
+            usage=None,
+        )
+
+
+vision_service = VisionService()
+
+__all__ = [
+    "VISION_PROMPT",
+    "VisionResult",
+    "VisionService",
+    "format_image_content_block",
+    "resolve_effective_vision_mode",
+    "vision_service",
+]

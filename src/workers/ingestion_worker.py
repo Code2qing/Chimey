@@ -44,18 +44,18 @@ class StreamIngestionWorker:
         stream_key: str = "tg:stream:messages",
         group_name: str = "db_ingest_group",
         consumer_name: str = "worker_1",
-        chat_repo: ChatRepository | None = None,
-        message_repo: MessageRepository | None = None,
-        user_repo: UserRepository | None = None,
+        chat_repo: ChatRepository = default_chat_repo,
+        message_repo: MessageRepository = default_message_repo,
+        user_repo: UserRepository = default_user_repo,
     ):
         self.redis = redis_client
         self.session_factory = session_factory
         self.stream_key = stream_key
         self.group_name = group_name
         self.consumer_name = consumer_name
-        self.chat_repo = chat_repo or default_chat_repo
-        self.message_repo = message_repo or default_message_repo
-        self.user_repo = user_repo or default_user_repo
+        self.chat_repo = chat_repo
+        self.message_repo = message_repo
+        self.user_repo = user_repo
         self.running = True
 
     async def setup_group(self) -> None:

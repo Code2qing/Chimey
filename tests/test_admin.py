@@ -1,8 +1,9 @@
 """管理员内联面板重构后的测试：控制台面板 / 群组设置 / 文本输入 FSM / 代理会话。"""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 
 from src.bot.handlers.admin.entry import (
     cmd_activate_group,
@@ -610,8 +611,38 @@ async def test_handle_config_value_input_invalid_stays(mock_bot):
 # ---------------------------------------------------------------------------
 
 
+def _attach_default_llm_config(chat_repo: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.config import settings
+    from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
+    from src.services.llm_config import encrypt_api_key
+
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    prov = LLMProvider(
+        id=1,
+        name="DeepSeek",
+        api_base="https://api.deepseek.com/v1",
+        api_key_enc=encrypt_api_key("sk-test"),
+    )
+    mdl = LLMModel(
+        id=1,
+        provider_id=1,
+        model_key="deepseek-chat",
+        display_name="DeepSeek-V3",
+        supports_vision=False,
+        supports_reasoning=False,
+    )
+    mdl.provider = prov
+    cfg_row = ChatLLMConfig(chat_id=0, main_model_id=1)
+    cfg_row.main_model = mdl
+    cfg_row.vision_model = None
+    cfg_row.scorer_model = None
+    chat_repo.get_llm_config = AsyncMock(
+        side_effect=lambda _s, cid: cfg_row if cid == 0 else None
+    )
+
+
 @pytest.mark.asyncio
-async def test_proxy_chat_fsm_flow(mock_bot):
+async def test_proxy_chat_fsm_flow(mock_bot, monkeypatch):
     """管理员通过面板/命令进入 FSM 代理问答的完整生命周期"""
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
@@ -658,13 +689,6 @@ async def test_proxy_chat_fsm_flow(mock_bot):
         "custom_prompt": "极简技术导师",
     }
 
-    mock_agent = AsyncMock()
-    mock_agent.chat.return_value = "独立开发者群今天讨论了自动化构建部署。"
-    mock_memory = AsyncMock()
-    mock_memory.build_working_memory.return_value = [
-        {"role": "user", "content": "张三: CI/CD 怎么配？"}
-    ]
-
     mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
 
     query_msg = MagicMock()
@@ -674,28 +698,36 @@ async def test_proxy_chat_fsm_flow(mock_bot):
     query_msg.text = "今天群里聊了什么？"
     query_msg.from_user = MagicMock(full_name="管理员大佬", username="admin_boss")
 
-    await handle_proxy_chat_message(
-        message=query_msg,
-        state=mock_state,
-        session_factory=fake_factory,
-        agent_service=mock_agent,
-        memory_service=mock_memory,
-    )
+    _attach_default_llm_config(mock_chat_repo, monkeypatch)
 
-    mock_memory.build_working_memory.assert_called_once()
-    _wm_kwargs = mock_memory.build_working_memory.call_args.kwargs
+    mock_run_agent = AsyncMock(return_value="独立开发者群今天讨论了自动化构建部署。")
+    mock_build_mem = AsyncMock(return_value=[{"role": "user", "content": "张三: CI/CD 怎么配？"}])
+    with (
+        patch("src.bot.handlers.admin.proxy.agent_service.chat", mock_run_agent),
+        patch("src.bot.handlers.admin.proxy.memory_service.build_working_memory", mock_build_mem),
+    ):
+        await handle_proxy_chat_message(
+            message=query_msg,
+            state=mock_state,
+            session_factory=fake_factory,
+            chat_repo=mock_chat_repo,
+        )
+
+    mock_build_mem.assert_called_once()
+    _wm_kwargs = mock_build_mem.call_args.kwargs
     assert _wm_kwargs["chat_id"] == -100111
     assert _wm_kwargs["timezone_str"] == "Asia/Shanghai"
     # S3：读上下文拿到的须是 factory 本次发出的读会话之一，而非写会话
     assert _wm_kwargs["session"] in fake_factory.read_sessions
     assert _wm_kwargs["session"] not in fake_factory.write_sessions
-    mock_agent.chat.assert_called_once_with(
+    mock_run_agent.assert_called_once_with(
         session_factory=fake_factory,
         chat_id=-100111,
         chat_title="独立开发者群",
         timezone_str="Asia/Shanghai",
         user_query="今天群里聊了什么？",
         recent_context=[{"role": "user", "content": "张三: CI/CD 怎么配？"}],
+        llm_config=ANY,
         custom_system_prompt="极简技术导师",
         sender_name="管理员大佬",
         bot_name="测试Bot",
@@ -719,7 +751,7 @@ async def test_proxy_chat_fsm_flow(mock_bot):
 
 
 @pytest.mark.asyncio
-async def test_proxy_chat_with_image(mock_bot):
+async def test_proxy_chat_with_image(mock_bot, monkeypatch):
     """管理员在私聊代理状态下发送图片"""
     mock_session = AsyncMock()
     fake_factory = FakeSessionFactory(mock_session)
@@ -730,11 +762,6 @@ async def test_proxy_chat_with_image(mock_bot):
         "timezone": "Asia/Shanghai",
         "custom_prompt": None,
     }
-
-    mock_agent = AsyncMock()
-    mock_agent.chat.return_value = "图里显示的是 500 内部服务器错误。"
-    mock_memory = AsyncMock()
-    mock_memory.build_working_memory.return_value = []
 
     mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
 
@@ -748,25 +775,33 @@ async def test_proxy_chat_with_image(mock_bot):
     query_msg.reply_to_message = None
     query_msg.from_user = MagicMock(full_name="管理员", username="admin")
 
-    with patch(
-        "src.bot.handlers.admin.proxy.extract_and_download_photo",
-        new=AsyncMock(return_value="data:image/jpeg;base64,proxyimg"),
+    mock_chat_repo = AsyncMock()
+    _attach_default_llm_config(mock_chat_repo, monkeypatch)
+
+    mock_run_agent = AsyncMock(return_value="图里显示的是 500 内部服务器错误。")
+    with (
+        patch(
+            "src.bot.handlers.admin.proxy.extract_and_download_photo",
+            new=AsyncMock(return_value="data:image/jpeg;base64,proxyimg"),
+        ),
+        patch("src.bot.handlers.admin.proxy.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.admin.proxy.agent_service.chat", mock_run_agent),
     ):
         await handle_proxy_chat_message(
             message=query_msg,
             state=mock_state,
             session_factory=fake_factory,
-            agent_service=mock_agent,
-            memory_service=mock_memory,
+            chat_repo=mock_chat_repo,
         )
 
-    mock_agent.chat.assert_called_once_with(
+    mock_run_agent.assert_called_once_with(
         session_factory=fake_factory,
         chat_id=-100111,
         chat_title="独立开发者群",
         timezone_str="Asia/Shanghai",
         user_query="看下这个报错",
         recent_context=[],
+        llm_config=ANY,
         custom_system_prompt=None,
         sender_name="管理员",
         bot_name="测试Bot",
@@ -789,7 +824,7 @@ async def test_proxy_chat_with_image_download_failure(mock_bot):
         "custom_prompt": None,
     }
 
-    mock_agent = AsyncMock()
+    mock_run_agent = AsyncMock()
     query_msg = MagicMock()
     query_msg.bot = mock_bot
     query_msg.chat.id = 888
@@ -799,19 +834,20 @@ async def test_proxy_chat_with_image_download_failure(mock_bot):
     query_msg.photo = [MagicMock(file_id="bad_img")]
     query_msg.reply_to_message = None
 
-    with patch(
-        "src.bot.handlers.admin.proxy.extract_and_download_photo",
-        new=AsyncMock(return_value=None),
+    with (
+        patch(
+            "src.bot.handlers.admin.proxy.extract_and_download_photo",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("src.bot.handlers.admin.proxy.agent_service.chat", mock_run_agent),
     ):
         await handle_proxy_chat_message(
             message=query_msg,
             state=mock_state,
             session_factory=fake_factory,
-            agent_service=mock_agent,
-            memory_service=AsyncMock(),
         )
 
-    mock_agent.chat.assert_not_called()
+    mock_run_agent.assert_not_called()
     mock_bot.send_message.assert_called_once()
     assert "图片获取失败" in mock_bot.send_message.call_args.kwargs["text"]
 
@@ -837,8 +873,8 @@ def _make_private_activate_message(args, chat_id=111):
 async def test_cmd_activate_group_private_success(fake_redis, monkeypatch):
     # S6：不再 whole-mock set_chat_active，改为跑真实实现并断言其提交行为：
     # update_is_active 在 begin() 写会话内执行且事务提交，随后 Redis 缓存同步为 "1"。
-    mock_repo = AsyncMock()
-    monkeypatch.setattr("src.bot.utils.chat_status.default_chat_repo", mock_repo)
+    mock_update = AsyncMock()
+    monkeypatch.setattr("src.bot.utils.chat_status.default_chat_repo.update_is_active", mock_update)
     mock_send = AsyncMock()
     monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
 
@@ -848,7 +884,7 @@ async def test_cmd_activate_group_private_success(fake_redis, monkeypatch):
 
     await cmd_activate_group(msg, cmd, fake_factory, redis_client=fake_redis)
 
-    mock_repo.update_is_active.assert_awaited_once_with(
+    mock_update.assert_awaited_once_with(
         fake_factory.write_sessions[0], chat_id=-100999, is_active=True, title="目标群"
     )
     assert fake_factory.begin_count == 1
@@ -954,8 +990,7 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
     from src.services.billing import LLMCallUsage
     from src.services.llm_config import encrypt_api_key
 
-    # M15：走真实配置解析路径（不注入 agent_service），注入的 chat_repo 才会被
-    # 用于解析按群 LLM 配置；否则 get_llm_config 根本不会被调用，断言无意义
+    # M15：直接通过真实配置解析路径，注入的 chat_repo 必须被用于解析按群 LLM 配置并透传给 agent_service.chat
     monkeypatch.setattr(
         settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode()
     )
@@ -979,22 +1014,21 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
     mock_chat_repo = AsyncMock()
     mock_chat_repo.get_llm_config = AsyncMock(side_effect=_get_llm_config)
     mock_llm_repo = AsyncMock()
-    mock_memory = AsyncMock()
-    mock_memory.build_working_memory.return_value = []
-    mock_agent = AsyncMock()
-    mock_agent.chat.return_value = AgentChatResponse(
-        "代理回答完成",
-        total_credits=1.2,
-        usage_records=[
-            LLMCallUsage(
-                provider_name="DeepSeek",
-                model_key="deepseek-chat",
-                prompt_tokens=80,
-                cached_tokens=0,
-                completion_tokens=20,
-                credits_cost=1.2,
-            )
-        ],
+    mock_run_agent = AsyncMock(
+        return_value=AgentChatResponse(
+            "代理回答完成",
+            total_credits=1.2,
+            usage_records=[
+                LLMCallUsage(
+                    provider_name="DeepSeek",
+                    model_key="deepseek-chat",
+                    prompt_tokens=80,
+                    cached_tokens=0,
+                    completion_tokens=20,
+                    credits_cost=1.2,
+                )
+            ],
+        )
     )
     mock_state = AsyncMock()
     mock_state.get_data.return_value = {
@@ -1017,17 +1051,13 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
 
     with (
         patch("src.bot.handlers.admin.proxy._keep_typing_alive", new=AsyncMock()),
-        patch(
-            "src.bot.handlers.admin.proxy.build_agent_service",
-            return_value=(mock_agent, False),
-        ),
+        patch("src.bot.handlers.admin.proxy.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.bot.handlers.admin.proxy.agent_service.chat", mock_run_agent),
     ):
         await handle_proxy_chat_message(
             message=query_msg,
             state=mock_state,
             session_factory=fake_factory,
-            agent_service=None,
-            memory_service=mock_memory,
             chat_repo=mock_chat_repo,
             llm_repo=mock_llm_repo,
         )
@@ -1038,19 +1068,23 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
     assert mock_chat_repo.get_llm_config.call_args_list[0].args[1] == -100111
     assert mock_chat_repo.get_llm_config.call_args_list[1].args[1] == 0
     assert mock_chat_repo.get_llm_config.call_args_list[0].args[0] in fake_factory.read_sessions
-    # M15：mock_agent.chat 的参数全量断言
-    mock_agent.chat.assert_awaited_once_with(
+    # M15：agent_service.chat 的参数全量断言（含解析后的群 llm_config）
+    mock_run_agent.assert_awaited_once_with(
         session_factory=fake_factory,
         chat_id=-100111,
         chat_title="Test Group",
         timezone_str="Asia/Shanghai",
         user_query="总结今天",
         recent_context=[],
+        llm_config=ANY,
         custom_system_prompt=None,
         sender_name="Admin",
         bot_name="Bot",
         image_data_url=None,
     )
+    resolved_cfg = mock_run_agent.call_args.kwargs["llm_config"]
+    assert resolved_cfg.model == "openai/deepseek-chat"
+    assert resolved_cfg.is_custom is True
     mock_llm_repo.record_usage.assert_awaited_once()
     assert mock_llm_repo.record_usage.call_args.kwargs["scene"] == "admin_proxy"
     assert fake_factory.commit_count == 1

@@ -10,6 +10,7 @@ from src.config import settings
 from src.db.repositories import DialogueChunkRepository
 from src.db.repositories import chunk_repo as default_chunk_repo
 from src.services.embedding import EmbeddingService
+from src.services.embedding import embedding_service as default_embedding_service
 from src.services.rerank import execute_rerank_request
 from src.utils import format_duration
 
@@ -44,16 +45,16 @@ class HybridSearchService:
 
     def __init__(
         self,
-        embedding_service: EmbeddingService | None = None,
-        chunk_repo: DialogueChunkRepository | None = None,
+        embedding_service: EmbeddingService = default_embedding_service,
+        chunk_repo: DialogueChunkRepository = default_chunk_repo,
         rerank_enabled: bool = settings.RERANK_ENABLED,
         rerank_model: str = settings.RERANK_MODEL,
         rerank_api_base: str = settings.RERANK_API_BASE,
         rerank_api_key: str = settings.RERANK_API_KEY,
         rrf_k: int = 60,
     ):
-        self.embedding_service = embedding_service or EmbeddingService()
-        self.chunk_repo = chunk_repo or default_chunk_repo
+        self.embedding_service = embedding_service
+        self.chunk_repo = chunk_repo
         self.rerank_enabled = rerank_enabled
         self.rerank_model = rerank_model
         self.rerank_api_base = rerank_api_base.rstrip("/")
@@ -240,3 +241,8 @@ class HybridSearchService:
         return await execute_rerank_request(
             self.rerank_api_base, self.rerank_api_key, self.rerank_model, query, candidates, top_n
         )
+
+
+hybrid_search_service = HybridSearchService()
+
+__all__ = ["HybridSearchService", "hybrid_search_service"]

@@ -31,8 +31,8 @@ def extract_bot_id_from_token(token: str) -> int | None:
 class BotManager:
     """管理系统内所有 Telegram Bot 实例的生命周期、注册与反查中心"""
 
-    def __init__(self, repository: BotRepository | None = None) -> None:
-        self.repo = repository or default_bot_repo
+    def __init__(self, repository: BotRepository = default_bot_repo) -> None:
+        self.repo = repository
         self._bots: dict[int, Bot] = {}
         self._identities: dict[int, str] = {}
         self._inactive_bot_ids: set[int] = set()

@@ -238,36 +238,6 @@ def format_utility_reply(reply_content: str) -> str:
     return prefixed
 
 
-def build_agent_service_for_cfg(
-    base: Any, custom_agent: bool, cfg: Any
-) -> Any:
-    """按已解析的群 LLM 配置返回 AgentService（默认每轮按需新建实例）。"""
-    from src.services.agent import AgentService
-
-    if cfg is None:
-        return base if custom_agent else AgentService()
-    if custom_agent and not cfg.is_custom:
-        return base
-    kwargs: dict[str, Any] = {
-        "model": cfg.model,
-        "api_key": cfg.api_key,
-        "api_base": cfg.api_base,
-        "reasoning_effort": cfg.reasoning_effort,
-        "vision_service": cfg.vision.service if cfg.vision else (base.vision_service if base else None),
-        "vision_mode": cfg.vision.mode if cfg.vision else None,
-        "supports_vision": cfg.supports_vision,
-        "pricing": cfg.pricing,
-    }
-    if base is not None:
-        kwargs.update(
-            max_iterations=base.max_iterations,
-            search_service=base.search_service,
-            enable_web_search=base.enable_web_search,
-            web_search_service=base.web_search_service,
-        )
-    return AgentService(**kwargs)
-
-
 def build_scorer_kwargs(
     parsed: ProactiveTaskMeta,
     cfg: PreparedChatConfig,
@@ -287,18 +257,3 @@ def build_scorer_kwargs(
         "target_text": None if is_hot else parsed.text,
         "target_message_id": None if is_hot else parsed.message_id,
     }
-
-
-def build_scorer_for_cfg(
-    default_scorer: Any, custom_scorer: bool, cfg: Any
-) -> Any:
-    """按已解析的群 LLM 配置返回打分器。"""
-    from src.services.proactive.scorer import ProactiveScorer
-
-    if cfg is None or (custom_scorer and not cfg.scorer.is_custom):
-        return default_scorer
-    s = cfg.scorer
-    return ProactiveScorer(
-        model=s.model, api_base=s.api_base, api_key=s.api_key,
-        reasoning_effort=s.reasoning_effort, pricing=s.pricing,
-    )

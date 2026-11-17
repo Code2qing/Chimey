@@ -75,7 +75,7 @@ async def get_flow_control_stats(
     chat_id: int,
     session_factory: SessionFactory | None = None,
     timezone_str: str = DEFAULT_TIMEZONE,
-    llm_repository: LLMRepository | None = None,
+    llm_repository: LLMRepository = default_llm_repo,
 ) -> dict[str, Any]:
     """查询群组实时并发信号量占用数、今日已消耗 Credits 及今日已问答次数（供控制台面板展示）。"""
     sem_in_use = 0
@@ -90,7 +90,7 @@ async def get_flow_control_stats(
     except Exception:
         pass
     daily_used = await _read_daily_used_safe(
-        session_factory, llm_repository or default_llm_repo, chat_id, timezone_str
+        session_factory, llm_repository, chat_id, timezone_str
     )
     return {"sem_in_use": sem_in_use, "daily_used": daily_used, "daily_question_count": daily_question_count}
 
