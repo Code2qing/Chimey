@@ -128,42 +128,60 @@ async def resolve_user_query_and_image(
     return query, image_data_url
 
 
+async def _acquire_inactive_prompt_lock(
+    r: aioredis.Redis, cooldown_key: str
+) -> tuple[bool, bool]:
+    """原子抢占未激活群提示冷却锁，返回 (是否允许发送, 是否实际持锁)。"""
+    try:
+        acquired = bool(
+            await r.set(cooldown_key, "1", ex=INACTIVE_PROMPT_COOLDOWN_SECONDS, nx=True)
+        )
+        return acquired, acquired
+    except Exception:
+        return True, False
+
+
+async def _release_inactive_prompt_lock(r: aioredis.Redis, cooldown_key: str) -> None:
+    """发送提示异常时尽力释放冷却锁。"""
+    try:
+        await r.delete(cooldown_key)
+    except Exception:
+        pass
+
+
 @chat_router.message(BotInvokedInactiveFilter())
 async def handle_inactive_group_prompt(
     message: Message,
     bot: Bot,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
-    """非激活群组被呼叫时的友好提示（与 handle_agent_chat 互斥，按群冷却防刷）。"""
+    """非激活群组被呼叫时的友好提示（与 handle_agent_chat 互斥，按群原子冷却防刷）。"""
     r = redis_client or get_redis_client()
     chat_id = message.chat.id
     cooldown_key = f"tg:chat:{chat_id}:inactive_prompt"
-    try:
-        if await r.get(cooldown_key):
-            return
-    except Exception:
-        pass
+    allowed, lock_held = await _acquire_inactive_prompt_lock(r, cooldown_key)
+    if not allowed:
+        return
     admin = (settings.INACTIVE_PROMPT_ADMIN_USERNAME or "").strip()
     contact_line = (
         f"请联系 BOT 管理员 {admin if admin.startswith('@') else f'@{admin}'} 激活本群后再试～"
         if admin
         else "请联系 BOT 管理员激活本群后再试～"
     )
-    await safe_send_message(
-        bot=bot,
-        chat_id=chat_id,
-        text=(
-            "👋 您好！我是 **Memoflow**\n\n"
-            "❗️本群尚未激活，我不会对任何消息进行回复，也不会存储索引本群消息\n\n"
-            f"🆔 群组 ID：`{chat_id}`\n\n"
-        )
-        + contact_line,
-        reply_to_message_id=message.message_id,
+    text = (
+        "👋 您好！我是 **Memoflow**\n\n"
+        "❗️本群尚未激活，我不会对任何消息进行回复，也不会存储索引本群消息\n\n"
+        f"🆔 群组 ID：`{chat_id}`\n\n"
+        + contact_line
     )
     try:
-        await r.set(cooldown_key, "1", ex=INACTIVE_PROMPT_COOLDOWN_SECONDS)
+        await safe_send_message(
+            bot=bot, chat_id=chat_id, text=text, reply_to_message_id=message.message_id
+        )
     except Exception:
-        pass
+        if lock_held:
+            await _release_inactive_prompt_lock(r, cooldown_key)
+        raise
 
 
 async def _handle_agent_turn_exception(

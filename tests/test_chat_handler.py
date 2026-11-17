@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -508,6 +509,46 @@ async def test_handle_inactive_group_prompt_with_admin_contact(fake_redis):
         await handle_inactive_group_prompt(message=message2, bot=bot, redis_client=fake_redis)
     sent_text = mock_send.await_args.kwargs["text"]
     assert "BOT 管理员 @boss" in sent_text and "@@boss" not in sent_text
+
+
+@pytest.mark.asyncio
+async def test_handle_inactive_group_prompt_concurrent_bots_only_reply_once(fake_redis):
+    """多 Bot 并发进入未激活提示处理器时，仅抢到 SET NX 冷却锁的 Bot 回复一次。"""
+    bot_a, bot_b = AsyncMock(), AsyncMock()
+    message = MagicMock()
+    message.chat.id = -100123456789
+    message.message_id = 111
+
+    async def slow_send(**kwargs):
+        await asyncio.sleep(0.01)
+        return []
+
+    with patch("src.bot.handlers.chat.safe_send_message", side_effect=slow_send) as mock_send:
+        await asyncio.gather(
+            handle_inactive_group_prompt(message=message, bot=bot_a, redis_client=fake_redis),
+            handle_inactive_group_prompt(message=message, bot=bot_b, redis_client=fake_redis),
+        )
+        assert mock_send.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_handle_inactive_group_prompt_releases_lock_on_send_error(fake_redis):
+    """发送未激活提示抛出异常时释放冷却锁，确保下次调用仍能正常重试。"""
+    bot = AsyncMock()
+    message = MagicMock()
+    message.chat.id = -100222333444
+    message.message_id = 333
+
+    with patch(
+        "src.bot.handlers.chat.safe_send_message",
+        side_effect=[RuntimeError("network error"), []],
+    ) as mock_send:
+        with pytest.raises(RuntimeError, match="network error"):
+            await handle_inactive_group_prompt(message=message, bot=bot, redis_client=fake_redis)
+        assert await fake_redis.get(f"tg:chat:{message.chat.id}:inactive_prompt") is None
+
+        await handle_inactive_group_prompt(message=message, bot=bot, redis_client=fake_redis)
+        assert mock_send.await_count == 2
 
 
 @pytest.mark.asyncio
