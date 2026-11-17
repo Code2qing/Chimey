@@ -17,6 +17,13 @@ from src.db.redis import get_redis_client
 from src.db.session import SessionFactory
 
 
+def _is_group_human_message(message: Message) -> bool:
+    """检查消息是否来自群组/超级群中的非机器人用户。"""
+    if not message or not message.from_user or message.from_user.is_bot:
+        return False
+    return message.chat.type in ("group", "supergroup")
+
+
 async def _check_assigned_bot(
     r: aioredis.Redis, message: Message, bot: Bot, session_factory: SessionFactory | None
 ) -> bool:
@@ -39,11 +46,11 @@ async def _is_target_bot_invoked(
     bot: Bot,
     session_factory: SessionFactory | None,
     redis_client: aioredis.Redis | None,
+    *,
+    allow_election: bool = True,
 ) -> bool:
-    """高效判定当前 Bot 是否被呼叫（优先显式指名，裸 /ask 由群主bot负责 Bot 响应）"""
-    if not message or not message.from_user or message.from_user.is_bot:
-        return False
-    if message.chat.type not in ("group", "supergroup"):
+    """高效判定当前 Bot 是否被呼叫（优先显式指名，裸 /ask 仅已激活群走选主）"""
+    if not _is_group_human_message(message):
         return False
 
     bot_info = await bot.get_me()
@@ -52,15 +59,19 @@ async def _is_target_bot_invoked(
     if is_explicitly_invoked(message, bot_info.id, bot_username):
         return True
 
-    if is_bare_ask_command(message):
-        r = redis_client or get_redis_client()
-        return await _check_assigned_bot(r, message, bot, session_factory)
+    if not is_bare_ask_command(message):
+        return False
 
-    return False
+    if not allow_election:
+        # 未激活群不触发主 Bot 选举与 chats 表落库，多 Bot 并发防刷屏交由提示冷却锁控制
+        return bot_manager.is_bot_active(bot.id)
+
+    r = redis_client or get_redis_client()
+    return await _check_assigned_bot(r, message, bot, session_factory)
 
 
 class BotInvocationFilter(Filter):
-    """判断消息是否触发智能体对话：被呼叫 且 群组处于已激活状态。"""
+    """判断消息是否触发智能体对话：群组已激活 且 当前 Bot 被呼叫。"""
 
     async def __call__(
         self,
@@ -69,15 +80,20 @@ class BotInvocationFilter(Filter):
         session_factory: SessionFactory | None = None,
         redis_client: aioredis.Redis | None = None,
     ) -> bool:
-        if not await _is_target_bot_invoked(message, bot, session_factory, redis_client):
+        if not _is_group_human_message(message):
             return False
 
         r = redis_client or get_redis_client()
-        return await is_chat_active(r, message.chat.id, session_factory=session_factory)
+        if not await is_chat_active(r, message.chat.id, session_factory=session_factory):
+            return False
+
+        return await _is_target_bot_invoked(
+            message, bot, session_factory, r, allow_election=True
+        )
 
 
 class BotInvokedInactiveFilter(Filter):
-    """机器人被呼叫但群组未激活时命中，用于给出友好提示。"""
+    """机器人被呼叫但群组未激活时命中，用于给出友好提示（不触发选主写库）。"""
 
     async def __call__(
         self,
@@ -86,8 +102,13 @@ class BotInvokedInactiveFilter(Filter):
         session_factory: SessionFactory | None = None,
         redis_client: aioredis.Redis | None = None,
     ) -> bool:
-        if not await _is_target_bot_invoked(message, bot, session_factory, redis_client):
+        if not _is_group_human_message(message):
             return False
 
         r = redis_client or get_redis_client()
-        return not await is_chat_active(r, message.chat.id, session_factory=session_factory)
+        if await is_chat_active(r, message.chat.id, session_factory=session_factory):
+            return False
+
+        return await _is_target_bot_invoked(
+            message, bot, session_factory, r, allow_election=False
+        )

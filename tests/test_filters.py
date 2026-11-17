@@ -1,9 +1,11 @@
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
+from src.bot.manager import bot_manager
+from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
@@ -276,3 +278,68 @@ async def test_multi_bot_bare_ask_command_routing(fake_redis):
     msg.text = "/ask@bot_b 帮我总结一下"
     assert await filt(msg, bot_a, redis_client=fake_redis) is False
     assert await filt(msg, bot_b, redis_client=fake_redis) is True
+
+
+@pytest.mark.asyncio
+async def test_inactive_group_bare_ask_does_not_trigger_election(mock_bot, fake_redis):
+    """未激活群组发送裸 /ask：命中未激活提示 filter，但绝不触发选主与 chats 写库。"""
+    inactive_filt = BotInvokedInactiveFilter()
+    active_filt = BotInvocationFilter()
+    chat_id = -100555666
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "/ask 帮我总结一下"
+    session_factory = FakeSessionFactory()
+
+    with patch(
+        "src.bot.filters.invocation.get_or_elect_chat_bot",
+        new_callable=AsyncMock,
+    ) as mock_elect:
+        assert (
+            await inactive_filt(
+                msg, mock_bot, session_factory=session_factory, redis_client=fake_redis
+            )
+            is True
+        )
+        assert (
+            await active_filt(
+                msg, mock_bot, session_factory=session_factory, redis_client=fake_redis
+            )
+            is False
+        )
+        mock_elect.assert_not_awaited()
+
+    assert session_factory.begin_count == 0
+    assert await fake_redis.get(f"tg:chat:{chat_id}:bot_id") is None
+
+
+@pytest.mark.asyncio
+async def test_inactive_group_bare_ask_skips_deactivated_bot(mock_bot, fake_redis):
+    """未激活群组收到裸 /ask 时，已停用 Bot 不应匹配未激活提示。"""
+    inactive_filt = BotInvokedInactiveFilter()
+    chat_id = -100555777
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
+    bot_manager.set_bot_active(mock_bot.id, False)
+
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "/ask"
+    assert await inactive_filt(msg, mock_bot, redis_client=fake_redis) is False
+
+
+@pytest.mark.asyncio
+async def test_inactive_filter_short_circuits_on_active_group(mock_bot, fake_redis):
+    """已激活群组在 BotInvokedInactiveFilter 入口即短路，不重复调用 get_me 与选举。"""
+    inactive_filt = BotInvokedInactiveFilter()
+    chat_id = -100555888
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "/ask 测试"
+    with patch(
+        "src.bot.filters.invocation.get_or_elect_chat_bot",
+        new_callable=AsyncMock,
+    ) as mock_elect:
+        assert await inactive_filt(msg, mock_bot, redis_client=fake_redis) is False
+        mock_elect.assert_not_awaited()
+    mock_bot.get_me.assert_not_awaited()
