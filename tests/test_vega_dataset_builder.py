@@ -1,0 +1,139 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from scripts.vega_dataset_helpers import (
+    MessageRecord,
+    build_sample_state,
+    build_teacher_messages,
+    classify_sample_bucket,
+    compute_bucket_quotas,
+    dedupe_records_by_identity,
+    is_eligible_training_row,
+    parse_teacher_label,
+    split_chronologically,
+    to_fit_row,
+)
+
+
+def _make_record(
+    *,
+    message_id: int = 10,
+    text: str = "这条报错 permission denied 怎么解",
+    media_type: str = "text",
+    media_meta: dict | None = None,
+    is_bot: bool = False,
+    is_self: bool = False,
+    reply_to: int | None = None,
+    offset_minutes: int = 0,
+) -> MessageRecord:
+    base = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    return MessageRecord(
+        id=message_id,
+        chat_id=-1001,
+        message_id=message_id,
+        user_id=100 + message_id,
+        speaker=f"群友{message_id}",
+        text=text,
+        reply_to_message_id=reply_to,
+        media_type=media_type,
+        media_meta=media_meta or {},
+        created_at=base + timedelta(minutes=offset_minutes),
+        is_bot=is_bot,
+        is_self=is_self,
+    )
+
+
+def test_is_eligible_training_row_filters_noise_and_invocations():
+    bots = {"memoflow_bot"}
+    bot_msg_ids = {99}
+
+    assert is_eligible_training_row(_make_record(), bots, bot_msg_ids) is True
+    assert is_eligible_training_row(_make_record(is_bot=True), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(_make_record(is_self=True), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(_make_record(media_type="sticker"), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(_make_record(media_type="voice"), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(
+        _make_record(media_type="photo", text="[图片]"), bots, bot_msg_ids
+    ) is False
+    assert is_eligible_training_row(
+        _make_record(media_meta={"forward_origin": {"type": "user"}}), bots, bot_msg_ids
+    ) is False
+    assert is_eligible_training_row(_make_record(text="/help"), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(_make_record(text="好的"), bots, bot_msg_ids) is False
+    assert is_eligible_training_row(
+        _make_record(text="@MemoFlow_Bot 帮我看看"), bots, bot_msg_ids
+    ) is False
+    assert is_eligible_training_row(
+        _make_record(text="再帮我查一下", reply_to=99), bots, bot_msg_ids
+    ) is False
+
+
+def test_classify_sample_bucket_and_quotas():
+    assert classify_sample_bucket("请问 pgvector 怎么配置") == "regex_hit"
+    assert classify_sample_bucket("刚升级完一直报错 502") == "semantic_probe"
+    assert classify_sample_bucket("刚吃饱回来", has_human_replies=True) == "semantic_probe"
+    assert classify_sample_bucket("你确定不是在逗我？") == "question_noise"
+    assert classify_sample_bucket("今天天气不错适合摸鱼") == "casual_chatter"
+
+    quotas = compute_bucket_quotas(1000)
+    assert sum(quotas.values()) == 1000
+    assert quotas["semantic_probe"] == 350
+
+
+def test_build_sample_state_and_teacher_prompt_isolation():
+    p1 = _make_record(message_id=1, text="a" * 300, offset_minutes=1)
+    target = _make_record(message_id=2, text="这报错咋整", offset_minutes=2)
+    state = build_sample_state(target, [p1])
+    assert state.startswith("[最近上文]\n")
+    assert f"群友1: {'a' * 240}\n" in state
+    assert "[待判断消息]\n群友2: 这报错咋整" in state
+
+    msgs = build_teacher_messages(state, ["群友3: 改下权限就好"], chat_title="技术交流群")
+    assert len(msgs) == 2
+    assert "技术交流群" in msgs[1]["content"]
+    assert "改下权限就好" in msgs[1]["content"]
+    assert "改下权限就好" not in state
+
+
+def test_parse_teacher_label_and_chronological_split():
+    assert parse_teacher_label('{"label": "utility", "confidence": 0.92, "reason": "故障求助"}') == (
+        "utility",
+        0.92,
+        "故障求助",
+    )
+    assert parse_teacher_label(
+        '```json\n{"label": "CHAT", "confidence": 1.5, "reason": "反问"}\n```'
+    ) == ("chat", 1.0, "反问")
+    assert parse_teacher_label("not json") is None
+    assert parse_teacher_label('{"label": "unknown"}') is None
+
+    rows = [
+        {
+            "created_at": f"2026-11-01T12:{9 - i:02d}:00+00:00",
+            "message_id": 100 - i,
+            "state": f"state-{9 - i}",
+            "intent": "utility" if i % 2 == 0 else "chat",
+        }
+        for i in range(10)
+    ]
+    train, cal, eval_rows = split_chronologically(rows, train_ratio=0.6, cal_ratio=0.2)
+    assert len(train) == 6
+    assert len(cal) == 2
+    assert len(eval_rows) == 2
+    assert train[-1]["created_at"] < cal[0]["created_at"] < eval_rows[0]["created_at"]
+    assert to_fit_row(train[0]) == {"state": "state-0", "expected": {"intent": "chat"}}
+
+    with pytest.raises(ValueError):
+        split_chronologically(rows, train_ratio=0.8, cal_ratio=0.2)
+
+    # 后写入的修订记录应覆盖同一 (chat_id, message_id) 的旧标签
+    deduped = dedupe_records_by_identity([
+        {"chat_id": -1001, "message_id": 10, "intent": "chat"},
+        {"chat_id": -1001, "message_id": 11, "intent": "chat"},
+        {"chat_id": -1001, "message_id": 10, "intent": "utility"},
+    ])
+    assert deduped == [
+        {"chat_id": -1001, "message_id": 10, "intent": "utility"},
+        {"chat_id": -1001, "message_id": 11, "intent": "chat"},
+    ]
