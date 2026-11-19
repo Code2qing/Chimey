@@ -1,3 +1,4 @@
+import random
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from scripts.vega_dataset_helpers import (
     split_chronologically,
     to_fit_row,
 )
+from scripts.vega_dataset_sampler import _interleave_chat_anchors
 
 
 def _make_record(
@@ -137,3 +139,32 @@ def test_parse_teacher_label_and_chronological_split():
         {"chat_id": -1001, "message_id": 10, "intent": "utility"},
         {"chat_id": -1001, "message_id": 11, "intent": "chat"},
     ]
+
+
+def test_interleave_chat_anchors_shuffles_slices_deterministically():
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    t1 = t0 + timedelta(days=24)
+    bounds = [
+        (-1001, "群A", t0, t1),
+        (-1002, "群B", t0, t1),
+    ]
+
+    assert _interleave_chat_anchors(bounds, 0) == []
+    assert _interleave_chat_anchors([], 10) == []
+
+    first = _interleave_chat_anchors(bounds, 24, rng=random.Random(42))
+    second = _interleave_chat_anchors(bounds, 24, rng=random.Random(42))
+    assert first == second
+    assert len(first) == 48
+
+    # 保持多群轮询交错
+    assert [cid for cid, _, _ in first[:4]] == [-1001, -1002, -1001, -1002]
+
+    # 同群内部覆盖全部 24 个等分时间点，但不再严格按最早到最晚单调排列
+    expected_times = {t0 + timedelta(days=i) for i in range(24)}
+    chat_a_times = [dt for cid, _, dt in first if cid == -1001]
+    assert set(chat_a_times) == expected_times
+    assert chat_a_times != sorted(chat_a_times)
+    # 提前截止（仅看前 1/4 切片）时即能同时覆盖前后半程历史
+    assert any(dt >= t0 + timedelta(days=12) for dt in chat_a_times[:6])
+    assert any(dt < t0 + timedelta(days=12) for dt in chat_a_times[:6])
