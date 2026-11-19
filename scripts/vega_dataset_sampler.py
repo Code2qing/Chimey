@@ -3,7 +3,6 @@
 import argparse
 import logging
 import random
-from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -142,11 +141,6 @@ def _collect_slice_candidates(
     rng: random.Random,
 ) -> list[tuple[MessageRecord, str]]:
     """从单个时间切片内筛出尚未达标的候选消息，返回 `(record, bucket)`。"""
-    reply_counts = Counter(
-        r.reply_to_message_id
-        for r in slice_rows
-        if r.reply_to_message_id and not r.is_bot and not r.is_self
-    )
     ordered = list(slice_rows)
     rng.shuffle(ordered)
     picked: list[tuple[MessageRecord, str]] = []
@@ -157,9 +151,7 @@ def _collect_slice_candidates(
             continue
         if not is_eligible_training_row(row, bot_usernames, bot_parent_ids):
             continue
-        bucket = classify_sample_bucket(
-            row.text, has_human_replies=reply_counts[row.message_id] > 0
-        )
+        bucket = classify_sample_bucket(row.text)
         if len(buckets[bucket]) + sum(1 for _, b in picked if b == bucket) >= quotas[bucket]:
             continue
         seen_keys.add(key)
@@ -194,6 +186,8 @@ async def _build_candidate_item(
         for w in window_rows
         if (w.created_at, w.message_id) > (row.created_at, row.message_id)
         and not w.is_bot
+        and not w.is_self
+        and not (isinstance(w.media_meta, dict) and "forward_origin" in w.media_meta)
         and (w.text or "").strip()
     ][: args.hindsight_window]
 
