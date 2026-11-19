@@ -18,8 +18,8 @@ _IGNORED_MEDIA_TYPES = frozenset({"sticker", "voice"})
 _UTILITY_REGEX = re.compile(DEFAULT_UTILITY_KEYWORDS_REGEX, re.IGNORECASE)
 _ASK_CMD_RE = re.compile(r"^/ask(?:@[A-Za-z0-9_]+)?(?:\s+|$)", re.IGNORECASE)
 _SEMANTIC_PROBE_RE = re.compile(
-    r"(?:报错|异常|失败|崩溃|卡住|打不开|连不上|登不上|挂了|超时|502|500|403|404|"
-    r"bug|配置|安装|部署|升级|迁移|权限|兼容|怎么弄|咋弄|咋整|咋办|为啥|啥情况|"
+    r"(?:报错|异常|失败|崩溃|卡住|打不开|连不上|登不上|挂了"
+    r"怎么弄|咋弄|咋整|咋办|为啥|啥情况|"
     r"在哪|哪位|发下|发我|链接|地址|教程|文档|推荐下|求个)",
     re.IGNORECASE,
 )
