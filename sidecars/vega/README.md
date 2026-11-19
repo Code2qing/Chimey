@@ -210,3 +210,35 @@ PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.60
 ```
 
 > 若未来切换为 TypeSafe 官方 Jev 或其他兼容 `/v1/systemone` 的服务，仅需修改上述 `.env` 中的 URL、Key 与模型名即可，MemoFlow 主体代码无需改动。
+
+---
+
+## 7. `POST /v1/systemone` 响应字段与判定口径
+
+响应由 [`protocol.py`](protocol.py) 按 TypeSafe Jev 协议格式化；默认开启非严格模式，当 `vegaml` 返回非空扩展字段时会一并透传（设置 `VEGA_JEV_STRICT=1` 则剥离所有 `x_*` 字段）。
+
+### 顶层字段
+
+- `model`：逻辑模型名，原样回显请求体的 `model`（默认 `"vega-stage1"`），仅用于协议标识。
+- `answers`：按问题 ID 索引的答案字典（MemoFlow Stage 1 固定为 `answers.intent`）。
+- `usage`：`input_tokens` 透传 `vegaml` 返回的 `n_tokens`（输入上下文与题目总 token 数）；非自回归直出决策不生成文本，`output_tokens` 固定为 `0`。
+
+### `answers.intent` 字段说明
+
+| 字段 | 类型/归属 | 含义与 MemoFlow 消费方式 |
+| --- | --- | --- |
+| `type` | 标准 Jev | 题型，固定为 `"choice"`。 |
+| `choice` | 标准 Jev | 最高概率对应的类别标签：`"utility"` 或 `"chat"`。 |
+| `probabilities` | 标准 Jev | 各类别概率分布（保留 6 位小数），如 `{"chat": 0.15, "utility": 0.85}`。 |
+| `confidence` | 标准 Jev | 由 `probabilities` 按 `(n * p_max - 1) / (n - 1)` 计算的概率优势度；二分类（`n=2`）下等价于 `2 * p_max - 1`（即两类概率差，范围 `0 ~ 1`）。 |
+| `x_answer_confidence` | Vega 透传 | `vegaml` 原生输出的原始 `confidence`；与 Jev `confidence` 计算口径不同，**MemoFlow 线上判定不依赖这两个字段**。 |
+| `x_vega_readout` | Vega 透传 | 实际使用的读出路径（如 `"engine"` 表示零样本/物理引擎路径，`"ttt"` 表示拟合后的 TTT 线性头）。 |
+| `x_vega_prediction_set` | Vega 透传 | Split-Conformal 保形预测集（如 `["utility"]` 或 `["chat", "utility"]`），体现风险水平 `alpha` 下的合理候选集合宽度。 |
+| `x_vega_route` | Policy 模式 | Review Band 路由结论（`"auto"` / `"review"`）；命中 `"auto"` 且 `choice == "utility"` 时，MemoFlow 会直接触发，不再额外卡概率阈值。 |
+| `x_vega_abstain` | Policy 模式 | 置信度低于拟合校准下限时的弃权标记；为 `true` 时 MemoFlow 强制否决触发。 |
+| `x_vega_outbound` | Policy 模式 | 输入相对校准集属于分布外（OOD）未知样本的拒识标记；为 `true` 时 MemoFlow 强制否决触发。 |
+
+### 零样本调试关注点
+
+- 未挂载 `VEGA_POLICY_DIR`（零样本模式）时，MemoFlow `parse_system_one_response` 实际触发条件为：`choice == "utility"` 且 `probabilities.utility >= PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD`（默认 `0.60`）。
+- 调试零样本时主要观察正样本与“带问号闲聊”边界样本在 `probabilities.utility` 上的区分度；边界粘连或概率偏低/偏高问题可在积累历史样本后通过 `fit.py` 拟合 `./policy` 校准解决。
