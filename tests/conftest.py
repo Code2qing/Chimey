@@ -39,7 +39,9 @@ class FakeRedis:
         self.ttls = {}
         self.streams = {}
         self.sorted_sets = {}
-        self._acked = set()  # {(stream_key, msg_id)} 已 ack 的消息
+        self.lists = {}
+        self._group_acked = set()  # {(group_name, stream_key, msg_id)} 已 ack 的消息
+        self._group_start_idx = {}  # {(group_name, stream_key): start_index}
 
     async def get(self, key: str):
         val = self.data.get(key)
@@ -56,7 +58,12 @@ class FakeRedis:
         return True
 
     async def exists(self, key: str) -> int:
-        return int(key in self.data or key in self.sorted_sets or key in self.streams)
+        return int(
+            key in self.data
+            or key in self.sorted_sets
+            or key in self.streams
+            or key in self.lists
+        )
 
     async def incr(self, key: str) -> int:
         val = int(self.data.get(key, 0)) + 1
@@ -73,7 +80,7 @@ class FakeRedis:
         count = 0
         for k in keys:
             removed = False
-            for store in (self.data, self.sorted_sets, self.streams):
+            for store in (self.data, self.sorted_sets, self.streams, self.lists):
                 if k in store:
                     del store[k]
                     removed = True
@@ -90,27 +97,61 @@ class FakeRedis:
         return msg_id
 
     async def xgroup_create(self, stream_key: str, group_name: str, id="0", mkstream=False):
+        import redis.asyncio as aioredis
+
         if stream_key not in self.streams and mkstream:
             self.streams[stream_key] = []
+        key = (group_name, stream_key)
+        if key in self._group_start_idx:
+            raise aioredis.ResponseError("BUSYGROUP Consumer Group name already exists")
+        self._group_start_idx[key] = len(self.streams.get(stream_key, [])) if id == "$" else 0
         return True
 
     async def xreadgroup(self, groupname: str, consumername: str, streams: dict, count=100, block=1000):
         res = []
         for stream_key, _stream_id in streams.items():
             messages = self.streams.get(stream_key, [])
-            # mock 语义：" >" 读未 ack 的新消息；"0" 读未 ack 的 pending 历史
+            start_idx = self._group_start_idx.get((groupname, stream_key), 0)
             unacked = [
                 (mid, fields)
-                for mid, fields in messages
-                if (stream_key, mid) not in self._acked
+                for mid, fields in messages[start_idx:]
+                if (groupname, stream_key, mid) not in self._group_acked
             ]
             res.append((stream_key, unacked[:count]))
         return res
 
     async def xack(self, stream_key: str, group_name: str, *msg_ids):
         for mid in msg_ids:
-            self._acked.add((stream_key, mid))
+            self._group_acked.add((group_name, stream_key, mid))
         return len(msg_ids)
+
+    async def lpush(self, key: str, *values):
+        lst = self.lists.setdefault(key, [])
+        for v in values:
+            lst.insert(0, v)
+        return len(lst)
+
+    async def ltrim(self, key: str, start: int, stop: int):
+        lst = self.lists.get(key)
+        if lst is None:
+            return True
+        if stop < 0:
+            stop = len(lst) + stop
+        if start < 0:
+            start = max(0, len(lst) + start)
+        self.lists[key] = lst[start : stop + 1] if stop >= start else []
+        return True
+
+    async def lrange(self, key: str, start: int, stop: int):
+        lst = self.lists.get(key, [])
+        if stop < 0:
+            stop = len(lst) + stop
+        if start < 0:
+            start = max(0, len(lst) + start)
+        return [
+            item.encode() if isinstance(item, str) else item
+            for item in (lst[start : stop + 1] if stop >= start else [])
+        ]
 
     def pipeline(self):
         return _FakePipeline(self)

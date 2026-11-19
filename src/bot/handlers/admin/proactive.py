@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
-from src.bot.utils.chat_status import set_chat_proactive_config
+from src.bot.utils.chat_status import invalidate_chat_proactive_config, set_chat_proactive_config
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
@@ -206,6 +206,7 @@ async def _persist_config_value(
         # 清除免打扰时段
         async with session_factory.begin() as session:
             await repo.update_proactive_config(session, chat_id=chat_id, proactive_quiet_hours=None)
+        await invalidate_chat_proactive_config(redis_client or get_redis_client(), chat_id)
         return
     r = redis_client or get_redis_client()
     await set_chat_proactive_config(

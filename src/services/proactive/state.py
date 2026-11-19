@@ -184,7 +184,7 @@ class ProactiveStateManager:
         await pipe.execute()
         logger.info("群组 %s 已清空负反馈历史并解除静默惩罚", chat_id)
 
-    async def check_cooldown_and_gate(
+    async def _passes_read_only_gates(
         self,
         chat_id: int,
         track: str,
@@ -193,14 +193,7 @@ class ProactiveStateManager:
         max_daily_banter: int = 3,
         timezone_str: str = "Asia/Shanghai",
     ) -> bool:
-        """检查当前轨道是否允许主动介入：
-
-        1. 检查静默惩罚
-        2. 检查轨道各自的冷却时间 (cooldown)
-        3. 检查意图决策被拒退避冷静期 (rejection cooldown)
-        4. 检查自上次主动发言以来的真实消息密度 (min_message_gap)
-        5. 若为 banter 轨道，检查群本地时区单日频次上限 (max_daily_banter)
-        """
+        """只读门禁检查（惩罚、冷却、退避冷静期、消息密度、幽默日限额），不占用互斥锁。"""
         # 1. 惩罚检查
         if await self.is_in_penalty(chat_id):
             logger.info("群组 %s 处于负反馈惩罚静默期，拦截主动交互", chat_id)
@@ -215,8 +208,7 @@ class ProactiveStateManager:
             )
             return False
 
-        # 3. 退避冷静期检查（意图决策被拒与主 LLM 生成失败共用同一键，在任务执行前拦截，
-        #    防止不适合介入或上游故障时频繁唤醒 LLM 空转；调度侧不读此键，任务照常入队、到期时在此拦下）
+        # 3. 退避冷静期检查（意图决策被拒与主 LLM 生成失败共用同一键）
         rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
         if await self.redis.exists(rejection_key):
             logger.info("群组 %s 轨道 %s 处于退避冷静期 (key: %s)，跳过本轮处理", chat_id, track, rejection_key)
@@ -246,6 +238,53 @@ class ProactiveStateManager:
                     chat_id, daily_count, max_daily_banter, timezone_str, today_str
                 )
                 return False
+
+        return True
+
+    async def can_trigger_track(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int,
+        min_message_gap: int = 20,
+        max_daily_banter: int = 3,
+        timezone_str: str = "Asia/Shanghai",
+    ) -> bool:
+        """Stage 0 只读预门禁：在进入 Stage 1 扫描前过滤冷却、防抖与在途占位，避免空耗模型调用。"""
+        if track == "utility" and await self.is_utility_pending(chat_id):
+            logger.debug("群组 %s 已有待评估 utility 延迟任务，跳过重复扫描", chat_id)
+            return False
+        if await self.redis.exists(f"tg:proactive:gate:{chat_id}:{track}"):
+            return False
+        return await self._passes_read_only_gates(
+            chat_id=chat_id,
+            track=track,
+            cooldown_seconds=cooldown_seconds,
+            min_message_gap=min_message_gap,
+            max_daily_banter=max_daily_banter,
+            timezone_str=timezone_str,
+        )
+
+    async def check_cooldown_and_gate(
+        self,
+        chat_id: int,
+        track: str,
+        cooldown_seconds: int,
+        min_message_gap: int = 20,
+        max_daily_banter: int = 3,
+        timezone_str: str = "Asia/Shanghai",
+    ) -> bool:
+        """Stage 2/3 执行前最终门禁并原子占用在途互斥锁。"""
+        passed = await self._passes_read_only_gates(
+            chat_id=chat_id,
+            track=track,
+            cooldown_seconds=cooldown_seconds,
+            min_message_gap=min_message_gap,
+            max_daily_banter=max_daily_banter,
+            timezone_str=timezone_str,
+        )
+        if not passed:
+            return False
 
         # 6. 门禁占位：全部检查通过后用 SET NX 原子占位，防止并发任务
         # （双 worker 进程 / 同一触发重复入队）双双通过门禁重复介入。
@@ -406,3 +445,49 @@ class ProactiveStateManager:
         pipe.zrem(self.DELAYED_QUEUE_KEY, task_id)
         pipe.delete(f"tg:proactive:task:{task_id}")
         await pipe.execute()
+
+    async def is_utility_pending(self, chat_id: int) -> bool:
+        """检查群组当前是否已有在途待评的 utility 延迟任务（防连续刷屏重复触发）。"""
+        return bool(await self.redis.exists(f"tg:proactive:pending:{chat_id}:utility"))
+
+    async def mark_utility_pending(self, chat_id: int, ttl_seconds: float) -> None:
+        """登记 utility 延迟任务防抖标记，在延迟等待期内避免连续提问重复触发 Stage 1。"""
+        ttl = max(1, int(ttl_seconds))
+        await self.redis.set(f"tg:proactive:pending:{chat_id}:utility", "1", ex=ttl)
+
+    async def clear_utility_pending(self, chat_id: int) -> None:
+        """清除群组 utility 待评防抖标记。"""
+        await self.redis.delete(f"tg:proactive:pending:{chat_id}:utility")
+
+    async def append_recent_context_message(
+        self,
+        chat_id: int,
+        speaker: str,
+        text: str,
+        max_items: int = 6,
+    ) -> None:
+        """向 Redis 轻量环形缓冲写入最近真人文本，供 Stage 1 System-One 评估借用上文。"""
+        cleaned = text.strip()
+        if not cleaned or max_items <= 0:
+            return
+        key = f"tg:proactive:ctx:{chat_id}"
+        entry = f"{speaker}: {cleaned[:240]}"
+        pipe = self.redis.pipeline()
+        pipe.lpush(key, entry)
+        pipe.ltrim(key, 0, max_items - 1)
+        pipe.expire(key, 3600)
+        await pipe.execute()
+
+    async def get_recent_context_messages(self, chat_id: int, limit: int = 4) -> list[str]:
+        """读取群组最近几条真人消息（按从旧到新顺序返回）。"""
+        if limit <= 0:
+            return []
+        raw_items = await self.redis.lrange(f"tg:proactive:ctx:{chat_id}", 0, limit - 1)
+        if not raw_items:
+            return []
+        decoded = [
+            item.decode("utf-8") if isinstance(item, bytes) else str(item)
+            for item in raw_items
+        ]
+        decoded.reverse()
+        return decoded

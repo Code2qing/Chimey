@@ -1,11 +1,28 @@
 import json
+import re
 
 import redis.asyncio as aioredis
 from telethon import TelegramClient, events
 
+from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import is_chat_active
 from src.config import settings
 from src.utils.stream import retention_minid
+
+_ASK_CMD_RE = re.compile(r"^/ask(?:\s|$|@)", flags=re.IGNORECASE)
+
+
+def _is_userbot_invocation(text: str, is_sender_bot: bool) -> bool:
+    """判定 Userbot 捕获的人类消息是否正在显式呼叫纳管 Bot（/ask 或 @bot_username）。"""
+    if is_sender_bot:
+        return False
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if _ASK_CMD_RE.match(cleaned):
+        return True
+    lowered = cleaned.lower()
+    return any(f"@{uname}" in lowered for uname in bot_manager.get_known_usernames())
 
 
 class TelethonUserbotListener:
@@ -89,6 +106,12 @@ class TelethonUserbotListener:
             if getattr(sender, "bot", False):
                 media_meta["is_external_bot"] = True
 
+            is_invocation = (
+                "1"
+                if _is_userbot_invocation(text_content, bool(getattr(sender, "bot", False)))
+                else "0"
+            )
+
             payload = {
                 "chat_id": str(chat_id),
                 "chat_title": getattr(event.chat, "title", "") or "Telegram Group",
@@ -105,6 +128,7 @@ class TelethonUserbotListener:
                 "created_at": event.date.isoformat(),
                 "is_bot": is_bot,
                 "is_self": "0",
+                "is_invocation": is_invocation,
             }
 
             # 统一推入同一个 Redis Stream，复用批量持久化流水线

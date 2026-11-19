@@ -12,10 +12,7 @@ from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 logger = logging.getLogger("memoflow.proactive.scorer")
 
 CANDIDATE_TRACK_EXPLANATIONS = {
-    ("utility", "memory"): "群友在寻找/打听群聊过去的约定、推荐过的链接或历史事实",
-    ("utility", "question"): "群友提出了明确的技术、现实或知识求助问题，且长久无人作答",
-    ("banter", "flag"): "群友立下了明显的立誓 Flag（如发誓不熬夜、赌咒）或观点前后剧烈反转",
-    ("banter", "assertion"): "群友发表了极端的真香预警断言（如“首发必冲”、“打死也不买”）",
+    ("utility", "utility"): "群友提出了需要帮助的问题，或在打听/寻找群聊过去讨论过的历史线索、约定与资源",
     ("banter", "hot_velocity"): "群内多位群友正在高频热烈吹水，气氛活跃轻松",
 }
 
@@ -50,7 +47,7 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 【决策指导原则】
 - 若提供了【待评估的目标消息】，请以该目标消息为主要决策对象，重点观察该消息发出前后群友的反应（是否已解决、是否话题已转移、是否有幽默互动切入点）。
 - 若未提供【待评估的目标消息】（如群聊热度突增 hot_velocity），请直接全面评估整体上下文与最近对话氛围。若决定介入，请进一步决策是回复具体哪一条消息（从上下文中寻找并指出对应的整数 message_id），还是不回复任何具体消息直接在群内发言（此情况下 reply_to_message_id 设为 null）。
-- 若初筛特征为 BANTER（如 flag, assertion, hot_velocity），只要未触犯红线，且当前讨论具备轻松风趣、善意调侃或幽默接梗契机，应当积极判定为 BANTER 并给出充分置信度（>=0.80）。
+- 若初筛特征为 BANTER（如 hot_velocity），只要未触犯红线，且当前讨论具备轻松风趣、善意调侃或幽默接梗契机，应当积极判定为 BANTER 并给出充分置信度（>=0.80）。
 - 若目标消息提出的是求助/疑问，且在后续上下文中已有其他群友给出了解答或提问者已表示解决，必须判定为 NONE。
 - 若目标消息发出后群聊已经转移到完全无关的新话题，避免生硬突兀地“诈尸”回复，优先判定 NONE。
 

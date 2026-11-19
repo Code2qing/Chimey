@@ -78,4 +78,31 @@ async def test_userbot_listener_routing(fake_redis):
     assert fields["text"] == "Message from external bot"
     assert fields["is_bot"] == "1"
     assert fields["is_self"] == "0"
+    assert fields["is_invocation"] == "0"
     assert '"is_external_bot": true' in fields["media_meta"].lower()
+
+    # 情况 3：群友在 userbot 群内发 /ask 命令，应打上 is_invocation="1" 标记
+    sender_human = MagicMock()
+    sender_human.first_name = "Alice"
+    sender_human.last_name = ""
+    sender_human.username = "alice"
+    sender_human.bot = False
+    event_ask = MagicMock()
+    event_ask.is_group = True
+    event_ask.is_channel = False
+    event_ask.chat_id = chat_id
+    event_ask.id = 8889
+    event_ask.sender_id = 123
+    event_ask.reply_to_msg_id = None
+    event_ask.raw_text = "/ask 昨天聊了啥"
+    event_ask.photo = None
+    event_ask.document = None
+    event_ask.voice = None
+    event_ask.date = datetime(2026, 9, 18, 14, 1, 0)
+    event_ask.chat.title = "Bot Group"
+    event_ask.get_sender = AsyncMock(return_value=sender_human)
+
+    await on_new_message(event_ask)
+    assert len(fake_redis.streams["tg:stream:messages"]) == 2
+    _, ask_fields = fake_redis.streams["tg:stream:messages"][1]
+    assert ask_fields["is_invocation"] == "1"

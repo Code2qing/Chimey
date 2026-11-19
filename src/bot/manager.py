@@ -92,6 +92,10 @@ class BotManager:
         """O(1) 判定指定 user_id 是否为系统内纳管的任一机器人"""
         return user_id in self._identities
 
+    def get_known_usernames(self) -> list[str]:
+        """返回所有已纳管机器人的小写用户名列表（过滤空值）"""
+        return [u for u in self._identities.values() if u]
+
     def register_bot_instance(
         self, bot: Bot, bot_id: int, username: str, is_default: bool = False
     ) -> None:

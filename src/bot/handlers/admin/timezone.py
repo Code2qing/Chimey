@@ -10,7 +10,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
+from src.bot.utils.chat_status import invalidate_chat_proactive_config
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
@@ -58,6 +60,7 @@ async def cb_set_timezone(
         return
     async with session_factory.begin() as session:
         await chat_repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+    await invalidate_chat_proactive_config(redis_client or get_redis_client(), chat_id)
     await callback.answer(f"时区已更新为 {tz_str}")
     await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client)
 
@@ -143,6 +146,7 @@ async def handle_custom_timezone_input(
         return
     async with session_factory.begin() as session:
         await chat_repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
+    await invalidate_chat_proactive_config(redis_client or get_redis_client(), chat_id)
     await state.clear()
     await _reply_tz_updated(
         bot, message.chat.id, session_factory, chat_id, tz_str, chat_repo, redis_client

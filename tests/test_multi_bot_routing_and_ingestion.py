@@ -71,11 +71,6 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis, fake_se
             new_callable=AsyncMock,
             return_value=None,
         ),
-        patch(
-            "src.bot.middlewares.ingestion.is_chat_proactive_enabled",
-            new_callable=AsyncMock,
-            return_value=False,
-        ),
     ):
         res_a, res_b = await asyncio.gather(
             middleware(handler_mock, msg, {"bot": bot_a, "session_factory": fake_session_factory}),

@@ -63,11 +63,18 @@ class Settings(BaseSettings):
         300  # 主 LLM 生成异常后的退避冷静期 (秒)，防止上游故障期间每次触发都空烧打分+生成调用
     )
 
-    # 主动交互意图判定正则覆盖（留空则采用系统内置精准正则）
-    PROACTIVE_MEMORY_KEYWORDS_REGEX: str | None = None
-    PROACTIVE_HELP_QUESTION_REGEX: str | None = None
-    PROACTIVE_FLAG_REGEX: str | None = None
-    PROACTIVE_EXTREME_ASSERTION_REGEX: str | None = None
+    # 主动交互意图判定正则覆盖（合并实用求助与群记忆寻踪，留空则采用系统内置正则）
+    PROACTIVE_UTILITY_KEYWORDS_REGEX: str | None = None
+
+    # 主动交互 Stage 1 外部 System-One 语义判定（兼容 Vega / TypeSafe Jev /v1/systemone，可选）
+    PROACTIVE_STAGE1_SYSTEMONE_ENABLED: bool = False
+    PROACTIVE_STAGE1_SYSTEMONE_URL: str | None = None
+    PROACTIVE_STAGE1_SYSTEMONE_API_KEY: str | None = None
+    PROACTIVE_STAGE1_SYSTEMONE_MODEL: str = "vega-stage1"
+    PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT: float = 1.5
+    PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD: float = 0.6
+    PROACTIVE_STAGE1_CONTEXT_WINDOW: int = 4
+    PROACTIVE_STREAM_MAX_AGE_SECONDS: float = 120.0
 
     # Embedding 向量模型配置 (标准 OpenAI 协议)
     EMBEDDING_MODEL: str = "openai/Qwen/Qwen3-Embedding-0.6B"
@@ -197,10 +204,9 @@ class Settings(BaseSettings):
         "TELETHON_PHONE",
         "TAVILY_API_KEY",
         "CHUNKER_RECENT_DAYS",
-        "PROACTIVE_MEMORY_KEYWORDS_REGEX",
-        "PROACTIVE_HELP_QUESTION_REGEX",
-        "PROACTIVE_FLAG_REGEX",
-        "PROACTIVE_EXTREME_ASSERTION_REGEX",
+        "PROACTIVE_UTILITY_KEYWORDS_REGEX",
+        "PROACTIVE_STAGE1_SYSTEMONE_URL",
+        "PROACTIVE_STAGE1_SYSTEMONE_API_KEY",
         "LLM_CONFIG_ENCRYPTION_KEY",
         mode="before",
     )

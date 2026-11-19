@@ -47,6 +47,7 @@ from src.workers.proactive_prompts import (
     parse_task_meta,
     persist_proactive_usage,
 )
+from src.workers.proactive_stream import ProactiveStreamEvaluator
 
 logger = logging.getLogger("memoflow.proactive.worker")
 
@@ -65,6 +66,7 @@ class ProactiveWorker:
         chat_repo: ChatRepository = default_chat_repo,
         llm_repo: LLMRepository = default_llm_repo,
         poll_interval: float = 2.0,
+        stream_evaluator: ProactiveStreamEvaluator | None = None,
     ):
         self.bot = bot
         self.bot_manager = bot_manager
@@ -76,6 +78,12 @@ class ProactiveWorker:
         self.chat_repo = chat_repo
         self.llm_repo = llm_repo
         self.poll_interval = poll_interval
+        self.stream_evaluator = stream_evaluator or ProactiveStreamEvaluator(
+            redis_client=resolved_redis,
+            session_factory=session_factory,
+            state_manager=self.state,
+            radar=self.radar,
+        )
         self.running = True
 
     def _resolve_sender_bot(self, task: dict[str, Any], chat_bot_id: int | None = None) -> Bot | None:
@@ -293,6 +301,8 @@ class ProactiveWorker:
     async def process_task(self, task: dict[str, Any]) -> bool:
         """处理单条唤醒的主动交互任务（各阶段短事务与外部 I/O 严格解耦）"""
         parsed = parse_task_meta(task)
+        if parsed.track == "utility":
+            await self.state.clear_utility_pending(parsed.chat_id)
         cfg = await self._prepare_chat_state(parsed)
         if cfg is None:
             return False
@@ -362,17 +372,41 @@ class ProactiveWorker:
                 logger.error("处理主动交互任务异常 (%s): %s", task.get("task_id"), e)
         return handled_count
 
-    async def start(self) -> None:
-        """常驻轮询主循环"""
-        logger.info("ProactiveWorker 守护进程已启动，轮询间隔 %.1fs", self.poll_interval)
+    async def _run_delayed_loop(self) -> None:
+        """Stage 2~4 延迟任务轮询循环。"""
+        logger.info("ProactiveWorker 延迟任务循环已启动，轮询间隔 %.1fs", self.poll_interval)
         while self.running:
             try:
                 await self.run_once()
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error("ProactiveWorker 轮询异常: %s", e)
+                logger.error("ProactiveWorker 延迟轮询异常: %s", e)
             await asyncio.sleep(self.poll_interval)
+
+    async def _run_stream_loop(self) -> None:
+        """Stage 0+1 独立消费组消息评估循环。"""
+        await self.stream_evaluator.setup_group()
+        logger.info(
+            "ProactiveWorker Stream 消费循环已启动 (group=%s)",
+            self.stream_evaluator.group_name,
+        )
+        while self.running:
+            try:
+                await self.stream_evaluator.consume_once()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("ProactiveWorker Stream 评估异常: %s", e)
+                await asyncio.sleep(1.0)
+
+    async def start(self) -> None:
+        """并发运行 Stage 0+1 流式评估与 Stage 2~4 延迟决策循环。"""
+        await asyncio.gather(
+            self._run_delayed_loop(),
+            self._run_stream_loop(),
+        )
 
     def stop(self) -> None:
         self.running = False
+        self.stream_evaluator.stop()

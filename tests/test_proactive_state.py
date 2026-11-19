@@ -261,3 +261,36 @@ async def test_fake_redis_zrangebyscore(fake_redis):
     assert await fake_redis.zrangebyscore("k", min="-inf", max="+inf") == ["a", "b", "c"]
     assert await fake_redis.zrangebyscore("k", 0, 5) == ["a", "b"]
     assert await fake_redis.zrangebyscore("k", min=100, max="+inf") == []
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_can_trigger_track_read_only_and_pending_debounce(fake_redis):
+    """Stage 0 只读预检不占用 gate_key 锁，且 utility pending 防抖标记能拦截重复触发。"""
+    state = ProactiveStateManager(fake_redis)
+    chat_id = -100123
+    # 满足 min_message_gap
+    await fake_redis.set(f"tg:proactive:msg_counter:{chat_id}", "25")
+
+    assert await state.can_trigger_track(chat_id, "utility", cooldown_seconds=1800, min_message_gap=20) is True
+    # 只读预检不得提前占锁
+    assert await fake_redis.exists(f"tg:proactive:gate:{chat_id}:utility") == 0
+
+    # 登记 utility pending 防抖后，Stage 0 预检返回 False
+    await state.mark_utility_pending(chat_id, ttl_seconds=60.0)
+    assert await state.can_trigger_track(chat_id, "utility", cooldown_seconds=1800, min_message_gap=20) is False
+
+    # 清除防抖后恢复放行
+    await state.clear_utility_pending(chat_id)
+    assert await state.can_trigger_track(chat_id, "utility", cooldown_seconds=1800, min_message_gap=20) is True
+
+
+@pytest.mark.asyncio
+async def test_proactive_state_recent_context_ring_buffer(fake_redis):
+    state = ProactiveStateManager(fake_redis)
+    chat_id = -100456
+    for idx in range(5):
+        await state.append_recent_context_message(chat_id, f"U{idx}", f"msg {idx}", max_items=3)
+
+    # 按时间从旧到新返回最后 3 条
+    ctx = await state.get_recent_context_messages(chat_id, limit=3)
+    assert ctx == ["U2: msg 2", "U3: msg 3", "U4: msg 4"]

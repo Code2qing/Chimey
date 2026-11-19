@@ -65,7 +65,7 @@ def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
         speaker=task.get("speaker", "群友"),
         text=task.get("text", ""),
         track=task.get("track", "utility"),
-        sub_type=task.get("sub_type", "question"),
+        sub_type=task.get("sub_type", "utility"),
         reply_to_parent_id=task.get("reply_to_parent_id"),
         trigger_dt=datetime.fromtimestamp(trigger_ts, tz=UTC),
     )
@@ -181,12 +181,7 @@ async def check_already_answered_in_db(
 def _build_banter_user_prompt(
     speaker: str, text: str, sub_type: str, target_reply_id: int | None
 ) -> str:
-    """按触发子类型生成幽默搭子模式的用户提示词。"""
-    if sub_type in ("flag", "assertion"):
-        return (
-            f'【系统触发】群友【{speaker}】刚刚发言："{text}"。\n'
-            "请自主评估是否需要调用工具查阅该群友的历史记录或立誓线索作为趣味素材，最后输出一句 30~50 字以内、分寸感极好、善意风趣的高情商调侃。"
-        )
+    """按热聊触发模式生成幽默搭子模式的用户提示词。"""
     if sub_type == "hot_velocity" and target_reply_id:
         return (
             f"【系统触发】群内多位群友正在高频热烈交流，决策评估决定回复消息 [message_id: {target_reply_id}]。\n"
