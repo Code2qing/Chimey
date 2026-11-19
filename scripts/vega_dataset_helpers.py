@@ -140,15 +140,12 @@ def is_eligible_training_row(
     return True
 
 
-def classify_sample_bucket(
-    text: str,
-    has_human_replies: bool = False,
-) -> str:
-    """将合规消息分入 4 个分层抽样桶，优先覆盖“正则漏网边界”。"""
+def classify_sample_bucket(text: str) -> str:
+    """严格按文本语义将合规消息分入 4 个分层抽样桶，避免回复链将普通评论归入 semantic_probe。"""
     cleaned = text.strip()
     if _UTILITY_REGEX.search(cleaned):
         return "regex_hit"
-    if _SEMANTIC_PROBE_RE.search(cleaned) or has_human_replies:
+    if _SEMANTIC_PROBE_RE.search(cleaned):
         return "semantic_probe"
     if _QUESTION_NOISE_RE.search(cleaned):
         return "question_noise"

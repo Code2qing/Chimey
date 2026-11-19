@@ -15,7 +15,7 @@ from scripts.vega_dataset_helpers import (
     split_chronologically,
     to_fit_row,
 )
-from scripts.vega_dataset_sampler import _interleave_chat_anchors
+from scripts.vega_dataset_sampler import _collect_slice_candidates, _interleave_chat_anchors
 
 
 def _make_record(
@@ -74,7 +74,6 @@ def test_is_eligible_training_row_filters_noise_and_invocations():
 def test_classify_sample_bucket_and_quotas():
     assert classify_sample_bucket("请问 pgvector 怎么配置") == "regex_hit"
     assert classify_sample_bucket("刚升级完一直报错 502") == "semantic_probe"
-    assert classify_sample_bucket("刚吃饱回来", has_human_replies=True) == "semantic_probe"
     assert classify_sample_bucket("你确定不是在逗我？") == "question_noise"
     assert classify_sample_bucket("今天天气不错适合摸鱼") == "casual_chatter"
 
@@ -168,3 +167,34 @@ def test_interleave_chat_anchors_shuffles_slices_deterministically():
     # 提前截止（仅看前 1/4 切片）时即能同时覆盖前后半程历史
     assert any(dt >= t0 + timedelta(days=12) for dt in chat_a_times[:6])
     assert any(dt < t0 + timedelta(days=12) for dt in chat_a_times[:6])
+
+
+def test_collect_slice_candidates_avoids_reply_chain_probe_pollution():
+    channel_post = _make_record(
+        message_id=100,
+        text="频道推送：新版本发布了",
+        media_meta={"forward_origin": "channel"},
+    )
+    comment_1 = _make_record(message_id=101, reply_to=100, text="笑死我了这也太离谱了")
+    comment_2 = _make_record(message_id=102, reply_to=101, text="你确定不是在开玩笑？")
+    comment_3 = _make_record(message_id=103, reply_to=102, text="确实看着挺离谱的")
+    probe_msg = _make_record(message_id=104, reply_to=100, text="按他说的配置改了还是报错 502")
+
+    quotas = {"regex_hit": 5, "semantic_probe": 5, "question_noise": 5, "casual_chatter": 5}
+    buckets = {k: [] for k in quotas}
+    picked = _collect_slice_candidates(
+        [channel_post, comment_1, comment_2, comment_3, probe_msg],
+        bot_usernames=set(),
+        bot_parent_ids=set(),
+        quotas=quotas,
+        buckets=buckets,
+        seen_keys=set(),
+        rng=random.Random(42),
+    )
+
+    by_id = {row.message_id: bucket for row, bucket in picked}
+    assert 100 not in by_id
+    assert by_id[101] == "casual_chatter"
+    assert by_id[102] == "question_noise"
+    assert by_id[103] == "casual_chatter"
+    assert by_id[104] == "semantic_probe"
