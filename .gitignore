@@ -54,3 +54,6 @@ sessions/
 data/
 docker-compose.yml
 logs/
+sidecars/vega/policy/
+sidecars/vega/*.jsonl
+sidecars/vega/*.csv
