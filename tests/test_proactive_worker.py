@@ -294,7 +294,7 @@ async def test_worker_process_task_utility_success(mock_bot):
         "text": "请问这个问题怎么解决？",
         "reply_to_parent_id": None,
         "track": "utility",
-        "sub_type": "question",
+        "sub_type": "utility",
         "trigger_time": time.time(),
     }
 
@@ -317,6 +317,7 @@ async def test_worker_process_task_utility_success(mock_bot):
         success = await worker.process_task(task_payload)
 
         assert success is True
+        state_mock.clear_utility_pending.assert_awaited_once_with(100)
         # 校验 proactive_scorer.evaluate 被传入了目标消息相关元数据
         assert mock_eval.called
         scorer_kwargs = mock_eval.call_args[1]

@@ -1,15 +1,60 @@
+import json
 import logging
 from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import redis.asyncio as aioredis
 
+from src.config import settings
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory, async_session_factory
 
 logger = logging.getLogger("memoflow.chat_status")
 
 CHAT_CACHE_TTL_SECONDS = 3600
+
+
+@dataclass(slots=True)
+class ChatProactiveSnapshot:
+    """群主动讨论配置快照（用于 Stage 0 Redis 缓存预检，避免每条群消息查 DB）。"""
+
+    is_active: bool = False
+    proactive_enabled: bool = False
+    proactive_mode: str = "all"
+    cooldown_utility: int = 1800
+    cooldown_banter: int = 7200
+    min_message_gap: int = settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
+    max_daily_banter: int = settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER
+    quiet_hours: str | None = "01:00-08:00"
+    timezone: str = "Asia/Shanghai"
+    bot_id: int | None = None
+
+    @classmethod
+    def from_chat(cls, chat: Any) -> "ChatProactiveSnapshot":
+        """从 ORM Chat 提取标量配置快照。"""
+        if chat is None:
+            return cls()
+        raw_gap = getattr(chat, "proactive_min_message_gap", None)
+        raw_banter = getattr(chat, "proactive_max_daily_banter", None)
+        return cls(
+            is_active=bool(getattr(chat, "is_active", False)),
+            proactive_enabled=bool(getattr(chat, "proactive_enabled", False)),
+            proactive_mode=getattr(chat, "proactive_mode", None) or "all",
+            cooldown_utility=int(getattr(chat, "proactive_cooldown_utility", 1800) or 1800),
+            cooldown_banter=int(getattr(chat, "proactive_cooldown_banter", 7200) or 7200),
+            min_message_gap=(
+                int(raw_gap) if raw_gap is not None else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
+            ),
+            max_daily_banter=(
+                int(raw_banter)
+                if raw_banter is not None
+                else settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER
+            ),
+            quiet_hours=getattr(chat, "proactive_quiet_hours", None),
+            timezone=getattr(chat, "timezone", None) or "Asia/Shanghai",
+            bot_id=getattr(chat, "bot_id", None),
+        )
 
 
 async def _read_redis_str(redis_client: aioredis.Redis, cache_key: str) -> str | None:
@@ -117,6 +162,7 @@ async def set_chat_active(
     await sync_redis_cache_value(
         redis_client, f"tg:chat:{chat_id}:is_active", "1" if is_active else "0"
     )
+    await invalidate_chat_proactive_config(redis_client, chat_id)
 
 
 async def set_chat_ingestion_source(
@@ -166,6 +212,48 @@ async def get_chat_proactive_mode(
     )
 
 
+async def get_chat_proactive_config(
+    redis_client: aioredis.Redis,
+    chat_id: int,
+    session_factory: SessionFactory | None = None,
+) -> ChatProactiveSnapshot:
+    """获取群主动交互配置快照（优先读 Redis 缓存，未命中回源 DB 并回填）。"""
+    cache_key = f"tg:chat:{chat_id}:proactive_cfg"
+    cached = await _read_redis_str(redis_client, cache_key)
+    if cached:
+        try:
+            return ChatProactiveSnapshot(**json.loads(cached))
+        except Exception:
+            pass
+    factory = session_factory or async_session_factory
+    try:
+        async with factory() as session:
+            chat = await default_chat_repo.get_chat(session, chat_id)
+    except Exception:
+        chat = None
+    if chat is not None:
+        snap = ChatProactiveSnapshot.from_chat(chat)
+        await _write_redis_str(redis_client, cache_key, json.dumps(asdict(snap), ensure_ascii=False))
+        return snap
+    # 测试环境或 DB 尚未初始化时，尽量读取单键缓存兼容
+    return ChatProactiveSnapshot(
+        is_active=await is_chat_active(redis_client, chat_id, session_factory=session_factory),
+        proactive_enabled=await is_chat_proactive_enabled(
+            redis_client, chat_id, session_factory=session_factory
+        ),
+        proactive_mode=await get_chat_proactive_mode(
+            redis_client, chat_id, session_factory=session_factory
+        ),
+    )
+
+
+async def invalidate_chat_proactive_config(
+    redis_client: aioredis.Redis, chat_id: int
+) -> None:
+    """失效指定群组的主动配置快照缓存。"""
+    await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:proactive_cfg", None)
+
+
 async def _sync_redis_cache_batch(
     redis_client: aioredis.Redis, chat_id: int, updates: dict[str, str]
 ) -> None:
@@ -208,6 +296,7 @@ async def set_chat_proactive_config(
     if "proactive_mode" in kwargs:
         updates[f"tg:chat:{chat_id}:proactive_mode"] = str(kwargs["proactive_mode"])
     await _sync_redis_cache_batch(redis_client, chat_id, updates)
+    await invalidate_chat_proactive_config(redis_client, chat_id)
 
 
 async def _query_chat_bot_id_from_db(
@@ -331,3 +420,4 @@ async def set_chat_assigned_bot_id(
         )
     cache_key = f"tg:chat:{chat_id}:bot_id"
     await sync_redis_cache_value(redis_client, cache_key, str(bot_id) if bot_id is not None else None)
+    await invalidate_chat_proactive_config(redis_client, chat_id)

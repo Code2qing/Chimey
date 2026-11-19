@@ -264,30 +264,33 @@ async def test_is_bot_invoked_moved_to_utils_equivalent():
 
 
 @pytest.mark.asyncio
-async def test_middleware_proactive_skips_bot_invocation(fake_redis):
-    """@机器人的提问不进入主动雷达（防双重触发）；普通提问正常进入延迟队列"""
+async def test_middleware_tags_invocation_without_running_proactive_radar(fake_redis):
+    """接入层只负责极速推流与标记 is_invocation，不再在中间件内同步触发主动雷达。"""
     chat_id = -100987654321
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
     await fake_redis.set(f"tg:chat:{chat_id}:proactive_enabled", "1")
 
-    state_manager = AsyncMock()
     middleware = RedisStreamIngestionMiddleware(
         redis_client=fake_redis,
         stream_key="tg:stream:messages",
-        state_manager=state_manager,
     )
     handler = AsyncMock(return_value="handled")
     bot = MagicMock()
+    bot.id = 999
     bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
     data = {"bot": bot}
 
-    # 1. @机器人的提问：不产生延迟任务
     await middleware(handler, _invocation_msg("@testbot 请问这个报错怎么解决", message_id=801), data)
-    state_manager.schedule_delayed_task.assert_not_awaited()
-
-    # 2. 普通群友提问：正常进入延迟队列
     await middleware(handler, _invocation_msg("请问这个报错怎么解决", message_id=802), data)
-    state_manager.schedule_delayed_task.assert_awaited_once()
-    call = state_manager.schedule_delayed_task.await_args
-    assert call.kwargs["task_id"] == f"{chat_id}:802:utility"
-    assert call.kwargs["payload"]["track"] == "utility"
+
+    stream_entries = fake_redis.streams["tg:stream:messages"]
+    assert len(stream_entries) == 2
+    assert stream_entries[0][1]["is_invocation"] == "1"
+    assert stream_entries[1][1]["is_invocation"] == "0"
+    assert ProactiveStateManager_key_absent(fake_redis)
+
+
+def ProactiveStateManager_key_absent(fake_redis) -> bool:
+    from src.services.proactive.state import ProactiveStateManager
+
+    return ProactiveStateManager.DELAYED_QUEUE_KEY not in fake_redis.sorted_sets

@@ -46,7 +46,7 @@ async def test_proactive_scorer_utility_decision():
             current_time_str="2026-09-23 20:00:00",
             recent_context="[message_id: 105] [2026-09-23 19:58:00] Alice: 请问有人知道怎么解决这个问题吗？",
             candidate_track="utility",
-            sub_type="question",
+            sub_type="utility",
             llm_config=cfg,
             target_speaker="Alice",
             target_text="请问有人知道怎么解决这个问题吗？",
@@ -87,11 +87,11 @@ async def test_proactive_scorer_banter_decision():
             current_time_str="2026-09-23 20:00:00",
             recent_context="[message_id: 201] [2026-09-23 19:59:50] Bob: 我发誓再也不熬夜了！",
             candidate_track="banter",
-            sub_type="flag",
+            sub_type="hot_velocity",
             llm_config=_scorer_cfg(),
-            target_speaker="Bob",
-            target_text="我发誓再也不熬夜了！",
-            target_message_id=201,
+            target_speaker=None,
+            target_text=None,
+            target_message_id=None,
         )
 
         assert decision.decision == "BANTER"
@@ -102,7 +102,7 @@ async def test_proactive_scorer_banter_decision():
         prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
         assert "【群聊公开性与私聊边界认知】" in prompt_content
         assert "不属于私密聊天" in prompt_content
-        assert "【待评估的目标消息】" in prompt_content
+        assert "热聊" in prompt_content or "吹水" in prompt_content
 
 
 @pytest.mark.asyncio
