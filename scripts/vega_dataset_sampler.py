@@ -209,25 +209,37 @@ async def _build_candidate_item(
     }
 
 
+def _build_shuffled_chat_anchors(
+    cid: int,
+    title: str,
+    min_dt: datetime,
+    max_dt: datetime,
+    slices_per_chat: int,
+    rng: random.Random,
+) -> list[tuple[int, str, datetime]]:
+    span_sec = max(0.0, (max_dt - min_dt).total_seconds())
+    anchors = [
+        (cid, title, min_dt + timedelta(seconds=span_sec * i / slices_per_chat))
+        for i in range(slices_per_chat)
+    ]
+    rng.shuffle(anchors)
+    return anchors
+
+
 def _interleave_chat_anchors(
     chat_bounds: list[tuple[int, str, datetime, datetime]],
     slices_per_chat: int,
+    rng: random.Random | None = None,
 ) -> list[tuple[int, str, datetime]]:
-    """交错生成 `(chat_id, title, anchor_dt)` 列表，保证多群平衡抽取。"""
-    per_chat: list[list[tuple[int, str, datetime]]] = []
-    for cid, title, min_dt, max_dt in chat_bounds:
-        span_sec = max(0.0, (max_dt - min_dt).total_seconds())
-        per_chat.append([
-            (cid, title, min_dt + timedelta(seconds=span_sec * i / max(1, slices_per_chat)))
-            for i in range(slices_per_chat)
-        ])
-
-    return [
-        anchors[idx]
-        for idx in range(slices_per_chat)
-        for anchors in per_chat
-        if idx < len(anchors)
+    """交错生成 `(chat_id, title, anchor_dt)` 列表，先按固定种子打乱每群时间片顺序以防早停偏斜。"""
+    if slices_per_chat <= 0 or not chat_bounds:
+        return []
+    shuffler = rng if rng is not None else random.Random(42)
+    per_chat = [
+        _build_shuffled_chat_anchors(cid, title, min_dt, max_dt, slices_per_chat, shuffler)
+        for cid, title, min_dt, max_dt in chat_bounds
     ]
+    return [anchors[idx] for idx in range(slices_per_chat) for anchors in per_chat]
 
 
 async def _process_single_slice(
@@ -278,7 +290,7 @@ async def sample_candidates(args: argparse.Namespace) -> Path:
         if not bounds:
             raise SystemExit("所选群组在 messages 表中没有数据。")
 
-        anchors = _interleave_chat_anchors(bounds, args.slices_per_chat)
+        anchors = _interleave_chat_anchors(bounds, args.slices_per_chat, rng=rng)
         logger.info("开始扫描 %d 个群共 %d 个时间锚点，目标分布: %s", len(bounds), len(anchors), quotas)
 
         for cid, title, anchor in anchors:
