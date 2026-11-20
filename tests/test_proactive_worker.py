@@ -326,8 +326,9 @@ async def test_worker_process_task_utility_success(mock_bot):
         assert scorer_kwargs.get("target_message_id") == 60
         # 校验调用 agent_service.chat 时，target_reply_info 必须为 None
         assert mock_agent.call_args[1].get("target_reply_info") is None
-        # 校验发送消息时回复给 Alice 的 60 号消息
+        # 校验发送消息时回复给 Alice 的 60 号消息，且不再附加“路过补充一下”前缀
         assert mock_send.call_args[1].get("reply_to_message_id") == 60
+        assert mock_send.call_args[1].get("text") == "建议使用 async with 管理连接。"
 
 
 @pytest.mark.asyncio

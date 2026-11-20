@@ -43,7 +43,6 @@ from src.workers.proactive_prompts import (
     build_proactive_generation_prompts,
     build_scorer_kwargs,
     check_already_answered_in_db,
-    format_utility_reply,
     parse_task_meta,
     persist_proactive_usage,
 )
@@ -287,7 +286,7 @@ class ProactiveWorker:
             "群组 %s %s Agent 回复生成完成 (耗时: %s, message_id=%s)",
             parsed.chat_id, decision_type, format_duration(time.perf_counter() - start_t), parsed.message_id,
         )
-        return format_utility_reply(reply_content) if decision_type == "UTILITY" else reply_content
+        return reply_content
 
     async def _deliver_proactive_reply(
         self,

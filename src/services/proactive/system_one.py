@@ -201,7 +201,7 @@ class SystemOneClient:
             logger.warning("Stage 1 System-One 响应缺少有效 intent 字段 (%s): keys=%s", endpoint, list(data.keys()) if isinstance(data, dict) else type(data).__name__)
             return None
         decision.latency_ms = latency_ms
-        logger.debug(
+        logger.info(
             "Stage 1 System-One 响应 (latency=%.1fms, matched=%s, choice=%s, p=%.3f, route=%s, abstain=%s, outbound=%s)",
             latency_ms,
             decision.matched,
