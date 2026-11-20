@@ -16,7 +16,7 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 | **碎片化与高 Token 浪费** | 群聊“哈哈”、“+1”交错，单条逐个 Embedding 极度浪费且后台 LLM 摘要开销巨大 | **纯规则分块 + 单次整块 Embedding**：后台 `ChunkerWorker` 双触发（静默 5 分钟且 $\ge 8$ 条，或满 25 条）规则打包，**彻底移除后台 LLM 摘要接口，零后台闲置 Token 浪费**。 |
 | **远期回复盖楼断层** | 回复数天前的消息时，普通截取最近消息会丢失上下文 | **递归 Reply 树（PostgreSQL CTE）**：利用递归公用表表达式单次 SQL 向上回溯最多 5 层引用树，完整还原讨论因果。 |
 | **多模态富媒体断层** | 图片、文档、语音在历史检索中丢失；发图提问无法识别 | **全模态元数据归一化 + 多模态看图理解**：富媒体信息归一化记录；支持 **Direct 直连**（原生多模态模型）与 **Adapter 双模型转写**两类视觉模式，图片长边智能缩放与超时熔断防爆。 |
-| **群聊冷场与生硬插话** | 机器人要么完全被动等待呼叫，要么频繁无意义刷屏引起反感 | **双轨 AI 主动搭话系统 (Proactive Engagement)**：内置**热度雷达与意图正则**快速初筛，结合**轻量打分模型**实现实用求助与趣味接梗双轨过滤，配合**免打扰时段**与**负反馈自适应静默惩罚**（群友喊“闭嘴”即自动冷静）。 |
+| **群聊冷场与生硬插话** | 机器人要么完全被动等待呼叫，要么频繁无意义刷屏引起反感 | **双轨 AI 主动搭话系统 (Proactive Engagement)**：由 `ProactiveStreamEvaluator` 从入库热路径异步解耦执行 Stage 0+1 评估，支持**实用求助合并正则 + 可选 Vega Sidecar (`/v1/systemone`) 语义兜底 + 热度突增雷达**，经延迟防抢答复检与强打分模型裁决后接入；主动发言会在 `messages.media_meta` 持久化溯源标记，配合**免打扰时段**与**负反馈自适应静默惩罚**。 |
 | **外部时效知识盲区** | 历史记录未涵盖的新闻时事、技术文档与外部事实无法回答 | **网络搜索工具集成 (Web Search)**：Agent 内置 `web_search` 工具能力，支持 **Tavily** 高质量搜索与 **DuckDuckGo** 免费搜索自适应降级，并在 Prompt 沙箱内安全整合外部检索结果。 |
 | **历史记忆无法直达定位** | 检索回答了历史事实，但群员无法快速定位到原始消息现场 | **Telegram 原生消息深链 (Deep Link)**：全程保留并追踪不可变 `message_id`，回答中生成的 `(msg:ID)` 占位符自动解析为 Telegram 原生可点击的公有/私有超级群跳转链接。 |
 | **群员频繁更改昵称/账号** | 改名或更换 @handle 后历史发言全断，搜索不到且统计被割裂 | **不可变 `user_id` 实体消歧 + 历史别名池**：自动追踪维护 `users` 历史别名库；`dialogue_chunks` 固化不可变 `participant_user_ids` 配合 GIN 索引硬过滤，Prompt 注入实体映射，100% 穿透改名并消灭归因混淆。 |
@@ -52,23 +52,23 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
                                        ▼ (批量 INSERT ON CONFLICT)
                       [ PostgreSQL 16+ (messages 表) ]
                                        │
-        ┌──────────────────────────────┼──────────────────────────────┐
-        ▼                              ▼                              ▼
- [ ReAct 问答调度核心 ]       [ ProactiveWorker 进程 ]     [ ChunkerWorker 进程 ]
- (艾特/指令/回复触发问答)      (热度雷达+双轨轻量打分)      (纯规则切片 + 单次 Embedding)
-        │                              │                              │
-        ├─ 1. 空消息短路 (0 Token)     ├─ 1. 热度雷达/特征扫描        ▼
-        ├─ 2. 流控守卫 & 互斥锁        ├─ 2. 冷却/免打扰/负反馈门禁   [ dialogue_chunks 表 ]
-        ├─ 3. 时空/群配置/人设注入     ├─ 3. 轻量模型意图打分         (无摘要，纯文本分块+向量)
-        ├─ 4. 多模态视觉适配 (Direct/  ├─ 4. 触发幽默接梗或实用解答          ▲
-        │     Adapter 模式)            │                                     │
-        ├─ 5. 工作记忆 + Reply 树回溯  └──────────────┬──────────────────────┘
-        ├─ 6. Bounded ReAct 循环                      │
-        │     ├── 结构化时空 SQL 检索                 ▼
-        │     ├── 两阶段混合检索 + Rerank ────────────┘
-        │     └── Web Search 外部联网检索
-        ├─ 7. 消息深链解析 (msg:ID -> t.me/...)
-        └─ 8. markdown-it-py 转 Telegram HTML 排版发送
+         ┌──────────────────────────────┼──────────────────────────────┐
+         ▼                              ▼                              ▼
+  [ ReAct 问答调度核心 ]       [ ProactiveWorker 进程 ]     [ ChunkerWorker 进程 ]
+  (艾特/指令/回复触发问答)      (Stream 雷达 + 延迟决策)     (纯规则切片 + 单次 Embedding)
+         │                              │                              │
+         ├─ 1. 空消息短路 (0 Token)     ├─ Stage 0+1: 独立消费 Stream  ▼
+         ├─ 2. 流控守卫 & 互斥锁        │     ├── 群配置快照 Redis 缓存 [ dialogue_chunks 表 ]
+         ├─ 3. 时空/群配置/人设注入     │     ├── 合并正则 + 热度雷达  (无摘要，纯文本分块+向量)
+         ├─ 4. 多模态视觉适配 (Direct/  │     └── 可选 Vega /v1/systemone 语义兜底 ▲
+         │     Adapter 模式)            ├─ Stage 2: 延迟防抢答 & 门禁复检           │
+         ├─ 5. 工作记忆 + Reply 树回溯  ├─ Stage 3: 轻量模型意图裁决 & 溯源         │
+         ├─ 6. Bounded ReAct 循环       └─ Stage 4: 生成回复 & media_meta 打标 ─────┘
+         │     ├── 结构化时空 SQL 检索                 │
+         │     ├── 两阶段混合检索 + Rerank ◄───────────┘
+         │     └── Web Search 外部联网检索
+         ├─ 7. 消息深链解析 (msg:ID -> t.me/...)
+         └─ 8. markdown-it-py 转 Telegram HTML 排版发送
 ```
 
 ---
@@ -113,7 +113,15 @@ memoflow/
 │       └── 2026-11-11-multi-bot-management-spec.md
 ├── scripts/                       # 运维与数据维护工具
 │   ├── import_history_json.py     # Telegram 导出的 JSON 聊天记录全量落库/切片工具 (支持断点续传)
-│   └── refresh_chunks_raw_content.py # 存量会话分块格式轻量就地刷新脚本 (免重跑 Embedding)
+│   ├── refresh_chunks_raw_content.py # 存量会话分块格式轻量就地刷新脚本 (免重跑 Embedding)
+│   ├── build_vega_stage1_dataset.py # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
+│   └── vega_dataset_*.py          # 分时间片抽样、过滤分桶与切分辅助模块
+├── sidecars/vega/                 # 可选独立部署 Pure vegaml System-One Sidecar (Python 3.12)
+│   ├── server.py                  # FastAPI /v1/systemone 推理服务与审计日志
+│   ├── fit.py                     # vegaml.fit_policy 策略拟合、校准与离线评估
+│   ├── protocol.py                # TypeSafe Jev 协议适配与底座校验
+│   ├── Dockerfile / uv.lock       # 独立镜像构建与依赖锁文件
+│   └── README.md                  # Vega Sidecar 部署、调优与响应字段说明
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                  # pydantic-settings 强类型环境配置与校验
@@ -174,9 +182,10 @@ memoflow/
 │   │   ├── vision.py              # 多模态视觉适配服务 (Direct / Adapter 模式)
 │   │   ├── llm_config.py          # 群专属 LLM 配置解析与 Fernet 加解密
 │   │   ├── proactive/             # 主动搭话子系统
-│   │   │   ├── radar.py           # 热度雷达与特征扫描 (疑问词/记忆词/极值主张)
-│   │   │   ├── scorer.py          # 轻量模型决策打分器 (实用/幽默意图判定)
-│   │   │   └── state.py           # 状态、冷却与负反馈滑动窗口管理
+│   │   │   ├── radar.py           # Stage 1 合并实用正则 + System-One 兜底 + 热度突增雷达
+│   │   │   ├── system_one.py      # 异步 /v1/systemone 客户端（兼容 Vega Sidecar / TypeSafe Jev）
+│   │   │   ├── scorer.py          # Stage 3 轻量模型决策打分器 (实用/幽默意图判定)
+│   │   │   └── state.py           # 状态、冷却、待评估防抖与负反馈滑动窗口管理
 │   │   └── tools/                 # Agent 工具箱与外部搜索
 │   │       ├── schemas.py         # OpenAI Tools Schema 声明
 │   │       ├── dispatcher.py      # 工具调用调度与沙箱安全绑定
@@ -195,8 +204,10 @@ memoflow/
 │   └── workers/                   # 独立后台常驻 Worker
 │       ├── ingestion_worker.py    # Redis Stream 批量落库 Worker (带 Pending 补偿机制)
 │       ├── chunker_worker.py      # 纯规则会话分块与整块单次向量化 Worker
-│       └── proactive_worker.py    # AI 自助加入群聊讨论常驻守护 Worker
-└── tests/                         # 自动化单元与集成测试套件 (260+ 测试用例)
+│       ├── proactive_stream.py    # Stage 0+1 独立 Stream 消费评估器 (proactive_radar_group)
+│       ├── proactive_prompts.py   # 主动交互任务解析、资格校验与提示词辅助
+│       └── proactive_worker.py    # 并发运行 Stream 初筛与 Stage 2~4 延迟决策 Worker
+└── tests/                         # 自动化单元与集成测试套件 (360+ 测试用例)
 ```
 
 ---
@@ -298,6 +309,15 @@ VISION_TIMEOUT=30.0
 WEB_SEARCH_ENABLED=false
 WEB_SEARCH_PROVIDER=auto # 可选 auto / tavily / duckduckgo
 TAVILY_API_KEY=          # 若使用 Tavily 请配置 API Key
+
+# 主动交互 Stage 1 可选 Vega / TypeSafe Jev System-One 语义兜底（详细部署见 sidecars/vega/README.md）
+PROACTIVE_STAGE1_SYSTEMONE_ENABLED=false
+PROACTIVE_STAGE1_SYSTEMONE_URL=http://127.0.0.1:8001/v1/systemone
+PROACTIVE_STAGE1_SYSTEMONE_API_KEY=
+PROACTIVE_STAGE1_SYSTEMONE_MODEL=vega-stage1
+PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=5.0
+PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.6
+PROACTIVE_STAGE1_CONTEXT_WINDOW=4
 ```
 
 > ⚠️ **版本升级与首次部署必读（0011 迁移提示）**：
@@ -435,11 +455,26 @@ uv run python scripts/refresh_chunks_raw_content.py --dry-run
 uv run python scripts/refresh_chunks_raw_content.py
 ```
 
+### 3. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+
+如需从存量 `messages` 表抽取边界样本训练/校准 `sidecars/vega`（详情及 Sidecar 独立启动、Docker 构建见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
+
+```bash
+# 1. 分时间片分层抽样候选集 (data/vega_stage1/candidates.jsonl)
+uv run python scripts/build_vega_stage1_dataset.py --mode sample --target-total 2400
+
+# 2. 使用已配置的打分 LLM 自动标注（也可由外部标注后生成 labeled_audit.jsonl）
+uv run python scripts/build_vega_stage1_dataset.py --mode label --concurrency 8
+
+# 3. 按 (chat_id, bucket) 分层内时序切分为 train / cal / eval.jsonl 与 low_confidence_review.jsonl
+uv run python scripts/build_vega_stage1_dataset.py --mode split
+```
+
 ---
 
 ## 🧪 自动化测试与代码质量
 
-运行全量自动化测试套件（覆盖流控、视觉适配、时区守卫、ReAct 调度、主动搭话雷达等 260+ 测试用例）：
+运行全量自动化测试套件（覆盖流控、视觉适配、时区守卫、ReAct 调度、主动搭话与 System-One 等 360+ 测试用例）：
 ```bash
 uv run pytest
 ```
