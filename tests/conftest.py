@@ -41,6 +41,7 @@ class FakeRedis:
         self.sorted_sets = {}
         self.lists = {}
         self._group_acked = set()  # {(group_name, stream_key, msg_id)} 已 ack 的消息
+        self._group_delivered = set()  # {(group_name, stream_key, msg_id)} 已投递给消费组的消息
         self._group_start_idx = {}  # {(group_name, stream_key): start_index}
 
     async def get(self, key: str):
@@ -99,7 +100,9 @@ class FakeRedis:
     async def xgroup_create(self, stream_key: str, group_name: str, id="0", mkstream=False):
         import redis.asyncio as aioredis
 
-        if stream_key not in self.streams and mkstream:
+        if stream_key not in self.streams:
+            if not mkstream:
+                raise aioredis.ResponseError("ERR The XGROUP subcommand requires the key to exist.")
             self.streams[stream_key] = []
         key = (group_name, stream_key)
         if key in self._group_start_idx:
@@ -108,16 +111,33 @@ class FakeRedis:
         return True
 
     async def xreadgroup(self, groupname: str, consumername: str, streams: dict, count=100, block=1000):
+        import redis.asyncio as aioredis
+
         res = []
-        for stream_key, _stream_id in streams.items():
+        for stream_key, stream_id in streams.items():
+            key = (groupname, stream_key)
+            if key not in self._group_start_idx:
+                raise aioredis.ResponseError(
+                    f"NOGROUP No such key '{stream_key}' or consumer group '{groupname}'"
+                )
             messages = self.streams.get(stream_key, [])
-            start_idx = self._group_start_idx.get((groupname, stream_key), 0)
-            unacked = [
-                (mid, fields)
-                for mid, fields in messages[start_idx:]
-                if (groupname, stream_key, mid) not in self._group_acked
-            ]
-            res.append((stream_key, unacked[:count]))
+            start_idx = self._group_start_idx[key]
+            selected = []
+            for mid, fields in messages[start_idx:]:
+                msg_key = (groupname, stream_key, mid)
+                if msg_key in self._group_acked:
+                    continue
+                if stream_id == ">":
+                    if msg_key in self._group_delivered:
+                        continue
+                    self._group_delivered.add(msg_key)
+                    selected.append((mid, fields))
+                elif msg_key in self._group_delivered:
+                    selected.append((mid, fields))
+                if len(selected) >= count:
+                    break
+            if selected or stream_id != ">":
+                res.append((stream_key, selected))
         return res
 
     async def xack(self, stream_key: str, group_name: str, *msg_ids):

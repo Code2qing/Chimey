@@ -156,6 +156,86 @@ async def test_system_one_client_request_contract_and_fallback():
     assert res_err is None
 
 
+class _StubAsyncClient:
+    def __init__(self, response, recorded_headers: list[dict[str, str]]):
+        self._response = response
+        self._recorded_headers = recorded_headers
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def post(self, url, json=None, headers=None):
+        self._recorded_headers.append(headers or {})
+        return self._response
+
+
+def test_system_one_default_timeout_review_route_and_non_dict():
+    assert SystemOneClient(enabled=True, endpoint_url="http://127.0.0.1:8001").timeout == 5.0
+
+    review_resp = {
+        "answers": {
+            "intent": {
+                "choice": "utility",
+                "probabilities": {"chat": 0.35, "utility": 0.65},
+                "x_vega_route": "review",
+            }
+        }
+    }
+    assert parse_system_one_response(review_resp, threshold=0.60).matched is True
+    assert parse_system_one_response(review_resp, threshold=0.70).matched is False
+    assert parse_system_one_response(["not-a-dict"], threshold=0.60) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_system_one_client_auth_header_and_error_fallbacks():
+    from unittest.mock import MagicMock, patch
+
+    import httpx
+
+    client = SystemOneClient(
+        enabled=True, endpoint_url="http://127.0.0.1:8001", api_key="secret-token"
+    )
+    req_headers: list[dict[str, str]] = []
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "500", request=httpx.Request("POST", "http://127.0.0.1:8001/v1/systemone"), response=resp
+    )
+    with patch(
+        "src.services.proactive.system_one.httpx.AsyncClient",
+        side_effect=lambda *a, **kw: _StubAsyncClient(resp, req_headers),
+    ):
+        assert await client.evaluate_utility("Alice", "怎么配置") is None
+    assert req_headers == [{"Content-Type": "application/json", "Authorization": "Bearer secret-token"}]
+
+    resp.raise_for_status = MagicMock()
+    resp.json.side_effect = ValueError("bad json")
+    with patch(
+        "src.services.proactive.system_one.httpx.AsyncClient",
+        side_effect=lambda *a, **kw: _StubAsyncClient(resp, []),
+    ):
+        assert await client.evaluate_utility("Alice", "怎么配置") is None
+
+
+def test_vega_is_utility_triggered_handles_formatted_x_vega_keys():
+    from sidecars.vega.protocol import is_utility_triggered
+
+    assert is_utility_triggered(
+        {"choice": "utility", "probabilities": {"utility": 0.4}, "x_vega_route": "auto"},
+        threshold=0.9,
+    ) is True
+    assert is_utility_triggered(
+        {"choice": "utility", "probabilities": {"utility": 0.99}, "x_vega_abstain": True},
+        threshold=0.5,
+    ) is False
+    assert is_utility_triggered(
+        {"choice": "utility", "probabilities": {"utility": 0.99}, "x_vega_outbound": True},
+        threshold=0.5,
+    ) is False
+
+
 def test_vega_sidecar_protocol_roundtrip_and_strict_mode():
     from sidecars.vega.protocol import (
         STAGE1_UTILITY_QUESTIONS as SIDECAR_QUESTIONS,

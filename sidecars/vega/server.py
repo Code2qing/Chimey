@@ -230,7 +230,10 @@ async def lifespan(_app: FastAPI):
     _runtime.lock = asyncio.Lock()
 
     if os.environ.get("VEGA_WARMUP", "1").strip().lower() not in ("0", "false", "no"):
-        _run_decide(_WARMUP_STATE, STAGE1_UTILITY_QUESTIONS)
+        try:
+            _run_decide(_WARMUP_STATE, STAGE1_UTILITY_QUESTIONS)
+        except Exception as exc:
+            logger.warning("Vega 预热推理失败，跳过预热继续启动: %s", exc)
 
     try:
         yield
@@ -280,6 +283,17 @@ async def model_info(
     }
 
 
+def _infer_timeout_seconds() -> float | None:
+    raw = os.environ.get("VEGA_INFER_TIMEOUT", "30.0").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return 30.0
+
+
 @app.post("/v1/systemone")
 async def systemone(
     req: SystemOneRequest,
@@ -291,11 +305,19 @@ async def systemone(
 
     loop = asyncio.get_running_loop()
     start_t = time.perf_counter()
+    timeout_s = _infer_timeout_seconds()
     try:
         async with _runtime.lock:
-            raw_result = await loop.run_in_executor(
-                _infer_pool, _run_decide, req.state, req.questions
-            )
+            coro = loop.run_in_executor(_infer_pool, _run_decide, req.state, req.questions)
+            raw_result = await asyncio.wait_for(coro, timeout=timeout_s)
+    except TimeoutError as exc:
+        logger.warning(
+            "[systemone] 推理超时 (mode=%s, timeout=%ss, target=%r)",
+            _runtime.mode,
+            timeout_s,
+            _extract_target_preview(req.state),
+        )
+        raise HTTPException(status_code=504, detail="vega inference timeout") from exc
     except (ValueError, RuntimeError) as exc:
         logger.warning(
             "[systemone] 推理异常 (mode=%s, target=%r): %s",

@@ -123,6 +123,83 @@ async def test_push_message_to_stream_merges_media_meta_extra():
 
 
 @pytest.mark.asyncio
+async def test_try_claim_pending_atomic_and_clear(fake_redis):
+    state = ProactiveStateManager(fake_redis)
+    assert await state.try_claim_pending(-1001, "utility", 30.0) is True
+    assert await state.try_claim_pending(-1001, "utility", 30.0) is False
+    assert await state.can_trigger_track(-1001, "utility", 60) is False
+    await state.clear_pending(-1001, "utility")
+    assert await state.is_pending(-1001, "utility") is False
+    assert await state.try_claim_pending(-1001, "utility", 30.0) is True
+
+
+@pytest.mark.asyncio
+async def test_proactive_worker_stream_loop_retries_setup_group_and_drain(fake_redis):
+    evaluator = MagicMock()
+    evaluator.group_name = "proactive_radar_group"
+    evaluator.setup_group = AsyncMock(side_effect=[ConnectionError("redis down"), None])
+    evaluator.drain_pending = AsyncMock(return_value=2)
+    worker = ProactiveWorker(
+        redis_client=fake_redis,
+        session_factory=FakeSessionFactory(AsyncMock()),
+        poll_interval=0.01,
+        stream_evaluator=evaluator,
+    )
+
+    async def _stop_after_consume():
+        worker.running = False
+        return 0
+
+    evaluator.consume_once = AsyncMock(side_effect=_stop_after_consume)
+    worker.running = True
+    await worker._run_stream_loop()
+    assert evaluator.setup_group.await_count == 2
+    assert evaluator.drain_pending.await_count == 1
+    assert evaluator.consume_once.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_negative_feedback_three_times_invalidates_proactive_cache(fake_redis):
+    from src.bot.handlers.chat_helpers import apply_negative_feedback_penalty
+
+    chat_id = -10055
+    await fake_redis.set(f"tg:chat:{chat_id}:proactive_cfg", '{"enabled": true}')
+    chat_repo = MagicMock()
+    chat_repo.update_proactive_config = AsyncMock()
+    session_factory = FakeSessionFactory(AsyncMock())
+    state_mgr = ProactiveStateManager(fake_redis)
+    await state_mgr.record_negative_feedback(chat_id, now_ts=1000.0)
+    await state_mgr.record_negative_feedback(chat_id, now_ts=1001.0)
+    with patch("src.services.proactive.state.time.time", return_value=1002.0):
+        count = await apply_negative_feedback_penalty(session_factory, chat_repo, fake_redis, chat_id)
+    assert count == 3
+    assert chat_repo.update_proactive_config.await_args.kwargs["proactive_enabled"] is False
+    assert f"tg:chat:{chat_id}:proactive_cfg" not in fake_redis.data
+
+
+@pytest.mark.asyncio
+async def test_chat_proactive_snapshot_zero_cooldown_and_fallback_quiet_hours(fake_redis):
+    from src.bot.utils.chat_status import ChatProactiveSnapshot, get_chat_proactive_config
+
+    chat = Chat(
+        chat_id=-10077,
+        title="Zero Cooldown",
+        proactive_enabled=True,
+        proactive_mode="balanced",
+        proactive_cooldown_utility=0,
+        proactive_cooldown_banter=0,
+        proactive_quiet_hours="02:00-06:00",
+    )
+    snap = ChatProactiveSnapshot.from_chat(chat)
+    assert snap.cooldown_utility == 0
+    assert snap.cooldown_banter == 0
+    assert snap.quiet_hours == "02:00-06:00"
+
+    fallback = await get_chat_proactive_config(fake_redis, -10078, session_factory=None)
+    assert fallback.quiet_hours is None
+
+
+@pytest.mark.asyncio
 async def test_stream_enqueue_and_worker_persist_proactive_attribution(fake_redis, caplog):
     chat_id = -10099
     chat = Chat(

@@ -7,7 +7,12 @@ from aiogram.types import Message
 from aiogram.types import User as TgUser
 
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
+from src.services.proactive.state import ProactiveStateManager
 from src.workers.ingestion_worker import StreamIngestionWorker
+
+
+def _is_delayed_queue_key_absent(fake_redis) -> bool:
+    return ProactiveStateManager.DELAYED_QUEUE_KEY not in fake_redis.sorted_sets
 
 
 @pytest.mark.asyncio
@@ -132,6 +137,7 @@ async def test_ingestion_worker_process_batch(fake_redis):
         session_factory=session_factory,
         stream_key="tg:stream:messages",
     )
+    await worker.setup_group()
 
     processed = await worker.process_batch(count=10)
     assert processed == 1
@@ -287,10 +293,40 @@ async def test_middleware_tags_invocation_without_running_proactive_radar(fake_r
     assert len(stream_entries) == 2
     assert stream_entries[0][1]["is_invocation"] == "1"
     assert stream_entries[1][1]["is_invocation"] == "0"
-    assert ProactiveStateManager_key_absent(fake_redis)
+    assert _is_delayed_queue_key_absent(fake_redis)
 
 
-def ProactiveStateManager_key_absent(fake_redis) -> bool:
-    from src.services.proactive.state import ProactiveStateManager
+@pytest.mark.asyncio
+async def test_middleware_handles_get_me_failure_gracefully(fake_redis):
+    chat_id = -100999888777
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+    await fake_redis.set(f"tg:chat:{chat_id}:primary_bot", "42")
 
-    return ProactiveStateManager.DELAYED_QUEUE_KEY not in fake_redis.sorted_sets
+    middleware = RedisStreamIngestionMiddleware(redis_client=fake_redis, stream_key="tg:stream:messages")
+    handler = AsyncMock(return_value="ok")
+    mock_bot = MagicMock()
+    mock_bot.id = 42
+    mock_bot.get_me = AsyncMock(side_effect=RuntimeError("telegram timeout"))
+
+    event = Message.model_construct(
+        message_id=777,
+        date=datetime(2026, 9, 18, 12, 0, 0),
+        chat=TgChat(id=chat_id, type="supergroup", title="Resilient Group"),
+        from_user=TgUser(id=123, is_bot=False, first_name="Bob"),
+        text="hello still works",
+        photo=None,
+        document=None,
+        voice=None,
+        sticker=None,
+        video=None,
+        caption=None,
+        reply_to_message=None,
+        forward_origin=None,
+    )
+
+    res = await middleware(handler, event, {"bot": mock_bot})
+    assert res == "ok"
+    assert len(fake_redis.streams["tg:stream:messages"]) == 1
+    _, fields = fake_redis.streams["tg:stream:messages"][0]
+    assert fields["text"] == "hello still works"
+    assert fields["is_invocation"] == "0"

@@ -251,8 +251,8 @@ class ProactiveStateManager:
         timezone_str: str = "Asia/Shanghai",
     ) -> bool:
         """Stage 0 只读预门禁：在进入 Stage 1 扫描前过滤冷却、防抖与在途占位，避免空耗模型调用。"""
-        if track == "utility" and await self.is_utility_pending(chat_id):
-            logger.debug("群组 %s 已有待评估 utility 延迟任务，跳过重复扫描", chat_id)
+        if await self.is_pending(chat_id, track):
+            logger.debug("群组 %s 轨道 %s 已有待评估防抖任务，跳过重复扫描", chat_id, track)
             return False
         if await self.redis.exists(f"tg:proactive:gate:{chat_id}:{track}"):
             return False
@@ -286,12 +286,7 @@ class ProactiveStateManager:
         if not passed:
             return False
 
-        # 6. 门禁占位：全部检查通过后用 SET NX 原子占位，防止并发任务
-        # （双 worker 进程 / 同一触发重复入队）双双通过门禁重复介入。
-        # 占位键 tg:proactive:gate:{chat_id}:{track} 与冷却时间戳键
-        # (last_intervention)、退避键 (rejection) 语义不同：它只标记"已有
-        # 一条任务在途"，不参与冷却时长计算；占位失败或 Redis 异常均按
-        # 不通过处理（fail-closed，避免无法保证互斥时放行）。
+        # 全部检查通过后用 SET NX 原子占位（与冷却/退避键正交，fail-closed）
         gate_key = f"tg:proactive:gate:{chat_id}:{track}"
         try:
             held = await self.redis.set(gate_key, "1", ex=self.GATE_HOLD_SECONDS, nx=True)
@@ -446,18 +441,27 @@ class ProactiveStateManager:
         pipe.delete(f"tg:proactive:task:{task_id}")
         await pipe.execute()
 
+    async def is_pending(self, chat_id: int, track: str = "utility") -> bool:
+        """检查群组某轨道当前是否已有在途待评防抖标记。"""
+        return bool(await self.redis.exists(f"tg:proactive:pending:{chat_id}:{track}"))
+
+    async def try_claim_pending(self, chat_id: int, track: str, ttl_seconds: float) -> bool:
+        """使用 SET NX 原子抢占某轨道延迟防抖标记（已存在则返回 False）。"""
+        ttl = max(1, int(ttl_seconds))
+        return bool(await self.redis.set(f"tg:proactive:pending:{chat_id}:{track}", "1", ex=ttl, nx=True))
+
     async def is_utility_pending(self, chat_id: int) -> bool:
-        """检查群组当前是否已有在途待评的 utility 延迟任务（防连续刷屏重复触发）。"""
-        return bool(await self.redis.exists(f"tg:proactive:pending:{chat_id}:utility"))
+        return await self.is_pending(chat_id, "utility")
 
     async def mark_utility_pending(self, chat_id: int, ttl_seconds: float) -> None:
-        """登记 utility 延迟任务防抖标记，在延迟等待期内避免连续提问重复触发 Stage 1。"""
         ttl = max(1, int(ttl_seconds))
         await self.redis.set(f"tg:proactive:pending:{chat_id}:utility", "1", ex=ttl)
 
+    async def clear_pending(self, chat_id: int, track: str = "utility") -> None:
+        await self.redis.delete(f"tg:proactive:pending:{chat_id}:{track}")
+
     async def clear_utility_pending(self, chat_id: int) -> None:
-        """清除群组 utility 待评防抖标记。"""
-        await self.redis.delete(f"tg:proactive:pending:{chat_id}:utility")
+        await self.clear_pending(chat_id, "utility")
 
     async def append_recent_context_message(
         self,

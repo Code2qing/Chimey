@@ -35,14 +35,16 @@ class ChatProactiveSnapshot:
         """从 ORM Chat 提取标量配置快照。"""
         if chat is None:
             return cls()
+        raw_cd_util = getattr(chat, "proactive_cooldown_utility", None)
+        raw_cd_banter = getattr(chat, "proactive_cooldown_banter", None)
         raw_gap = getattr(chat, "proactive_min_message_gap", None)
         raw_banter = getattr(chat, "proactive_max_daily_banter", None)
         return cls(
             is_active=bool(getattr(chat, "is_active", False)),
             proactive_enabled=bool(getattr(chat, "proactive_enabled", False)),
             proactive_mode=getattr(chat, "proactive_mode", None) or "all",
-            cooldown_utility=int(getattr(chat, "proactive_cooldown_utility", 1800) or 1800),
-            cooldown_banter=int(getattr(chat, "proactive_cooldown_banter", 7200) or 7200),
+            cooldown_utility=int(raw_cd_util) if raw_cd_util is not None else 1800,
+            cooldown_banter=int(raw_cd_banter) if raw_cd_banter is not None else 7200,
             min_message_gap=(
                 int(raw_gap) if raw_gap is not None else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
             ),
@@ -244,6 +246,7 @@ async def get_chat_proactive_config(
         proactive_mode=await get_chat_proactive_mode(
             redis_client, chat_id, session_factory=session_factory
         ),
+        quiet_hours=None,
     )
 
 

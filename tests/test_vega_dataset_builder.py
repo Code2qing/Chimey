@@ -86,6 +86,75 @@ def test_classify_sample_bucket_and_quotas():
     assert quotas["semantic_probe"] == 350
 
 
+def test_s1_semantic_probe_restoration_and_quota_edge_cases():
+    import scripts.vega_dataset_helpers as vdh
+
+    assert vdh.classify_sample_bucket("服务器突然挂了") == "semantic_probe"
+    assert vdh.classify_sample_bucket("这个按钮怎么弄啊") == "semantic_probe"
+    assert vdh.classify_sample_bucket("配置升级一下502超时bug版本发布") == "casual_chatter"
+    assert sum(vdh.compute_bucket_quotas(0).values()) == 0
+    assert sum(vdh.compute_bucket_quotas(-5).values()) == 0
+    q2 = vdh.compute_bucket_quotas(2)
+    assert sum(q2.values()) == 2 and all(v in (0, 1) for v in q2.values())
+
+
+def test_split_chronologically_normalizes_mixed_timezones():
+    import scripts.vega_dataset_helpers as vdh
+
+    rows = [
+        {"chat_id": -1, "message_id": 1, "bucket": "casual_chatter", "created_at": "2026-09-20T09:00:00Z", "state": "s1", "intent": "chat"},
+        {"chat_id": -1, "message_id": 2, "bucket": "casual_chatter", "created_at": "2026-09-20T18:00:00+08:00", "state": "s2", "intent": "chat"},
+        {"chat_id": -1, "message_id": 3, "bucket": "casual_chatter", "created_at": "2026-09-20T11:00:00", "state": "s3", "intent": "chat"},
+        {"chat_id": -1, "message_id": 4, "bucket": "casual_chatter", "created_at": "2026-09-20T20:00:00+08:00", "state": "s4", "intent": "chat"},
+        {"chat_id": -1, "message_id": 5, "bucket": "casual_chatter", "created_at": "2026-09-20T13:00:00Z", "state": "s5", "intent": "utility"},
+    ]
+    train, cal, eval_rows = vdh.split_chronologically(rows)
+    assert [r["message_id"] for r in train + cal + eval_rows] == [1, 2, 3, 4, 5]
+
+
+def test_export_splits_handles_none_confidence_and_missing_fields(tmp_path):
+    audit_path = tmp_path / "labeled_audit.jsonl"
+    import scripts.vega_dataset_helpers as vdh
+
+    rows = [
+        {"chat_id": -1, "message_id": i, "bucket": "casual_chatter", "created_at": f"2026-09-20T0{i}:00:00Z", "state": f"U{i}: msg", "intent": "chat", "teacher_confidence": None if i == 1 else 0.9}
+        for i in range(1, 5)
+    ]
+    vdh.write_jsonl(audit_path, rows)
+    args = argparse.Namespace(out_dir=str(tmp_path), min_teacher_confidence=0.75, drop_low_confidence=True, train_ratio=0.5, cal_ratio=0.25)
+    export_splits(args)
+    assert len(vdh.load_jsonl(tmp_path / "train.jsonl")) >= 1
+
+    vdh.write_jsonl(audit_path, [{"chat_id": -1, "message_id": 9}])
+    with pytest.raises(SystemExit):
+        export_splits(args)
+
+
+@pytest.mark.asyncio
+async def test_sampler_context_window_zero_and_active_filter():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import scripts.vega_dataset_helpers as vdh
+    import scripts.vega_dataset_sampler as vds
+
+    target = _make_record(message_id=50, text="求助一下这个问题", offset_minutes=1)
+    window = [_make_record(message_id=49, text="前一条上下文", offset_minutes=0), target]
+    args = argparse.Namespace(context_minutes=5, hindsight_minutes=5, context_window=0, hindsight_window=2)
+    with patch("scripts.vega_dataset_sampler._fetch_context_window", new=AsyncMock(return_value=window)):
+        item = await vds._build_candidate_item(AsyncMock(), target, "regex_hit", "Group", set(), args)
+    assert "[最近上文]" not in item["state"]
+
+    executed = []
+    mock_res = MagicMock()
+    mock_res.all.return_value = []
+    mock_session = AsyncMock()
+    mock_session.execute = AsyncMock(side_effect=lambda stmt: executed.append(str(stmt)) or mock_res)
+    await vds._fetch_candidate_chats(mock_session, [-1001], active_only=True)
+    assert "chats.chat_id IN" in executed[0] and "chats.is_active IS true" in executed[0]
+    assert "ORDER BY chats.chat_id ASC" in executed[0]
+    assert vdh.classify_sample_bucket("怎么弄") == "semantic_probe"
+
+
 def test_build_sample_state_and_teacher_prompt_isolation():
     p1 = _make_record(message_id=1, text="a" * 300, offset_minutes=1)
     target = _make_record(message_id=2, text="这报错咋整", offset_minutes=2)
@@ -146,7 +215,7 @@ def test_parse_teacher_label_and_chronological_split():
 
 def test_interleave_chat_anchors_shuffles_slices_deterministically():
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
-    t1 = t0 + timedelta(days=24)
+    t1 = t0 + timedelta(days=23)
     bounds = [
         (-1001, "群A", t0, t1),
         (-1002, "群B", t0, t1),
