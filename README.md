@@ -120,7 +120,9 @@ memoflow/
 │   ├── server.py                  # FastAPI /v1/systemone 推理服务与审计日志
 │   ├── fit.py                     # vegaml.fit_policy 策略拟合、校准与离线评估
 │   ├── protocol.py                # TypeSafe Jev 协议适配与底座校验
-│   ├── Dockerfile / uv.lock       # 独立镜像构建与依赖锁文件
+│   ├── pyproject.toml             # Sidecar 独立依赖声明（不锁单一后端，按 TORCH_BACKEND 动态解析）
+│   ├── .python-version            # 锁定 Python 3.12
+│   ├── Dockerfile / .dockerignore # 独立容器镜像构建配置
 │   └── README.md                  # Vega Sidecar 部署、调优与响应字段说明
 ├── src/
 │   ├── __init__.py
@@ -318,6 +320,7 @@ PROACTIVE_STAGE1_SYSTEMONE_MODEL=vega-stage1 # 官方 Jev 或其他同类服务�
 PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=5.0
 PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.6
 PROACTIVE_STAGE1_CONTEXT_WINDOW=4
+PROACTIVE_STREAM_MAX_AGE_SECONDS=120.0
 ```
 
 > ⚠️ **版本升级与首次部署必读（0011 迁移提示）**：
@@ -467,6 +470,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode sample --target-total 
 uv run python scripts/build_vega_stage1_dataset.py --mode label --concurrency 8
 
 # 3. 按 (chat_id, bucket) 分层内时序切分为 train / cal / eval.jsonl 与 low_confidence_review.jsonl
+#    默认 --min-teacher-confidence 0.75，--drop-low-confidence 默认关闭；单分层样本 <3 条不会进入 eval
 uv run python scripts/build_vega_stage1_dataset.py --mode split
 ```
 

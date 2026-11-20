@@ -57,3 +57,4 @@ logs/
 sidecars/vega/policy/
 sidecars/vega/*.jsonl
 sidecars/vega/*.csv
+sidecars/vega/uv.lock

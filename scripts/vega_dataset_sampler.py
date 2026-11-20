@@ -56,10 +56,10 @@ async def _fetch_candidate_chats(
     chat_ids: list[int] | None,
     active_only: bool,
 ) -> list[tuple[int, str]]:
-    stmt = select(Chat.chat_id, Chat.title)
+    stmt = select(Chat.chat_id, Chat.title).order_by(Chat.chat_id.asc())
     if chat_ids:
         stmt = stmt.where(Chat.chat_id.in_(chat_ids))
-    elif active_only:
+    if active_only:
         stmt = stmt.where(Chat.is_active.is_(True))
     rows = (await session.execute(stmt)).all()
     return [(int(cid), str(title or f"Chat {cid}")) for cid, title in rows]
@@ -86,7 +86,7 @@ async def _fetch_slice_messages(
     stmt = (
         select(Message)
         .where(Message.chat_id == chat_id, Message.created_at >= anchor)
-        .order_by(Message.created_at.asc())
+        .order_by(Message.created_at.asc(), Message.message_id.asc())
         .limit(limit)
     )
     rows = (await session.execute(stmt)).scalars().all()
@@ -174,6 +174,7 @@ async def _build_candidate_item(
         w
         for w in window_rows
         if (w.created_at, w.message_id) < (row.created_at, row.message_id)
+        # 上文窗口刻意保留回复 Bot 的群友跟进消息，不传 bot_parent_ids 以还原完整对话脉络
         and is_eligible_training_row(w, bot_usernames)
     ]
     if args.context_window > 0:
@@ -212,8 +213,9 @@ def _build_shuffled_chat_anchors(
     rng: random.Random,
 ) -> list[tuple[int, str, datetime]]:
     span_sec = max(0.0, (max_dt - min_dt).total_seconds())
+    denom = max(1, slices_per_chat - 1) if slices_per_chat > 1 else 1
     anchors = [
-        (cid, title, min_dt + timedelta(seconds=span_sec * i / slices_per_chat))
+        (cid, title, min_dt + timedelta(seconds=span_sec * i / denom))
         for i in range(slices_per_chat)
     ]
     rng.shuffle(anchors)
@@ -298,5 +300,8 @@ async def sample_candidates(args: argparse.Namespace) -> Path:
     all_items.sort(key=lambda x: (x["created_at"], x["chat_id"], x["message_id"]))
     write_jsonl(candidates_path, all_items)
     summary = {k: len(v) for k, v in buckets.items()}
+    shortfalls = {k: quotas[k] - len(v) for k, v in buckets.items() if len(v) < quotas[k]}
+    if shortfalls:
+        logger.warning("部分抽样桶未填满配额 (缺口=%s)，已保留全部可用候选。", shortfalls)
     logger.info("抽样完成：总计 %d 条（分桶=%s）-> %s", len(all_items), summary, candidates_path)
     return candidates_path

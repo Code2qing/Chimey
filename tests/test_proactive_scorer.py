@@ -102,7 +102,7 @@ async def test_proactive_scorer_banter_decision():
         prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
         assert "【群聊公开性与私聊边界认知】" in prompt_content
         assert "不属于私密聊天" in prompt_content
-        assert "热聊" in prompt_content or "吹水" in prompt_content
+        assert "触发特征释义：群内多位群友正在高频热烈吹水，气氛活跃轻松" in prompt_content
 
 
 @pytest.mark.asyncio
@@ -228,3 +228,41 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
         )
 
         assert decision3.reply_to_message_id is None
+
+
+def test_build_scorer_messages_target_section_and_track_fallback():
+    from src.services.proactive.scorer import _build_scorer_messages
+
+    msgs_without_target = _build_scorer_messages(
+        chat_title="General",
+        timezone_str="Asia/Shanghai",
+        current_time_str="2026-09-23 20:00:00",
+        recent_context="[message_id: 1] A: hi",
+        candidate_track="banter",
+        sub_type="unknown_sub",
+        target_speaker=None,
+        target_text=None,
+        target_message_id=None,
+        historical_hint=None,
+    )
+    user_prompt = msgs_without_target[1]["content"]
+    assert "- 目标发言人：" not in user_prompt
+    assert "- 目标消息 ID：" not in user_prompt
+    assert "系统初筛认为该条发言可能值得 AI 介入" not in user_prompt
+    assert "触发特征释义：群聊特征分类: banter - unknown_sub" in user_prompt
+    assert "（如群聊热度突增 hot_velocity），请直接全面评估整体上下文" in user_prompt
+
+    msgs_with_target = _build_scorer_messages(
+        chat_title="General",
+        timezone_str="Asia/Shanghai",
+        current_time_str="2026-09-23 20:00:00",
+        recent_context="[message_id: 2] B: help?",
+        candidate_track="utility",
+        sub_type="utility",
+        target_speaker="B",
+        target_text="help?",
+        target_message_id=2,
+        historical_hint=None,
+    )
+    assert "【待评估的目标消息】" in msgs_with_target[1]["content"]
+    assert "- 目标消息 ID：2" in msgs_with_target[1]["content"]

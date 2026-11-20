@@ -423,14 +423,19 @@ class ProactiveWorker:
             await asyncio.sleep(self.poll_interval)
 
     async def _run_stream_loop(self) -> None:
-        """Stage 0+1 独立消费组消息评估循环。"""
-        await self.stream_evaluator.setup_group()
-        logger.info(
-            "ProactiveWorker Stream 消费循环已启动 (group=%s)",
-            self.stream_evaluator.group_name,
-        )
+        """Stage 0+1 独立消费组消息评估循环（建组与 PEL 重捞均在重试保护内）。"""
+        group_ready = False
         while self.running:
             try:
+                if not group_ready:
+                    await self.stream_evaluator.setup_group()
+                    recovered = await self.stream_evaluator.drain_pending()
+                    group_ready = True
+                    logger.info(
+                        "ProactiveWorker Stream 消费循环已启动 (group=%s, pending_recovered=%d)",
+                        self.stream_evaluator.group_name,
+                        recovered,
+                    )
                 await self.stream_evaluator.consume_once()
             except asyncio.CancelledError:
                 break

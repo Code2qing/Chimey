@@ -116,7 +116,99 @@ async def test_stream_evaluator_skips_history_on_setup_and_coexists_with_ingesti
         session_factory=FakeSessionFactory(mock_db),
         stream_key="tg:stream:messages",
     )
+    await ingest_worker.setup_group()
     assert await ingest_worker.process_batch(count=10) == 2
+
+
+@pytest.mark.asyncio
+async def test_stream_evaluator_banter_hot_velocity_debounce(fake_redis):
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    chat_id = -100881
+    chat = _make_chat(chat_id=chat_id)
+    sys_one = AsyncMock()
+    sys_one.is_configured = False
+    evaluator, state_mgr = _make_evaluator(fake_redis, chat, sys_one=sys_one)
+    await evaluator.setup_group()
+    now_iso = datetime.now(UTC).isoformat()
+
+    for i in range(1, 9):
+        payload = _stream_msg(chat_id=chat_id, message_id=i)
+        payload.update({"user_id": str(200 + (i % 3)), "text": f"哈哈太离谱了{i}", "created_at": now_iso})
+        await fake_redis.xadd("tg:stream:messages", payload)
+
+    with patch("src.bot.utils.chat_status.default_chat_repo.get_chat", new_callable=AsyncMock, return_value=chat):
+        assert await evaluator.consume_once() == 1
+        assert await state_mgr.is_pending(chat_id, "banter") is True
+        extra = _stream_msg(chat_id=chat_id, message_id=9)
+        extra.update({"user_id": "299", "text": "笑死我了真有你的", "created_at": now_iso})
+        await fake_redis.xadd("tg:stream:messages", extra)
+        assert await evaluator.consume_once() == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_evaluator_drain_pending_recovers_crash(fake_redis):
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    chat_id = -100882
+    chat = _make_chat(chat_id=chat_id)
+    sys_one = AsyncMock()
+    sys_one.is_configured = False
+    evaluator, _state = _make_evaluator(fake_redis, chat, sys_one=sys_one)
+    await evaluator.setup_group()
+
+    payload = _stream_msg(chat_id=chat_id, message_id=101)
+    payload.update({"text": "请问这个报错怎么解决？", "created_at": datetime.now(UTC).isoformat()})
+    msg_id = await fake_redis.xadd("tg:stream:messages", payload)
+    await fake_redis.xreadgroup(evaluator.group_name, "dead_worker", {"tg:stream:messages": ">"}, count=10)
+
+    with patch("src.bot.utils.chat_status.default_chat_repo.get_chat", new_callable=AsyncMock, return_value=chat):
+        assert await evaluator.consume_once() == 0
+        assert await evaluator.drain_pending() == 1
+    assert (evaluator.group_name, "tg:stream:messages", msg_id) in fake_redis._group_acked
+
+
+@pytest.mark.asyncio
+async def test_stream_evaluator_skips_stale_velocity_and_acks_malformed(fake_redis):
+    from unittest.mock import patch
+
+    chat_id = -100883
+    chat = _make_chat(chat_id=chat_id)
+    sys_one = AsyncMock()
+    sys_one.is_configured = False
+    evaluator, _state = _make_evaluator(fake_redis, chat, sys_one=sys_one)
+    await evaluator.setup_group()
+
+    bad_id = await fake_redis.xadd("tg:stream:messages", {"chat_id": "not-an-int"})
+    stale_payload = _stream_msg(chat_id=chat_id, message_id=202)
+    stale_payload.update({"text": "谁还记得上次的链接", "created_at": "2020-01-01T00:00:00+00:00"})
+    stale_id = await fake_redis.xadd("tg:stream:messages", stale_payload)
+
+    with patch("src.bot.utils.chat_status.default_chat_repo.get_chat", new_callable=AsyncMock, return_value=chat):
+        assert await evaluator.consume_once() == 0
+    assert (evaluator.group_name, "tg:stream:messages", bad_id) in fake_redis._group_acked
+    assert (evaluator.group_name, "tg:stream:messages", stale_id) in fake_redis._group_acked
+    assert f"tg:proactive:velocity:{chat_id}" not in fake_redis.sorted_sets
+
+
+@pytest.mark.asyncio
+async def test_stream_evaluator_respects_proactive_disabled_and_quiet_hours(fake_redis):
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    for cid, overrides in ((-100884, {"proactive_enabled": False}), (-100885, {"proactive_quiet_hours": "00:00-23:59"})):
+        chat = _make_chat(chat_id=cid, **overrides)
+        sys_one = AsyncMock()
+        sys_one.is_configured = False
+        evaluator, _state = _make_evaluator(fake_redis, chat, sys_one=sys_one)
+        await evaluator.setup_group()
+        msg = _stream_msg(chat_id=cid, message_id=301)
+        msg.update({"text": "请问这个报错怎么解决？", "created_at": datetime.now(UTC).isoformat()})
+        await fake_redis.xadd("tg:stream:messages", msg)
+        with patch("src.bot.utils.chat_status.default_chat_repo.get_chat", new_callable=AsyncMock, return_value=chat):
+            assert await evaluator.consume_once() == 0
 
 
 @pytest.mark.asyncio

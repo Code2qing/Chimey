@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2.7.0",
     "telethon>=1.38.0",
     "markdown-it-py>=3.0.0",
+    "httpx>=0.28.0",
     "tavily-python>=0.8.4",
     "ddgs>=9.16.0",
     "pillow>=10.4.0",

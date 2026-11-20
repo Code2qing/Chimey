@@ -9,7 +9,7 @@ from typing import Any
 import redis.asyncio as aioredis
 from aiogram.types import Message, MessageReactionUpdated
 
-from src.bot.utils.chat_status import sync_redis_cache_value
+from src.bot.utils.chat_status import invalidate_chat_proactive_config, sync_redis_cache_value
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository
 from src.db.session import SessionFactory
@@ -169,6 +169,7 @@ async def apply_negative_feedback_penalty(
     await state_mgr.set_penalty(chat_id, penalty_seconds=14400)
     if window_count >= 3:
         await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:proactive_enabled", "0")
+        await invalidate_chat_proactive_config(redis_client, chat_id)
     return window_count
 
 

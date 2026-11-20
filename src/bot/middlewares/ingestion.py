@@ -80,7 +80,11 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         )
         if assigned_bot_id != current_bot_id:
             return
-        is_invocation = await self._is_invocation(event, current_bot)
+        try:
+            is_invocation = await self._is_invocation(event, current_bot)
+        except Exception as exc:
+            logger.warning("获取 Bot 身份判定唤醒标记失败，按非唤醒降级继续入库 (chat=%s): %s", chat_id, exc)
+            is_invocation = False
         await push_message_to_stream(
             redis_client=self.redis,
             message=event,

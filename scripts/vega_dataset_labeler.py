@@ -157,7 +157,27 @@ async def label_candidates(args: argparse.Namespace) -> Path:
     return audit_path
 
 
+def _safe_confidence(record: dict[str, Any]) -> float:
+    raw = record.get("teacher_confidence")
+    if raw is None:
+        return 1.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _validate_audit_records(records: list[dict[str, Any]]) -> None:
+    for idx, rec in enumerate(records, start=1):
+        missing = [k for k in ("chat_id", "message_id", "state") if rec.get(k) is None]
+        if missing:
+            raise SystemExit(
+                f"labeled_audit.jsonl 第 {idx} 条有效记录缺少必填字段 {missing}，请修正后重试。"
+            )
+
+
 def _log_split_summary(
+    records: list[dict[str, Any]],
     split_source: list[dict[str, Any]],
     train_raw: list[dict[str, Any]],
     cal_raw: list[dict[str, Any]],
@@ -165,10 +185,13 @@ def _log_split_summary(
     low_conf_count: int,
     drop_low_conf: bool,
 ) -> None:
+    raw_utility = sum(1 for r in records if r.get("intent") == "utility")
     dist = Counter(r.get("intent", "chat") for r in split_source)
     logger.info(
-        "切分导出完成：total=%d (分布=%s, 已过滤低置信=%s) | "
+        "切分导出完成：raw=%d(utility=%d) -> total=%d(分布=%s, 已过滤低置信=%s) | "
         "train=%d(utility=%d) | cal=%d(utility=%d) | eval=%d(utility=%d) | 待复核低置信=%d",
+        len(records),
+        raw_utility,
         len(split_source),
         dict(dist),
         drop_low_conf,
@@ -190,15 +213,14 @@ def export_splits(args: argparse.Namespace) -> None:
     if not raw_records:
         raise SystemExit(f"未找到已打标文件 {audit_path}，请先执行 --mode label。")
 
+    _validate_audit_records(raw_records)
     records = dedupe_records_by_identity(raw_records)
-    low_conf = [
-        r for r in records if float(r.get("teacher_confidence", 1.0)) < args.min_teacher_confidence
-    ]
+    low_conf = [r for r in records if _safe_confidence(r) < args.min_teacher_confidence]
     write_jsonl(out_dir / "low_confidence_review.jsonl", low_conf)
 
     drop_low_conf = bool(getattr(args, "drop_low_confidence", False))
     split_source = (
-        [r for r in records if float(r.get("teacher_confidence", 1.0)) >= args.min_teacher_confidence]
+        [r for r in records if _safe_confidence(r) >= args.min_teacher_confidence]
         if drop_low_conf
         else records
     )
@@ -213,4 +235,6 @@ def export_splits(args: argparse.Namespace) -> None:
     write_jsonl(out_dir / "train.jsonl", [to_fit_row(r) for r in train_raw])
     write_jsonl(out_dir / "cal.jsonl", [to_fit_row(r) for r in cal_raw])
     write_jsonl(out_dir / "eval.jsonl", [to_fit_row(r) for r in eval_raw])
-    _log_split_summary(split_source, train_raw, cal_raw, eval_raw, len(low_conf), drop_low_conf)
+    _log_split_summary(
+        records, split_source, train_raw, cal_raw, eval_raw, len(low_conf), drop_low_conf
+    )

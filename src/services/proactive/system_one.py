@@ -88,7 +88,9 @@ def parse_system_one_response(
     data: dict[str, Any],
     threshold: float,
 ) -> SystemOneDecision | None:
-    """解析 `/v1/systemone` 响应，仅强依赖标准 `choice` + `probabilities`，可选兼容 Vega 路由字段。"""
+    """解析 `/v1/systemone` 响应（`auto` 直通；`review` 与零样本按 `threshold` 卡线交由 Stage 3 把关）。"""
+    if not isinstance(data, dict):
+        return None
     answers = data.get("answers")
     if not isinstance(answers, dict):
         return None

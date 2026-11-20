@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +16,9 @@ from src.services.proactive.system_one import build_stage1_state
 
 _IGNORED_MEDIA_TYPES = frozenset({"sticker", "voice"})
 _UTILITY_REGEX = re.compile(DEFAULT_UTILITY_KEYWORDS_REGEX, re.IGNORECASE)
-_ASK_CMD_RE = re.compile(r"^/ask(?:@[A-Za-z0-9_]+)?(?:\s+|$)", re.IGNORECASE)
+# 非纯技术群中“配置/升级/502/超时/bug”等词日常噪音高，刻意精简仅保留高判别口语求助词
 _SEMANTIC_PROBE_RE = re.compile(
-    r"(?:报错|异常|失败|崩溃|卡住|打不开|连不上|登不上|挂了"
+    r"(?:报错|异常|失败|崩溃|卡住|打不开|连不上|登不上|挂了|"
     r"怎么弄|咋弄|咋整|咋办|为啥|啥情况|"
     r"在哪|哪位|发下|发我|链接|地址|教程|文档|推荐下|求个)",
     re.IGNORECASE,
@@ -119,7 +119,7 @@ def is_eligible_training_row(
     bot_usernames: set[str] | None = None,
     bot_replied_ids: set[int] | None = None,
 ) -> bool:
-    """与 Stage 1 线上 `is_eligible_stream_message` 对齐的消息合规过滤。"""
+    """对齐 Stage 1 过滤口径并额外排除显式 @Bot 与回复 Bot 的消息，避免主动训练集污染。"""
     if row.is_bot or row.is_self:
         return False
     if row.media_type in _IGNORED_MEDIA_TYPES:
@@ -130,8 +130,6 @@ def is_eligible_training_row(
     if len(cleaned) < 4 or cleaned.startswith("/"):
         return False
     if is_synthetic_media_placeholder(row.media_type, cleaned):
-        return False
-    if _ASK_CMD_RE.match(cleaned):
         return False
     if bot_usernames and _contains_bot_mention(cleaned, bot_usernames):
         return False
@@ -158,6 +156,14 @@ def compute_bucket_quotas(
 ) -> dict[str, int]:
     """按比例把目标样本总数分配给四个分层桶。"""
     weights = ratios or DEFAULT_BUCKET_RATIOS
+    if total <= 0:
+        return dict.fromkeys(weights, 0)
+    if total < len(weights):
+        quotas = dict.fromkeys(weights, 0)
+        for idx, name in enumerate(weights):
+            if idx < total:
+                quotas[name] = 1
+        return quotas
     total_w = sum(weights.values()) or 1.0
     quotas = {
         name: max(1, int(round(total * w / total_w)))
@@ -259,9 +265,24 @@ def to_fit_row(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _time_sort_key(record: dict[str, Any]) -> tuple[str, int, int]:
+def _parse_utc_timestamp(raw_created_at: Any) -> float:
+    if raw_created_at is None:
+        return float("-inf")
+    text = str(raw_created_at).strip()
+    if not text:
+        return float("-inf")
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
+
+
+def _time_sort_key(record: dict[str, Any]) -> tuple[float, int, int]:
     return (
-        str(record.get("created_at") or ""),
+        _parse_utc_timestamp(record.get("created_at")),
         int(record.get("chat_id") or 0),
         int(record.get("message_id") or 0),
     )

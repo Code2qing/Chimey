@@ -112,8 +112,10 @@ VEGA_THREADS=1 \
 健康检查与模型信息：
 
 - `GET /health`：返回运行状态与模式（`policy` / `zero-shot`）
-- `GET /v1/model`：返回当前加载的 reader、线程数、量化状态、已拟合头与 `outbound` 上限
+- `GET /v1/model`：返回当前加载的 `backbone`、最大长度、线程数、量化状态、已拟合头与 `outbound` 上限
 - `POST /v1/systemone`：兼容 TypeSafe Jev 协议的评估入口
+
+> 依赖解析说明：为同时支持按 `TORCH_BACKEND` 动态选择 `cpu` / `cuda` 后端，本目录不锁定单一 `uv.lock`，构建与安装时按环境解析兼容的 `vegaml` / `torch` 版本。
 
 ---
 
@@ -195,6 +197,7 @@ docker run -d \
 | `VEGA_API_KEY` | `""` | HTTP 鉴权 | 可选 Bearer Token 鉴权密钥，留空不鉴权 |
 | `VEGA_JEV_STRICT` | `0` | HTTP 协议 | 设为 `1` 时剥离 `x_vega_*` 扩展字段，严格匹配 TypeSafe Jev 响应字段 |
 | `VEGA_WARMUP` | `1` | 服务启动 | 设为 `0` 可跳过启动期预热推理 |
+| `VEGA_INFER_TIMEOUT` | `30.0` | HTTP 保护 | 单次推理超时秒数（超时返回 504；设为空或 `<=0` 不限） |
 | `VEGA_LOG_LEVEL` | `INFO` | 观测日志 | Sidecar 推理日志级别（`DEBUG` / `INFO` / `WARNING`） |
 | `VEGA_ANSWER_LOG_PATH` | `""` | 审计与漂移监控 | 可选 JSONL 审计日志输出路径（留空不落盘，可用于后续漂移检查与灰区抽检） |
 
@@ -207,7 +210,7 @@ PROACTIVE_STAGE1_SYSTEMONE_ENABLED=true
 PROACTIVE_STAGE1_SYSTEMONE_URL=http://127.0.0.1:8001/v1/systemone
 PROACTIVE_STAGE1_SYSTEMONE_API_KEY=your-optional-token
 PROACTIVE_STAGE1_SYSTEMONE_MODEL=vega-stage1
-PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=1.5
+PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=5.0
 PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.60
 ```
 
@@ -236,7 +239,7 @@ PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.60
 | `x_answer_confidence` | Vega 透传 | `vegaml` 原生输出的原始 `confidence`；与 Jev `confidence` 计算口径不同，**MemoFlow 线上判定不依赖这两个字段**。 |
 | `x_vega_readout` | Vega 透传 | 实际使用的读出路径（如 `"engine"` 表示零样本/物理引擎路径，`"ttt"` 表示拟合后的 TTT 线性头）。 |
 | `x_vega_prediction_set` | Vega 透传 | Split-Conformal 保形预测集（如 `["utility"]` 或 `["chat", "utility"]`），体现风险水平 `alpha` 下的合理候选集合宽度。 |
-| `x_vega_route` | Policy 模式 | Review Band 路由结论（`"auto"` / `"review"`）；命中 `"auto"` 且 `choice == "utility"` 时，MemoFlow 会直接触发，不再额外卡概率阈值。 |
+| `x_vega_route` | Policy 模式 | Review Band 路由结论（`"auto"` / `"review"`）；命中 `"auto"` 且 `choice == "utility"` 时，MemoFlow 会直接触发，不再额外卡概率阈值；为 `"review"` 时回退走 `probabilities.utility >= 0.60` 阈值并交由 Stage 3 强模型把关。 |
 | `x_vega_abstain` | Policy 模式 | 置信度低于拟合校准下限时的弃权标记；为 `true` 时 MemoFlow 强制否决触发。 |
 | `x_vega_outbound` | Policy 模式 | 输入相对校准集属于分布外（OOD）未知样本的拒识标记；为 `true` 时 MemoFlow 强制否决触发。 |
 

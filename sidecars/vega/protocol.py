@@ -201,11 +201,14 @@ def format_system_one_response(
 
 
 def is_utility_triggered(ans: dict[str, Any], threshold: float) -> bool:
-    """与 MemoFlow `parse_system_one_response` 保持一致的实用介入触发判定。"""
-    if ans.get("abstain") is True or ans.get("outbound") is True:
+    """与 MemoFlow `parse_system_one_response` 保持一致的触发判定（兼容原始结果与格式化扩展字段）。"""
+    abstain = ans.get("x_vega_abstain") if "x_vega_abstain" in ans else ans.get("abstain")
+    outbound = ans.get("x_vega_outbound") if "x_vega_outbound" in ans else ans.get("outbound")
+    if abstain is True or outbound is True:
         return False
     choice = str(ans.get("choice") or "chat").strip()
-    if ans.get("route") == "auto":
+    route = ans.get("x_vega_route") if "x_vega_route" in ans else ans.get("route")
+    if route == "auto":
         return choice == "utility"
     probs = _extract_probs(ans)
     return choice == "utility" and probs.get("utility", 0.0) >= threshold

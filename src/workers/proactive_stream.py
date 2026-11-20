@@ -183,7 +183,13 @@ class ProactiveStreamEvaluator:
         meta: _StreamMessageMeta,
         snap: ChatProactiveSnapshot,
         scan_res: Any,
-    ) -> None:
+    ) -> bool:
+        track = str(scan_res.track)
+        claimed = await self.state.try_claim_pending(meta.chat_id, track, scan_res.delay_seconds)
+        if not claimed:
+            logger.debug("群组 %s 轨道 %s 已被并发占用防抖位，跳过重复入队", meta.chat_id, track)
+            return False
+
         stage1_source = getattr(scan_res, "source", None)
         stage1_prob = getattr(scan_res, "score_prob", None)
         payload = {
@@ -194,29 +200,32 @@ class ProactiveStreamEvaluator:
             "speaker": meta.speaker,
             "text": meta.text,
             "reply_to_parent_id": meta.reply_to_parent_id,
-            "track": scan_res.track,
+            "track": track,
             "sub_type": scan_res.sub_type,
             "stage1_source": stage1_source,
             "stage1_prob": stage1_prob,
             "trigger_time": time.time(),
         }
-        task_id = f"{meta.chat_id}:{meta.message_id}:{scan_res.track}"
-        await self.state.schedule_delayed_task(
-            task_id=task_id,
-            payload=payload,
-            delay_seconds=scan_res.delay_seconds,
-        )
-        if scan_res.track == "utility":
-            await self.state.mark_utility_pending(meta.chat_id, scan_res.delay_seconds)
+        task_id = f"{meta.chat_id}:{meta.message_id}:{track}"
+        try:
+            await self.state.schedule_delayed_task(
+                task_id=task_id,
+                payload=payload,
+                delay_seconds=scan_res.delay_seconds,
+            )
+        except Exception:
+            await self.state.clear_pending(meta.chat_id, track)
+            raise
         logger.info(
             "Stage 1 入队延迟复检 (chat=%s, message_id=%s, track=%s, source=%s, p1=%s, delay=%.1fs)",
             meta.chat_id,
             meta.message_id,
-            scan_res.track,
+            track,
             stage1_source,
             f"{stage1_prob:.3f}" if stage1_prob is not None else "n/a",
             scan_res.delay_seconds,
         )
+        return True
 
     async def _append_context_if_worthy(self, meta: _StreamMessageMeta) -> None:
         if self._is_stale_message(meta):
@@ -236,9 +245,9 @@ class ProactiveStreamEvaluator:
         return (time.time() - meta.created_ts) > self.max_message_age_seconds
 
     async def evaluate_message(self, raw_fields: dict[Any, Any]) -> bool:
-        """处理单条流消息：记录热度计数、执行 Stage 0 预门禁与 Stage 1 雷达扫描。"""
+        """处理单条流消息：跳过过期积压、记录热度计数、执行 Stage 0 预门禁与 Stage 1 雷达扫描。"""
         meta = _parse_stream_message(raw_fields)
-        if meta is None or meta.is_bot or meta.is_self:
+        if meta is None or meta.is_bot or meta.is_self or self._is_stale_message(meta):
             return False
 
         snap = await get_chat_proactive_config(
@@ -265,8 +274,6 @@ class ProactiveStreamEvaluator:
     async def _run_stage0_and_stage1(
         self, meta: _StreamMessageMeta, snap: ChatProactiveSnapshot
     ) -> bool:
-        if self._is_stale_message(meta):
-            return False
         if not snap.proactive_enabled or is_in_quiet_hours(snap.quiet_hours, snap.timezone):
             return False
         if not self.radar.is_eligible_stream_message(meta.raw_fields):
@@ -291,27 +298,33 @@ class ProactiveStreamEvaluator:
         if not scan_res.matched or not scan_res.track:
             return False
 
-        await self._enqueue_match(meta, snap, scan_res)
-        return True
+        return await self._enqueue_match(meta, snap, scan_res)
 
-    async def consume_once(self, count: int = 50, block: int | None = 1000) -> int:
-        """从 Redis Stream 拉取一批新消息完成 Stage 0+1 评估并 XACK，返回触发入队条数。"""
+    async def _consume_batch(
+        self,
+        *,
+        count: int = 50,
+        block: int | None = 1000,
+        stream_id: str = ">",
+    ) -> tuple[int, int]:
         entries = await self.redis.xreadgroup(
             groupname=self.group_name,
             consumername=self.consumer_name,
-            streams={self.stream_key: ">"},
+            streams={self.stream_key: stream_id},
             count=count,
             block=block,
         )
         if not entries:
-            return 0
+            return 0, 0
 
+        fetched_count = 0
         triggered_count = 0
         for _, stream_messages in entries:
             if not stream_messages:
                 continue
             msg_ids: list[Any] = []
             for msg_id, raw_fields in stream_messages:
+                fetched_count += 1
                 msg_ids.append(msg_id)
                 try:
                     if await self.evaluate_message(raw_fields):
@@ -320,7 +333,22 @@ class ProactiveStreamEvaluator:
                     logger.warning("ProactiveStreamEvaluator 处理消息异常 (%s): %s", msg_id, exc)
             if msg_ids:
                 await self.redis.xack(self.stream_key, self.group_name, *msg_ids)
+        return fetched_count, triggered_count
+
+    async def consume_once(self, count: int = 50, block: int | None = 1000) -> int:
+        """从 Redis Stream 拉取一批新消息完成 Stage 0+1 评估并 XACK，返回触发入队条数。"""
+        _, triggered_count = await self._consume_batch(count=count, block=block, stream_id=">")
         return triggered_count
+
+    async def drain_pending(self, count: int = 50) -> int:
+        """启动或故障恢复时重放 PEL 中未 XACK 的消息，返回清理/重放消息条数。"""
+        recovered = 0
+        while self.running:
+            fetched, _ = await self._consume_batch(count=count, block=None, stream_id="0")
+            if fetched == 0:
+                break
+            recovered += fetched
+        return recovered
 
     def stop(self) -> None:
         self.running = False
