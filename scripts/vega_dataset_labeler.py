@@ -157,8 +157,33 @@ async def label_candidates(args: argparse.Namespace) -> Path:
     return audit_path
 
 
+def _log_split_summary(
+    split_source: list[dict[str, Any]],
+    train_raw: list[dict[str, Any]],
+    cal_raw: list[dict[str, Any]],
+    eval_raw: list[dict[str, Any]],
+    low_conf_count: int,
+    drop_low_conf: bool,
+) -> None:
+    dist = Counter(r.get("intent", "chat") for r in split_source)
+    logger.info(
+        "切分导出完成：total=%d (分布=%s, 已过滤低置信=%s) | "
+        "train=%d(utility=%d) | cal=%d(utility=%d) | eval=%d(utility=%d) | 待复核低置信=%d",
+        len(split_source),
+        dict(dist),
+        drop_low_conf,
+        len(train_raw),
+        sum(1 for r in train_raw if r.get("intent") == "utility"),
+        len(cal_raw),
+        sum(1 for r in cal_raw if r.get("intent") == "utility"),
+        len(eval_raw),
+        sum(1 for r in eval_raw if r.get("intent") == "utility"),
+        low_conf_count,
+    )
+
+
 def export_splits(args: argparse.Namespace) -> None:
-    """将 `labeled_audit.jsonl` 按时间先后切分为 `train` / `cal` / `eval` 与低置信复核集。"""
+    """将 `labeled_audit.jsonl` 按 `(chat_id, bucket)` 分层内时序切分为训练/校准/测试集。"""
     out_dir = Path(args.out_dir)
     audit_path = out_dir / "labeled_audit.jsonl"
     raw_records = load_jsonl(audit_path)
@@ -171,20 +196,21 @@ def export_splits(args: argparse.Namespace) -> None:
     ]
     write_jsonl(out_dir / "low_confidence_review.jsonl", low_conf)
 
+    drop_low_conf = bool(getattr(args, "drop_low_confidence", False))
+    split_source = (
+        [r for r in records if float(r.get("teacher_confidence", 1.0)) >= args.min_teacher_confidence]
+        if drop_low_conf
+        else records
+    )
+    if not split_source:
+        raise SystemExit(
+            "过滤低置信样本后无剩余记录，请降低 --min-teacher-confidence 或关闭 --drop-low-confidence。"
+        )
+
     train_raw, cal_raw, eval_raw = split_chronologically(
-        records, train_ratio=args.train_ratio, cal_ratio=args.cal_ratio
+        split_source, train_ratio=args.train_ratio, cal_ratio=args.cal_ratio
     )
     write_jsonl(out_dir / "train.jsonl", [to_fit_row(r) for r in train_raw])
     write_jsonl(out_dir / "cal.jsonl", [to_fit_row(r) for r in cal_raw])
     write_jsonl(out_dir / "eval.jsonl", [to_fit_row(r) for r in eval_raw])
-
-    dist = Counter(r.get("intent", "chat") for r in records)
-    logger.info(
-        "切分导出完成：total=%d (分布=%s) | train=%d | cal=%d | eval=%d | 待复核低置信=%d",
-        len(records),
-        dict(dist),
-        len(train_raw),
-        len(cal_raw),
-        len(eval_raw),
-        len(low_conf),
-    )
+    _log_split_summary(split_source, train_raw, cal_raw, eval_raw, len(low_conf), drop_low_conf)

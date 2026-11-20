@@ -61,6 +61,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm-timeout", type=float, default=30.0, help="单次打标 LLM 超时秒数")
     parser.add_argument("--concurrency", type=int, default=8, help="LLM 并发打标协程数")
     parser.add_argument("--min-teacher-confidence", type=float, default=0.75, help="低置信抽检阈值")
+    parser.add_argument(
+        "--drop-low-confidence",
+        action="store_true",
+        help="切分 train/cal/eval 时剔除低于 --min-teacher-confidence 的边界噪声样本（仍会先导出到 low_confidence_review.jsonl）",
+    )
     parser.add_argument("--train-ratio", type=float, default=0.60, help="训练集时间切分比例")
     parser.add_argument("--cal-ratio", type=float, default=0.20, help="校准集时间切分比例")
     return parser
