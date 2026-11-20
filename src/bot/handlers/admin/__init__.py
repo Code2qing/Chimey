@@ -25,6 +25,7 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     flowctl,
     providers,
     llmconfig,
+    personas,
     prompt,
     stats,
     timezone,

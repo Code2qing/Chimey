@@ -33,6 +33,7 @@ from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
+from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
 
 from .keyboards import _build_proxy_chat_keyboard
 
@@ -72,7 +73,7 @@ async def _safe_log_proxy_usage(
 
 
 def _build_proxy_confirm_payload(
-    chat_id: int, chat_title: str, timezone_str: str, system_prompt: str | None
+    chat_id: int, chat_title: str, timezone_str: str, persona_label: str
 ) -> tuple[str, InlineKeyboardMarkup]:
     """构造进入代理会话模式的确认文案与内联操作键盘。"""
     kb = InlineKeyboardMarkup(
@@ -85,7 +86,7 @@ def _build_proxy_confirm_payload(
         f"🟢 **已进入【{chat_title}】的代理会话模式！**\n\n"
         f"- **目标群 ID**：`{chat_id}`\n"
         f"- **群组时区**：`{timezone_str}`\n"
-        f"- **自定义人设**：{'已生效' if system_prompt else '默认'}\n\n"
+        f"- **生效人设**：{persona_label}\n\n"
         f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答。\n\n"
         f"👉 发送 /exit、/cancel 或点击下方按钮随时退出。"
     )
@@ -110,14 +111,24 @@ async def cb_select_proxy_chat(
     if not chat_rec:
         await callback.answer("未找到该群组记录", show_alert=True)
         return
-    meta = (chat_rec.chat_id, chat_rec.title or f"Chat {chat_rec.chat_id}", chat_rec.timezone or "Asia/Shanghai", chat_rec.system_prompt)
+    chat_title = chat_rec.title or f"Chat {chat_rec.chat_id}"
+    timezone_str = chat_rec.timezone or "Asia/Shanghai"
+    effective_prompt = resolve_effective_system_prompt(chat_rec)
+    persona_label = format_persona_summary_label(chat_rec)
     await state.clear()
     await state.set_state(AdminProxyChatState.chatting)
-    await state.update_data(target_chat_id=meta[0], target_chat_title=meta[1], timezone=meta[2], custom_prompt=meta[3])
-    confirm_text, kb = _build_proxy_confirm_payload(*meta)
+    await state.update_data(
+        target_chat_id=chat_rec.chat_id,
+        target_chat_title=chat_title,
+        timezone=timezone_str,
+        custom_prompt=effective_prompt,
+    )
+    confirm_text, kb = _build_proxy_confirm_payload(
+        chat_rec.chat_id, chat_title, timezone_str, persona_label
+    )
     if callback.message:
         await callback.message.edit_text(markdown_to_telegram_html(confirm_text), parse_mode="HTML", reply_markup=kb)
-    await callback.answer(f"已切换至 {meta[1]}")
+    await callback.answer(f"已切换至 {chat_title}")
 
 
 @admin_router.callback_query(F.data == "proxy_exit", SuperAdminFilter())

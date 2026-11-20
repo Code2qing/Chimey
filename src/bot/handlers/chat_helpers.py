@@ -21,6 +21,7 @@ from src.services.billing import (
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
+from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import ProactiveStateManager
 
 logger = logging.getLogger("memoflow.chat")
@@ -266,7 +267,7 @@ async def load_chat_agent_context(
     async with session_factory() as session:
         chat_record = await c_repo.get_chat(session, chat_id)
         timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
-        custom_system_prompt = chat_record.system_prompt if chat_record else None
+        custom_system_prompt = resolve_effective_system_prompt(chat_record)
         raw_limit = getattr(chat_record, "agent_daily_limit", None) if chat_record else None
         daily_limit = (
             float(raw_limit) if isinstance(raw_limit, (int, float)) else DEFAULT_DAILY_CREDITS_LIMIT

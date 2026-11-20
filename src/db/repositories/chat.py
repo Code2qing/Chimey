@@ -3,6 +3,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message
 from src.db.repositories.base import BaseRepository
@@ -16,8 +17,13 @@ class ChatRepository(BaseRepository[Chat]):
         super().__init__(Chat)
 
     async def get_chat(self, session: AsyncSession, chat_id: int) -> Chat | None:
-        """根据 chat_id 获取群组记录"""
-        stmt = select(Chat).where(Chat.chat_id == chat_id).execution_options(populate_existing=True)
+        """根据 chat_id 获取群组记录（预加载关联预设人设）"""
+        stmt = (
+            select(Chat)
+            .options(selectinload(Chat.persona_preset))
+            .where(Chat.chat_id == chat_id)
+            .execution_options(populate_existing=True)
+        )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
 
@@ -91,8 +97,30 @@ class ChatRepository(BaseRepository[Chat]):
         system_prompt: str | None,
         title: str | None = None,
     ) -> None:
-        """更新或清除群组自定义人设提示词"""
-        await self.upsert_chat(session, chat_id=chat_id, title=title, system_prompt=system_prompt)
+        """更新或清除群组自定义人设提示词（同时清除预设人设绑定，保证互斥）"""
+        await self.upsert_chat(
+            session,
+            chat_id=chat_id,
+            title=title,
+            system_prompt=system_prompt,
+            persona_preset_id=None,
+        )
+
+    async def update_persona_preset(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        persona_preset_id: int | None,
+        title: str | None = None,
+    ) -> None:
+        """为群组指定预设人设或恢复系统默认（同时清空手动自定义人设，保证互斥）"""
+        await self.upsert_chat(
+            session,
+            chat_id=chat_id,
+            title=title,
+            system_prompt=None,
+            persona_preset_id=persona_preset_id,
+        )
 
     async def update_ingestion_source(
         self,
@@ -200,9 +228,10 @@ class ChatRepository(BaseRepository[Chat]):
         )
 
     async def list_all_chats(self, session: AsyncSession) -> list[Chat]:
-        """获取所有群组列表（按更新时间降序）"""
+        """获取所有群组列表（按更新时间降序，预加载关联预设人设）"""
         stmt = (
             select(Chat)
+            .options(selectinload(Chat.persona_preset))
             .order_by(Chat.updated_at.desc())
             .execution_options(populate_existing=True)
         )
