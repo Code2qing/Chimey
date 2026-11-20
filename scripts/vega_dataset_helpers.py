@@ -37,23 +37,23 @@ DEFAULT_BUCKET_RATIOS: dict[str, float] = {
 }
 
 TEACHER_SYSTEM_PROMPT = """你是一个 Telegram 中文群聊主动交互（Stage 1 意图初筛）高质量标注员。
-你的唯一任务是判断【待判断消息】是否属于需要 AI 主动介入帮助的 `utility`（实用求助/历史记忆检索），还是属于不需要主动插话解答的 `chat`（普通闲聊/吐槽/反问/已有明确对话对象的私聊感叹）。
+你的唯一任务是判断【待判断消息】是否属于需要 AI 主动介入帮助的 `utility`（实用求助/历史记忆检索），还是属于不需要主动插话解答的 `chat`（普通闲聊/吐槽/反问/群友间互问搭话）。
 
 【判为 utility 的标准】
-1. 群友在遇到技术/软件/生活问题、故障排查、报错求解、工具推荐或明确寻问事实答案。
+1. 群友明确向大众或群聊求助：技术/软件/生活问题、故障排查、报错求解、工具/方案对比推荐，或明确寻问客观事实答案。
 2. 群友在打听或寻找群聊过去讨论过的历史事实、约定、人名/产品名、或之前发过的链接资源。
-3. 即使句末没有问号或没使用“请问/怎么解决”等关键词，只要明显是在向群里发问或寻求帮助，均标为 utility。
+3. 核心准绳是“这里适合 AI 主动插话提供百科、排障或群记忆检索价值”，而不是仅仅因为句末带问号或疑问词。
 
 【判为 chat 的标准】
-1. 普通日常闲聊、情绪感叹、吐槽、玩梗、接话、附和、陈述个人近况。
-2. 反问句、修辞性疑问或明显对某一具体人开玩笑的反讽（如“真的假的啊？”、“你确定不是在逗我？”、“为啥我这么倒霉”）。
-3. 群友单纯分享信息、贴新闻或明确点名和某个群友一对一打招呼/约饭，不需要 AI 当百科或搜群记忆。
+1. 普通日常闲聊、情绪感叹、吐槽、玩梗、接话、附和、陈述个人近况或新闻转发评价。
+2. 反问句、修辞性疑问或开玩笑的反讽（如“真的假的啊？”、“你确定不是在逗我？”、“为啥我这么倒霉”）。
+3. **铁律**：群友之间针对当前对话人/事的随口追问、八卦求证、私约确认、点名找某个群友（如“小红书找到的吗”、“脸也一起拍吗？”、“老郭人呢”、“10分钟说35的吗”、“不是收费就危险吗”、“她不是没啥尺度吗”），属于正在进行的群友互动，无需 AI 插话，**一律直接高置信标为 `chat`，不要勉强标成低置信 `utility`**。
 
 【后视镜参考说明】
 下文会附带【后续真实群聊反应（仅供打标参考）】帮助你还原真实语境：
 - 若后续有群友认真解答、给出排查方案、发链接或提醒以前聊过的内容，则原消息大概率是 utility。
-- 若后续大家在跟着哈哈大笑、斗嘴玩梗或各自刷屏，则多半是 chat。
-- 注意：不要因为后续“没人搭理”就否认它是 utility——群冷场时没人回的真实求助依然应标为 utility。
+- 若后续大家在继续八卦闲聊、哈哈大笑、斗嘴玩梗或各自刷屏，则标为 chat。
+- 注意：不要因为后续“没人搭理”就否认它——只有群友真的在公开求工具/排障/翻群历史记录但没人回时，才标为 utility；若本来就是随口闲聊没人接话，依然标 chat。
 
 请严格只输出一行合法 JSON，不要输出额外解释文字：
 {"label": "utility" | "chat", "confidence": 0.0到1.0浮点数, "reason": "不超过40字的简要判断依据"}"""
@@ -259,21 +259,83 @@ def to_fit_row(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _time_sort_key(record: dict[str, Any]) -> tuple[str, int, int]:
+    return (
+        str(record.get("created_at") or ""),
+        int(record.get("chat_id") or 0),
+        int(record.get("message_id") or 0),
+    )
+
+
+def _route_tiny_stratum(
+    ordered: list[dict[str, Any]],
+    splits: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+    ratios: tuple[float, float, float],
+) -> None:
+    """对不足 3 条的极小分层，按最旧进 train + 比例缺口补齐到各集合，保留时间先后顺序。"""
+    train, cal, eval_rows = splits
+    if len(ordered) == 2:
+        train.append(ordered[0])
+        target = cal if len(cal) * ratios[2] <= len(eval_rows) * ratios[1] else eval_rows
+        target.append(ordered[1])
+        return
+
+    total = max(1, len(train) + len(cal) + len(eval_rows))
+    buckets = (train, cal, eval_rows)
+    target_idx = max(range(3), key=lambda idx: ratios[idx] - len(buckets[idx]) / total)
+    buckets[target_idx].append(ordered[0])
+
+
+def _append_stratum_slices(
+    ordered: list[dict[str, Any]],
+    splits: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+    ratios: tuple[float, float, float],
+) -> None:
+    m = len(ordered)
+    if m < 3:
+        _route_tiny_stratum(ordered, splits, ratios)
+        return
+    train, cal, eval_rows = splits
+    train_end = min(m - 2, max(1, int(round(m * ratios[0]))))
+    cal_count = max(1, int(round(m * ratios[1])))
+    cal_end = min(m - 1, train_end + cal_count)
+    train.extend(ordered[:train_end])
+    cal.extend(ordered[train_end:cal_end])
+    eval_rows.extend(ordered[cal_end:])
+
+
 def split_chronologically(
     records: Sequence[dict[str, Any]],
     train_ratio: float = 0.60,
     cal_ratio: float = 0.20,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """严格按 `created_at` 从旧到新切分为 `train` / `cal` / `eval`，防止上下文泄漏。"""
+    """按 `(chat_id, bucket)` 分层并在每层内严格按时间切分，兼顾防泄漏与分布均衡。"""
     if not records:
         return [], [], []
-    if not (0.0 < train_ratio < 1.0) or not (0.0 < cal_ratio < 1.0) or train_ratio + cal_ratio >= 1.0:
+    if (
+        not (0.0 < train_ratio < 1.0)
+        or not (0.0 < cal_ratio < 1.0)
+        or train_ratio + cal_ratio >= 1.0
+    ):
         raise ValueError("train_ratio 与 cal_ratio 必须均在 (0, 1) 内且之和小于 1.0")
 
-    ordered = sorted(records, key=lambda r: (str(r.get("created_at") or ""), int(r.get("message_id") or 0)))
-    n = len(ordered)
-    train_end = max(1, int(round(n * train_ratio)))
-    cal_end = max(train_end + 1, int(round(n * (train_ratio + cal_ratio))))
-    if cal_end >= n:
-        cal_end = max(train_end + 1, n - 1)
-    return ordered[:train_end], ordered[train_end:cal_end], ordered[cal_end:]
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for rec in records:
+        key = (str(rec.get("chat_id") or ""), str(rec.get("bucket") or ""))
+        grouped.setdefault(key, []).append(rec)
+
+    train: list[dict[str, Any]] = []
+    cal: list[dict[str, Any]] = []
+    eval_rows: list[dict[str, Any]] = []
+    ratios = (train_ratio, cal_ratio, 1.0 - train_ratio - cal_ratio)
+
+    for key in sorted(grouped):
+        _append_stratum_slices(
+            sorted(grouped[key], key=_time_sort_key), (train, cal, eval_rows), ratios
+        )
+
+    return (
+        sorted(train, key=_time_sort_key),
+        sorted(cal, key=_time_sort_key),
+        sorted(eval_rows, key=_time_sort_key),
+    )

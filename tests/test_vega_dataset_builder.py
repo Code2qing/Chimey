@@ -1,3 +1,4 @@
+import argparse
 import random
 from datetime import UTC, datetime, timedelta
 
@@ -11,10 +12,13 @@ from scripts.vega_dataset_helpers import (
     compute_bucket_quotas,
     dedupe_records_by_identity,
     is_eligible_training_row,
+    load_jsonl,
     parse_teacher_label,
     split_chronologically,
     to_fit_row,
+    write_jsonl,
 )
+from scripts.vega_dataset_labeler import export_splits
 from scripts.vega_dataset_sampler import _collect_slice_candidates, _interleave_chat_anchors
 
 
@@ -198,3 +202,93 @@ def test_collect_slice_candidates_avoids_reply_chain_probe_pollution():
     assert by_id[102] == "question_noise"
     assert by_id[103] == "casual_chatter"
     assert by_id[104] == "semantic_probe"
+
+
+def test_split_chronologically_stratifies_chat_and_bucket_without_leakage():
+    # 模拟不同群与不同分桶分布在完全不相交的时间段
+    records = []
+    for i in range(10):
+        records.append({
+            "chat_id": -1001,
+            "bucket": "casual_chatter",
+            "created_at": f"2025-07-{10 + i:02d}T12:00:00+00:00",
+            "message_id": 100 + i,
+            "state": f"old-chat-{i}",
+            "intent": "chat",
+        })
+    for i in range(10):
+        records.append({
+            "chat_id": -1002,
+            "bucket": "question_noise",
+            "created_at": f"2026-10-{10 + i:02d}T12:00:00+00:00",
+            "message_id": 200 + i,
+            "state": f"new-chat-{i}",
+            "intent": "utility" if i % 2 == 0 else "chat",
+        })
+    # 增加仅 2 条的极小分层，验证分配均衡且保留时序
+    records.extend([
+        {
+            "chat_id": -1001,
+            "bucket": "regex_hit",
+            "created_at": "2026-01-01T10:00:00+00:00",
+            "message_id": 301,
+            "state": "tiny-1",
+            "intent": "utility",
+        },
+        {
+            "chat_id": -1001,
+            "bucket": "regex_hit",
+            "created_at": "2026-01-02T10:00:00+00:00",
+            "message_id": 302,
+            "state": "tiny-2",
+            "intent": "utility",
+        },
+    ])
+
+    train, cal, eval_rows = split_chronologically(records, train_ratio=0.6, cal_ratio=0.2)
+    assert len(train) == 13
+    assert len(cal) == 5
+    assert len(eval_rows) == 4
+
+    # 两个主要 (chat_id, bucket) 分层均同时出现在三个子集且严格保序
+    for cid, bkt in [(-1001, "casual_chatter"), (-1002, "question_noise")]:
+        t_dates = [r["created_at"] for r in train if r["chat_id"] == cid and r["bucket"] == bkt]
+        c_dates = [r["created_at"] for r in cal if r["chat_id"] == cid and r["bucket"] == bkt]
+        e_dates = [r["created_at"] for r in eval_rows if r["chat_id"] == cid and r["bucket"] == bkt]
+        assert len(t_dates) == 6 and len(c_dates) == 2 and len(e_dates) == 2
+        assert max(t_dates) < min(c_dates)
+        assert max(c_dates) < min(e_dates)
+
+
+def test_export_splits_drop_low_confidence(tmp_path):
+    audit_path = tmp_path / "labeled_audit.jsonl"
+    rows = [
+        {
+            "chat_id": -1001,
+            "bucket": "question_noise",
+            "message_id": i + 1,
+            "created_at": f"2026-10-{10 + i:02d}T12:00:00+00:00",
+            "state": f"s-{i}",
+            "intent": "utility" if i < 2 else "chat",
+            "teacher_confidence": 0.65 if i < 2 else 0.90,
+        }
+        for i in range(12)
+    ]
+    write_jsonl(audit_path, rows)
+
+    args = argparse.Namespace(
+        out_dir=str(tmp_path),
+        min_teacher_confidence=0.75,
+        drop_low_confidence=True,
+        train_ratio=0.60,
+        cal_ratio=0.20,
+    )
+    export_splits(args)
+
+    review_rows = load_jsonl(tmp_path / "low_confidence_review.jsonl")
+    train_rows = load_jsonl(tmp_path / "train.jsonl")
+    cal_rows = load_jsonl(tmp_path / "cal.jsonl")
+    eval_rows = load_jsonl(tmp_path / "eval.jsonl")
+    assert len(review_rows) == 2
+    assert len(train_rows) + len(cal_rows) + len(eval_rows) == 10
+    assert all(r["expected"]["intent"] == "chat" for r in train_rows + cal_rows + eval_rows)
