@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -121,6 +121,35 @@ class ChatRepository(BaseRepository[Chat]):
             system_prompt=None,
             persona_preset_id=persona_preset_id,
         )
+
+    async def update_persona_preset_if_unlocked(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        persona_preset_id: int | None,
+        title: str | None = None,
+    ) -> bool:
+        """群内 /persona 原子条件更新：仅当群组已激活且未被手动自定义人设锁定时更新，防 TOCTOU 覆盖。"""
+        values: dict[str, Any] = {
+            "system_prompt": None,
+            "persona_preset_id": persona_preset_id,
+        }
+        if title and title.strip() and title.strip() != "Telegram Group":
+            values["title"] = title.strip()
+        stmt = (
+            update(Chat)
+            .where(
+                Chat.chat_id == chat_id,
+                Chat.is_active.is_(True),
+                or_(
+                    Chat.system_prompt.is_(None),
+                    func.btrim(Chat.system_prompt) == "",
+                ),
+            )
+            .values(**values)
+        )
+        res = await session.execute(stmt)
+        return bool(res.rowcount)
 
     async def update_ingestion_source(
         self,

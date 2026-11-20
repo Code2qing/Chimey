@@ -1,5 +1,7 @@
 """超管私聊控制台：🎭 预设人设新增与编辑 FSM 文本输入处理器。"""
 
+import html
+
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -8,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPersonaPresetState
-from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.bot.utils.sender import safe_send_message
 from src.db.repositories import PersonaPresetRepository
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
@@ -23,6 +25,7 @@ from .persona_keyboards import (
     _build_preset_detail_keyboard,
     _render_preset_detail_text,
 )
+from .utils import _send_panel_message
 
 EDIT_FIELD_PROMPTS: dict[str, tuple[str, str]] = {
     "name": ("修改预设名称", "请输入新的预设人设名称（单行，不超过 64 字符）："),
@@ -32,15 +35,6 @@ EDIT_FIELD_PROMPTS: dict[str, tuple[str, str]] = {
     ),
     "prompt": ("修改人设提示词", "请发送新的完整提示词正文（支持多行）："),
 }
-
-
-async def _send_html_panel(message: Message, text: str, reply_markup: InlineKeyboardMarkup) -> None:
-    await message.bot.send_message(
-        chat_id=message.chat.id,
-        text=markdown_to_telegram_html(text),
-        parse_mode="HTML",
-        reply_markup=reply_markup,
-    )
 
 
 async def load_preset_detail(
@@ -62,14 +56,16 @@ async def _reply_preset_detail(
     session_factory: SessionFactory,
     repo: PersonaPresetRepository,
     preset_id: int,
-    banner: str,
+    banner_html: str,
 ) -> None:
     fresh, bound_count = await load_preset_detail(session_factory, repo, preset_id)
     if fresh is not None:
-        await _send_html_panel(
-            message,
-            f"{banner}\n\n{_render_preset_detail_text(fresh, bound_count)}",
+        await _send_panel_message(
+            message.bot,
+            message.chat.id,
+            f"{banner_html}\n\n{_render_preset_detail_text(fresh, bound_count)}",
             _build_preset_detail_keyboard(fresh.id),
+            is_html=True,
         )
 
 
@@ -113,6 +109,7 @@ async def handle_create_persona_name(
             message.bot, message.chat.id,
             f"⚠️ 已存在同名预设「{name}」，请换一个名称重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     await state.update_data(create_name=name)
@@ -123,13 +120,15 @@ async def handle_create_persona_name(
             [InlineKeyboardButton(text="🔙 取消返回", callback_data="adm:personas:0")],
         ]
     )
-    await _send_html_panel(
-        message,
-        f"➕ **新增预设人设（步骤 2/3）**\n\n"
-        f"- 名称：**{name}**\n\n"
-        "请发送该预设的**对外简介**（供群组管理员选择时参考，不会暴露底层提示词，不超过 256 字符）。\n"
+    await _send_panel_message(
+        message.bot,
+        message.chat.id,
+        f"➕ <b>新增预设人设（步骤 2/3）</b>\n\n"
+        f"- 名称：<b>{html.escape(name)}</b>\n\n"
+        "请发送该预设的<b>对外简介</b>（供群组管理员选择时参考，不会暴露底层提示词，不超过 256 字符）。\n"
         "也可点击「⏭️ 跳过简介」或发送「无」跳过。",
         kb,
+        is_html=True,
     )
 
 
@@ -150,20 +149,23 @@ async def handle_create_persona_desc(message: Message, state: FSMContext) -> Non
         )
         return
     data = await state.get_data()
-    name = data.get("create_name", "")
+    safe_name = html.escape(str(data.get("create_name", "")))
+    safe_desc = html.escape(desc) if desc else "（未设置）"
     await state.update_data(create_desc=desc)
     await state.set_state(AdminPersonaPresetState.waiting_create_prompt)
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🔙 取消返回", callback_data="adm:personas:0")]]
     )
-    await _send_html_panel(
-        message,
-        f"➕ **新增预设人设（步骤 3/3）**\n\n"
-        f"- 名称：**{name}**\n"
-        f"- 简介：{desc or '（未设置）'}\n\n"
-        "请发送该预设的**完整人设提示词**（支持多行文本）。\n"
+    await _send_panel_message(
+        message.bot,
+        message.chat.id,
+        f"➕ <b>新增预设人设（步骤 3/3）</b>\n\n"
+        f"- 名称：<b>{safe_name}</b>\n"
+        f"- 简介：{safe_desc}\n\n"
+        "请发送该预设的<b>完整人设提示词</b>（支持多行文本）。\n"
         "发送 /cancel 可取消。",
         kb,
+        is_html=True,
     )
 
 
@@ -206,11 +208,16 @@ async def handle_create_persona_prompt(
         await safe_send_message(
             message.bot, message.chat.id,
             f"❌ 预设「{name}」已存在（可能刚刚被其他管理员创建），请刷新预设列表查看。",
+            parse_mode=None,
         )
         return
     await state.clear()
     await _reply_preset_detail(
-        message, session_factory, persona_repo, preset_id, f"✅ 预设人设「**{name}**」已创建！"
+        message,
+        session_factory,
+        persona_repo,
+        preset_id,
+        f"✅ 预设人设「<b>{html.escape(name)}</b>」已创建！",
     )
 
 
@@ -229,6 +236,7 @@ async def _check_duplicate_edit_name(
             message.bot, message.chat.id,
             f"⚠️ 已存在同名预设「{new_name}」，请换一个名称重试。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return True
     return False

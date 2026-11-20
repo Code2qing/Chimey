@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import Chat, PersonaPreset
@@ -95,13 +95,10 @@ class PersonaPresetRepository(BaseRepository[PersonaPreset]):
         return preset
 
     async def delete_preset(self, session: AsyncSession, preset_id: int) -> bool:
-        """删除指定预设（关联群组的 persona_preset_id 将由外键 ON DELETE SET NULL 自动置空）。"""
-        preset = await self.get_preset(session, preset_id)
-        if preset is None:
-            return False
-        await session.delete(preset)
-        await session.flush()
-        return True
+        """删除指定预设（关联群组由数据库外键 ON DELETE SET NULL 自动置空，不触发 ORM 全量加载）。"""
+        stmt = delete(PersonaPreset).where(PersonaPreset.id == preset_id)
+        res = await session.execute(stmt)
+        return bool(res.rowcount)
 
 
 persona_repo = PersonaPresetRepository()

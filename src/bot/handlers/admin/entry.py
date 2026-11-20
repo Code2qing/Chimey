@@ -167,7 +167,8 @@ async def cmd_proxy_chat(
     await state.clear()
     await bot.send_message(
         chat_id=message.chat.id,
-        text="👑 **请选择您要进入对话上下文的目标群组：**",
+        text=markdown_to_telegram_html("👑 **请选择您要进入对话上下文的目标群组：**"),
+        parse_mode="HTML",
         reply_markup=kb,
     )
 

@@ -1,5 +1,6 @@
-"""预设人设管理与群组选用预设的面板文本与内联键盘渲染。"""
+"""预设人设管理与群组选用预设的受控 HTML 面板文本与内联键盘渲染。"""
 
+import html
 from collections.abc import Sequence
 from typing import Any
 
@@ -17,16 +18,16 @@ PERSONAS_PAGE_SIZE = 6
 
 
 def _render_presets_list_text(items: Sequence[tuple[Any, int]]) -> str:
-    """渲染超管控制台「🎭 预设人设管理」列表正文。"""
+    """渲染超管控制台「🎭 预设人设管理」列表正文（受控 HTML）。"""
     total = len(items)
     if total == 0:
         return (
-            "🎭 **预设人设管理**\n\n"
+            "🎭 <b>预设人设管理</b>\n\n"
             "当前尚未添加任何预设人设。\n"
-            "点击下方「➕ 添加预设人设」创建后，可在群组设置中一键选用，群管理员亦可在群内 `/persona` 切换。"
+            "点击下方「➕ 添加预设人设」创建后，可在群组设置中一键选用，群管理员亦可在群内 <code>/persona</code> 切换。"
         )
     return (
-        f"🎭 **预设人设管理**（共 `{total}` 个）\n\n"
+        f"🎭 <b>预设人设管理</b>（共 <code>{total}</code> 个）\n\n"
         "修改预设内容后，所有绑定该预设的群组将实时同步生效。\n"
         "点击下方预设查看详情、编辑或删除："
     )
@@ -56,15 +57,16 @@ def _build_presets_list_keyboard(
 
 
 def _render_preset_detail_text(preset: Any, bound_count: int) -> str:
-    """渲染单个预设人设详情正文（含对外简介、绑定群数与底层提示词预览）。"""
-    desc = preset.description or "（未设置）"
-    preview = format_prompt_preview(preset.prompt or "")
+    """渲染单个预设人设详情正文（受控 HTML，所有动态字段严格转义）。"""
+    safe_name = html.escape(preset.name or "")
+    safe_desc = html.escape(preset.description) if preset.description else "（未设置）"
+    safe_preview = html.escape(format_prompt_preview(preset.prompt or ""))
     return (
-        f"🎭 **预设人设详情**\n\n"
-        f"- **名称**：{preset.name}\n"
-        f"- **对外简介**：{desc}\n"
-        f"- **绑定群数**：`{bound_count}` 个\n\n"
-        f"**提示词正文**：\n> {preview}"
+        f"🎭 <b>预设人设详情</b>\n\n"
+        f"- <b>名称</b>：{safe_name}\n"
+        f"- <b>对外简介</b>：{safe_desc}\n"
+        f"- <b>绑定群数</b>：<code>{bound_count}</code> 个\n\n"
+        f"<b>提示词正文</b>：\n<blockquote>{safe_preview}</blockquote>"
     )
 
 
@@ -94,39 +96,41 @@ def _build_preset_detail_keyboard(preset_id: int) -> InlineKeyboardMarkup:
 
 
 def _render_preset_delete_confirm_text(preset: Any, bound_count: int) -> str:
-    """渲染删除预设人设的二次确认文案。"""
+    """渲染删除预设人设的二次确认文案（受控 HTML）。"""
+    safe_name = html.escape(preset.name or "")
     impact = (
-        f"⚠️ 当前有 **`{bound_count}`** 个群组正在使用该预设，删除后这些群组将自动恢复为系统默认人设。"
+        f"⚠️ 当前有 <b><code>{bound_count}</code></b> 个群组正在使用该预设，删除后这些群组将自动恢复为系统默认人设。"
         if bound_count > 0
         else "当前暂无群组绑定该预设。"
     )
     return (
-        f"🗑️ **确认删除预设人设**\n\n"
-        f"确定要删除预设「**{preset.name}**」吗？\n\n"
+        f"🗑️ <b>确认删除预设人设</b>\n\n"
+        f"确定要删除预设「<b>{safe_name}</b>」吗？\n\n"
         f"{impact}"
     )
 
 
 def _render_group_preset_picker_text(chat: Any, presets: Sequence[Any]) -> str:
-    """渲染群组后台「选择预设人设」面板正文。"""
+    """渲染群组后台「选择预设人设」面板正文（受控 HTML）。"""
+    safe_title = html.escape(chat.title or "未知群组")
     state = resolve_chat_persona(chat)
     if state.mode == "preset" and state.preset_name:
-        current = f"当前已绑定预设：**{state.preset_name}**"
+        current = f"当前已绑定预设：<b>{html.escape(state.preset_name)}</b>"
     elif state.mode == "custom":
-        current = "当前为**手动自定义人设**（选择预设后将覆盖自定义人设）"
+        current = "当前为<b>手动自定义人设</b>（选择预设后将覆盖自定义人设）"
     else:
-        current = "当前为**系统默认人设**"
+        current = "当前为<b>系统默认人设</b>"
 
     if not presets:
         return (
-            f"🎭 **为群组选择预设人设**\n"
-            f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+            f"🎭 <b>为群组选择预设人设</b>\n"
+            f"<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
             f"{current}\n\n"
             "当前尚未创建任何预设人设，请先在控制台「🎭 预设人设」中添加。"
         )
     return (
-        f"🎭 **为群组选择预设人设**\n"
-        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+        f"🎭 <b>为群组选择预设人设</b>\n"
+        f"<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
         f"{current}\n\n"
         "点击下方预设即可绑定（后续修改预设时本群将实时同步）："
     )

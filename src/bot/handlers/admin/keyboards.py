@@ -43,7 +43,6 @@ __all__ = [
     "_build_tzmenu_keyboard",
     "_filter_chats",
     "_get_chat_menu_bundle",
-    "_get_chat_menu_parts",
     "_load_basic_settings_parts",
     "_load_root_overview",
     "_refresh_basic_settings",
@@ -274,20 +273,6 @@ async def _get_chat_menu_bundle(
     return chat, text, llm_model
 
 
-async def _get_chat_menu_parts(
-    session_factory: SessionFactory,
-    chat_id: int,
-    repo: ChatRepository,
-    redis_client: aioredis.Redis | None = None,
-    chat=None,
-) -> tuple:
-    """兼容接口：返回 (chat, 面板文本)。"""
-    chat, text, _llm = await _get_chat_menu_bundle(
-        session_factory, chat_id, repo, redis_client, chat=chat
-    )
-    return chat, text
-
-
 def _build_chat_menu_keyboard(chat, llm_model: str | None = None) -> InlineKeyboardMarkup:
     """构建精简后的群组设置首页键盘（5 行、8 按钮，低频项下沉至二级子面板）。"""
     cid = chat.chat_id
@@ -338,15 +323,16 @@ async def _refresh_chat_menu(
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None = None,
-) -> None:
-    """操作完成后原地刷新群组设置面板（含记忆统计与流控实时统计）。"""
+) -> bool:
+    """操作完成后原地刷新群组设置面板；群组不存在时已弹窗提示并返回 False。"""
     chat, text, llm_model = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client
     )
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
-        return
+        return False
     await _edit_panel(callback, text, _build_chat_menu_keyboard(chat, llm_model=llm_model))
+    return True
 
 
 async def _load_basic_settings_parts(
@@ -382,13 +368,14 @@ async def _refresh_basic_settings(
     chat_id: int,
     repo: ChatRepository,
     bot_repo: BotRepository = default_bot_repo,
-) -> None:
-    """原地刷新「⚙️ 基础设置」二级子面板。"""
+) -> bool:
+    """原地刷新「⚙️ 基础设置」二级子面板；群组不存在时已弹窗提示并返回 False。"""
     chat, text, kb = await _load_basic_settings_parts(session_factory, chat_id, repo, bot_repo)
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
-        return
+        return False
     await _edit_panel(callback, text, kb)
+    return True
 
 
 def _render_proxy_chats_text(chats: list) -> str:

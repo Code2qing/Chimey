@@ -1,5 +1,7 @@
 """超管私聊控制台：🎭 全局预设人设 CRUD 回调处理器。"""
 
+import html
+
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
@@ -26,19 +28,7 @@ from .persona_keyboards import (
     _render_preset_detail_text,
     _render_presets_list_text,
 )
-from .utils import _build_confirm_keyboard, _edit_panel
-
-
-def _parse_int_part(data: str | None, index: int) -> int | None:
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) <= index:
-        return None
-    try:
-        return int(parts[index])
-    except ValueError:
-        return None
+from .utils import _build_confirm_keyboard, _edit_panel, _parse_cb_int
 
 
 async def _refresh_presets_list(
@@ -53,6 +43,7 @@ async def _refresh_presets_list(
         callback,
         _render_presets_list_text(items),
         _build_presets_list_keyboard(items, page=page),
+        is_html=True,
     )
 
 
@@ -68,7 +59,7 @@ async def cb_personas_list(
 ) -> None:
     """查看全局预设人设列表（带分页与绑定群数）。"""
     await state.clear()
-    page = max(0, _parse_int_part(callback.data, 2) or 0)
+    page = max(0, _parse_cb_int(callback.data, 2) or 0)
     await _refresh_presets_list(callback, session_factory, persona_repo, page=page)
     await callback.answer()
 
@@ -82,7 +73,7 @@ async def cb_persona_detail(
 ) -> None:
     """查看单个预设人设详情。"""
     await state.clear()
-    preset_id = _parse_int_part(callback.data, 3)
+    preset_id = _parse_cb_int(callback.data, 3)
     if preset_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
@@ -95,6 +86,7 @@ async def cb_persona_detail(
         callback,
         _render_preset_detail_text(preset, bound_count),
         _build_preset_detail_keyboard(preset.id),
+        is_html=True,
     )
     await callback.answer()
 
@@ -109,10 +101,11 @@ async def cb_persona_add_start(callback: CallbackQuery, state: FSMContext) -> No
     )
     await _edit_panel(
         callback,
-        "➕ **新增预设人设（步骤 1/3）**\n\n"
-        "请发送预设名称（如：`毒舌猫娘`、`严谨技术专家`，单行且不超过 64 字符）。\n"
+        "➕ <b>新增预设人设（步骤 1/3）</b>\n\n"
+        "请发送预设名称（如：<code>毒舌猫娘</code>、<code>严谨技术专家</code>，单行且不超过 64 字符）。\n"
         "发送 /cancel 可随时取消。",
         kb,
+        is_html=True,
     )
     await callback.answer()
 
@@ -124,7 +117,7 @@ async def cb_persona_skip_desc(callback: CallbackQuery, state: FSMContext) -> No
         await callback.answer("当前不在填写简介步骤", show_alert=True)
         return
     data = await state.get_data()
-    name = data.get("create_name", "")
+    safe_name = html.escape(str(data.get("create_name", "")))
     await state.update_data(create_desc=None)
     await state.set_state(AdminPersonaPresetState.waiting_create_prompt)
     kb = InlineKeyboardMarkup(
@@ -132,12 +125,13 @@ async def cb_persona_skip_desc(callback: CallbackQuery, state: FSMContext) -> No
     )
     await _edit_panel(
         callback,
-        f"➕ **新增预设人设（步骤 3/3）**\n\n"
-        f"- 名称：**{name}**\n"
-        f"- 简介：（未设置）\n\n"
-        "请发送该预设的**完整人设提示词**（支持多行文本）。\n"
+        f"➕ <b>新增预设人设（步骤 3/3）</b>\n\n"
+        f"- 名称：<b>{safe_name}</b>\n"
+        "- 简介：（未设置）\n\n"
+        "请发送该预设的<b>完整人设提示词</b>（支持多行文本）。\n"
         "发送 /cancel 可取消。",
         kb,
+        is_html=True,
     )
     await callback.answer("已跳过简介")
 
@@ -151,7 +145,7 @@ async def cb_persona_edit_start(
 ) -> None:
     """进入修改预设名称 / 简介 / 提示词的输入状态。"""
     parts = (callback.data or "").split(":")
-    preset_id = _parse_int_part(callback.data, 3)
+    preset_id = _parse_cb_int(callback.data, 3)
     field = parts[4] if len(parts) > 4 else ""
     if preset_id is None or field not in EDIT_FIELD_PROMPTS:
         await callback.answer("参数错误", show_alert=True)
@@ -176,10 +170,13 @@ async def cb_persona_edit_start(
     rows.append(
         [InlineKeyboardButton(text="🔙 返回详情", callback_data=f"adm:persona:view:{preset_id}")]
     )
+    safe_name = html.escape(preset.name or "")
     await _edit_panel(
         callback,
-        f"✏️ **{title}**（当前预设：**{preset.name}**）\n\n{hint}\n\n发送 /cancel 可取消。",
+        f"✏️ <b>{html.escape(title)}</b>（当前预设：<b>{safe_name}</b>）\n\n"
+        f"{html.escape(hint)}\n\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(inline_keyboard=rows),
+        is_html=True,
     )
     await callback.answer()
 
@@ -193,7 +190,7 @@ async def cb_persona_clear_desc(
 ) -> None:
     """一键清空预设简介并回到详情页。"""
     await state.clear()
-    preset_id = _parse_int_part(callback.data, 3)
+    preset_id = _parse_cb_int(callback.data, 3)
     if preset_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
@@ -208,6 +205,7 @@ async def cb_persona_clear_desc(
             callback,
             _render_preset_detail_text(preset, bound_count),
             _build_preset_detail_keyboard(preset.id),
+            is_html=True,
         )
     await callback.answer("已清空对外简介")
 
@@ -221,7 +219,7 @@ async def cb_persona_delete_confirm(
 ) -> None:
     """弹出删除预设人设的二次确认面板（展示受影响群数）。"""
     await state.clear()
-    preset_id = _parse_int_part(callback.data, 3)
+    preset_id = _parse_cb_int(callback.data, 3)
     if preset_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
@@ -237,6 +235,7 @@ async def cb_persona_delete_confirm(
             f"adm:persona:delok:{preset_id}",
             f"adm:persona:view:{preset_id}",
         ),
+        is_html=True,
     )
     await callback.answer()
 
@@ -250,7 +249,7 @@ async def cb_persona_delete_execute(
 ) -> None:
     """执行删除预设人设，关联群组由外键 ON DELETE SET NULL 自动恢复默认。"""
     await state.clear()
-    preset_id = _parse_int_part(callback.data, 3)
+    preset_id = _parse_cb_int(callback.data, 3)
     if preset_id is None:
         await callback.answer("参数错误", show_alert=True)
         return

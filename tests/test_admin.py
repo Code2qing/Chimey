@@ -752,7 +752,8 @@ async def test_proxy_chat_fsm_flow(mock_bot, monkeypatch):
     assert "已进入" in cb.message.edit_text.call_args.args[0]
     assert "独立开发者群" in cb.message.edit_text.call_args.args[0]
 
-    # 3. 在 chatting 状态下发送普通文本，触发智能体代聊
+    # 3. 在 chatting 状态下发送普通文本，触发智能体代聊（实时从 DB 读取最新人设）
+    chat1.system_prompt = "极简技术导师"
     mock_state.get_data.return_value = {
         "target_chat_id": -100111,
         "target_chat_title": "独立开发者群",

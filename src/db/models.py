@@ -87,7 +87,9 @@ class PersonaPreset(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    chats: Mapped[list["Chat"]] = relationship(back_populates="persona_preset")
+    chats: Mapped[list["Chat"]] = relationship(
+        back_populates="persona_preset", passive_deletes=True
+    )
 
 
 class Chat(Base):

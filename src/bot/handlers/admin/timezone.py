@@ -27,7 +27,11 @@ from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
 
 @admin_router.callback_query(F.data.startswith("adm:tzmenu:"), SuperAdminFilter())
-async def cb_timezone_menu(callback: CallbackQuery) -> None:
+async def cb_timezone_menu(
+    callback: CallbackQuery, state: FSMContext | None = None
+) -> None:
+    if state is not None:
+        await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)

@@ -1,5 +1,6 @@
 """群组二级子面板（基础设置、时区、人设、主动讨论中心、问答流控）的文本与键盘渲染。"""
 
+import html
 from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -86,30 +87,36 @@ def _build_tzmenu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
 
 
 def _render_prompt_menu_text(chat: Any) -> str:
-    """渲染「🎭 人设配置」子面板文本（支持系统默认 / 预设人设 / 手动自定义三态）。"""
+    """渲染「🎭 人设配置」子面板文本（受控 HTML，所有动态字段严格转义）。"""
     state = resolve_chat_persona(chat)
-    header = f"🎭 **群组人设配置**\n**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+    safe_title = html.escape(chat.title or "未知群组")
+    header = f"🎭 <b>群组人设配置</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
     if state.mode == "custom" and state.prompt:
-        preview = format_prompt_preview(state.prompt)
+        safe_preview = html.escape(format_prompt_preview(state.prompt))
         return (
             f"{header}"
-            f"- **当前模式**：手动自定义人设（群内 `/persona` 已锁定不可覆盖）\n\n"
-            f"当前人设内容：\n> {preview}\n\n"
+            "- <b>当前模式</b>：手动自定义人设（群内 <code>/persona</code> 已锁定不可覆盖）\n\n"
+            f"当前人设内容：\n<blockquote>{safe_preview}</blockquote>\n\n"
             "可切换为预设人设、修改手动文本，或恢复系统默认人设。"
         )
     if state.mode == "preset" and state.preset_name and state.prompt:
-        preview = format_prompt_preview(state.prompt)
-        desc_line = f"- **对外简介**：{state.preset_description}\n" if state.preset_description else ""
+        safe_name = html.escape(state.preset_name)
+        safe_preview = html.escape(format_prompt_preview(state.prompt))
+        desc_line = (
+            f"- <b>对外简介</b>：{html.escape(state.preset_description)}\n"
+            if state.preset_description
+            else ""
+        )
         return (
             f"{header}"
-            f"- **当前模式**：预设人设「**{state.preset_name}**」（动态同步）\n"
+            f"- <b>当前模式</b>：预设人设「<b>{safe_name}</b>」（动态同步）\n"
             f"{desc_line}\n"
-            f"当前生效提示词：\n> {preview}\n\n"
+            f"当前生效提示词：\n<blockquote>{safe_preview}</blockquote>\n\n"
             "可更换其他预设、改为手动输入，或恢复系统默认人设。"
         )
     return (
         f"{header}"
-        "- **当前模式**：系统默认人设（未自定义，未绑定预设）\n\n"
+        "- <b>当前模式</b>：系统默认人设（未自定义，未绑定预设）\n\n"
         "可为本群指定预设人设，或手动输入专属人设文本。"
     )
 

@@ -64,15 +64,16 @@ async def _refresh_proactive_center(
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None = None,
-) -> None:
-    """原地刷新「📣 主动讨论中心」子面板。"""
+) -> bool:
+    """原地刷新「📣 主动讨论中心」子面板；群组不存在时已弹窗提示并返回 False。"""
     chat, text, kb = await _load_proactive_center_parts(
         session_factory, chat_id, repo, redis_client
     )
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
-        return
+        return False
     await _edit_panel(callback, text, kb)
+    return True
 
 
 @admin_router.callback_query(F.data.startswith("adm:promenu:"), SuperAdminFilter())
@@ -89,10 +90,10 @@ async def cb_proactive_center(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _refresh_proactive_center(
+    if await _refresh_proactive_center(
         callback, session_factory, chat_id, chat_repo, redis_client
-    )
-    await callback.answer()
+    ):
+        await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:pro_toggle:"), SuperAdminFilter())
@@ -170,10 +171,10 @@ async def cb_advanced_config_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _refresh_proactive_center(
+    if await _refresh_proactive_center(
         callback, session_factory, chat_id, chat_repo, redis_client
-    )
-    await callback.answer()
+    ):
+        await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:cfg:"), SuperAdminFilter())
