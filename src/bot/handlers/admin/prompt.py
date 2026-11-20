@@ -1,14 +1,17 @@
 """群组人设设置：选择预设人设、手动文本输入与一键恢复默认。"""
 
+import html
+
 import redis.asyncio as aioredis
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy.exc import IntegrityError
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
-from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.bot.utils.sender import safe_send_message
 from src.db.repositories import ChatRepository, PersonaPresetRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import persona_repo as default_persona_repo
@@ -21,19 +24,13 @@ from .persona_keyboards import (
     _build_group_preset_picker_keyboard,
     _render_group_preset_picker_text,
 )
-from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
-
-
-def _parse_int_part(data: str | None, index: int) -> int | None:
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) <= index:
-        return None
-    try:
-        return int(parts[index])
-    except ValueError:
-        return None
+from .utils import (
+    _edit_panel,
+    _get_chat_or_alert,
+    _parse_cb_chat_id,
+    _parse_cb_int,
+    _send_panel_message,
+)
 
 
 @admin_router.callback_query(F.data.startswith("adm:promptmenu:"), SuperAdminFilter())
@@ -52,7 +49,9 @@ async def cb_prompt_menu(
     chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
     if not chat:
         return
-    await _edit_panel(callback, _render_prompt_menu_text(chat), _build_prompt_menu_keyboard(chat))
+    await _edit_panel(
+        callback, _render_prompt_menu_text(chat), _build_prompt_menu_keyboard(chat), is_html=True
+    )
     await callback.answer()
 
 
@@ -66,8 +65,8 @@ async def cb_prompt_preset_list(
 ) -> None:
     """为群组选择预设人设（分页列表）。"""
     await state.clear()
-    chat_id = _parse_int_part(callback.data, 2)
-    page = max(0, _parse_int_part(callback.data, 3) or 0)
+    chat_id = _parse_cb_int(callback.data, 2)
+    page = max(0, _parse_cb_int(callback.data, 3) or 0)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
@@ -81,6 +80,7 @@ async def cb_prompt_preset_list(
         callback,
         _render_group_preset_picker_text(chat, presets),
         _build_group_preset_picker_keyboard(chat, presets, page=page),
+        is_html=True,
     )
     await callback.answer()
 
@@ -93,10 +93,10 @@ async def cb_prompt_set_preset(
     chat_repo: ChatRepository = default_chat_repo,
     persona_repo: PersonaPresetRepository = default_persona_repo,
 ) -> None:
-    """为群组绑定指定预设人设（自动清空原有手动自定义人设）。"""
+    """为群组绑定指定预设人设（自动清空原有手动自定义人设，并兜底处理并发删除）。"""
     await state.clear()
-    chat_id = _parse_int_part(callback.data, 2)
-    preset_id = _parse_int_part(callback.data, 3)
+    chat_id = _parse_cb_int(callback.data, 2)
+    preset_id = _parse_cb_int(callback.data, 3)
     if chat_id is None or preset_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
@@ -109,13 +109,33 @@ async def cb_prompt_set_preset(
     if not preset:
         await callback.answer("该预设人设已不存在", show_alert=True)
         return
-    async with session_factory.begin() as session:
-        await chat_repo.update_persona_preset(session, chat_id=chat_id, persona_preset_id=preset_id)
+    try:
+        async with session_factory.begin() as session:
+            await chat_repo.update_persona_preset(
+                session, chat_id=chat_id, persona_preset_id=preset_id
+            )
+    except IntegrityError:
+        async with session_factory() as session:
+            latest_chat = await chat_repo.get_chat(session, chat_id)
+            presets = await persona_repo.list_presets(session)
+        if latest_chat:
+            await _edit_panel(
+                callback,
+                _render_group_preset_picker_text(latest_chat, presets),
+                _build_group_preset_picker_keyboard(latest_chat, presets, page=0),
+                is_html=True,
+            )
+        await callback.answer("该预设人设已不存在，列表已刷新", show_alert=True)
+        return
     refreshed = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
-    if refreshed:
-        await _edit_panel(
-            callback, _render_prompt_menu_text(refreshed), _build_prompt_menu_keyboard(refreshed)
-        )
+    if not refreshed:
+        return
+    await _edit_panel(
+        callback,
+        _render_prompt_menu_text(refreshed),
+        _build_prompt_menu_keyboard(refreshed),
+        is_html=True,
+    )
     await callback.answer(f"已绑定预设「{preset.name}」")
 
 
@@ -126,7 +146,7 @@ async def cb_prompt_input(
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
-    """进入人设文本输入状态"""
+    """进入人设文本输入状态。"""
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
@@ -140,19 +160,22 @@ async def cb_prompt_input(
     await state.update_data(panel_chat_id=chat_id)
     persona_state = resolve_chat_persona(chat)
     if persona_state.mode == "custom" and persona_state.prompt:
-        current = f"\n\n当前手动人设：\n> {format_prompt_preview(persona_state.prompt)}"
+        safe_preview = html.escape(format_prompt_preview(persona_state.prompt))
+        current = f"\n\n当前手动人设：\n<blockquote>{safe_preview}</blockquote>"
     elif persona_state.mode == "preset" and persona_state.preset_name:
-        current = f"\n\n当前绑定预设：**{persona_state.preset_name}**（手动输入后将解除预设绑定并锁定群内修改）。"
+        safe_name = html.escape(persona_state.preset_name)
+        current = f"\n\n当前绑定预设：<b>{safe_name}</b>（手动输入后将解除预设绑定并锁定群内修改）。"
     else:
         current = "\n\n当前为默认人设（未自定义）。"
     await _edit_panel(
         callback,
-        f"✏️ **设置群组手动人设**{current}\n\n请直接发送新的人设文本。\n发送 /cancel 可取消。",
+        f"✏️ <b>设置群组手动人设</b>{current}\n\n请直接发送新的人设文本。\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:promptmenu:{chat_id}")]
             ]
         ),
+        is_html=True,
     )
     await callback.answer()
 
@@ -161,9 +184,12 @@ async def cb_prompt_input(
 async def cb_prompt_clear(
     callback: CallbackQuery,
     session_factory: SessionFactory,
+    state: FSMContext | None = None,
     chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
 ) -> None:
+    if state is not None:
+        await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
@@ -190,10 +216,10 @@ async def _reply_prompt_updated(
         session_factory, chat_id, repo, redis_client
     )
     if chat:
-        await bot.send_message(
-            chat_id=reply_chat_id,
-            text=markdown_to_telegram_html(menu_text),
-            parse_mode="HTML",
+        await _send_panel_message(
+            bot,
+            reply_chat_id,
+            menu_text,
             reply_markup=_build_chat_menu_keyboard(chat, llm_model=llm_model),
         )
 

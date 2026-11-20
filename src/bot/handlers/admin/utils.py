@@ -1,5 +1,7 @@
-"""管理员面板通用小工具。"""
+"""管理员面板通用小工具（回调解析、安全 HTML 面板渲染与纯文本降级、通用分页）。"""
 
+import html
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -10,27 +12,78 @@ from src.bot.utils.sender import markdown_to_telegram_html
 from src.db.repositories import ChatRepository
 from src.db.session import SessionFactory
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
-def _parse_cb_chat_id(data: str, index: int = 2) -> int | None:
-    """从 `adm:xxx:{chat_id}...` 回调数据中解析群组 ID"""
-    try:
-        return int(data.split(":")[index])
-    except (ValueError, IndexError):
+
+def _parse_cb_int(data: str | None, index: int) -> int | None:
+    """从以 `:` 分隔的回调数据中解析指定段索引的整数。"""
+    if not data:
         return None
+    parts = data.split(":")
+    if len(parts) <= index:
+        return None
+    try:
+        return int(parts[index])
+    except ValueError:
+        return None
+
+
+def _parse_cb_chat_id(data: str | None, index: int = 2) -> int | None:
+    """从 `adm:xxx:{chat_id}...` 回调数据中解析群组 ID。"""
+    return _parse_cb_int(data, index)
+
+
+def _parse_cb_entity_id(data: str | None) -> int | None:
+    """解析回调 data 第 3 段中的整数主键 ID。"""
+    return _parse_cb_int(data, 2)
+
+
+def _html_to_plain_fallback(html_text: str) -> str:
+    """将 HTML 文本清洗为可读纯文本，供 Telegram HTML 解析报错时兜底降级。"""
+    return html.unescape(_HTML_TAG_RE.sub("", html_text))
+
+
+async def _send_panel_message(
+    bot: Any,
+    chat_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    *,
+    is_html: bool = False,
+    reply_to_message_id: int | None = None,
+) -> Any:
+    """发送面板消息（HTML 渲染，遇 Telegram 实体/URL 解析报错时自动降级纯文本）。"""
+    html_text = text if is_html else markdown_to_telegram_html(text)
+    kwargs: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+        "reply_markup": reply_markup,
+    }
+    if reply_to_message_id is not None:
+        kwargs["reply_to_message_id"] = reply_to_message_id
+    try:
+        return await bot.send_message(**kwargs)
+    except TelegramBadRequest:
+        kwargs["text"] = _html_to_plain_fallback(html_text)
+        kwargs.pop("parse_mode", None)
+        return await bot.send_message(**kwargs)
 
 
 async def _edit_panel(
     callback: CallbackQuery,
     text: str,
     reply_markup: InlineKeyboardMarkup | None = None,
+    *,
+    is_html: bool = False,
 ) -> None:
-    """在回调来源消息上原地刷新面板文本（Markdown 转 HTML）。
+    """在回调来源消息上原地刷新面板文本（支持受控 HTML 与纯文本兜底降级）。
 
-    - 内容无变化时（Telegram 报 "message is not modified"）直接返回，
-      避免降级分支重复发送一条新面板。
-    - 若回调已无附带消息（如消息被删）或编辑失败，则降级为发送一条新消息。
+    - 内容无变化时（Telegram 报 "message is not modified"）直接返回；
+    - HTML 解析类报错时尝试以纯文本原地编辑，避免面板卡死或重复发消息；
+    - 若回调已无附带消息（如消息被删）或其他编辑异常，则降级为发送新消息（同样带纯文本兜底）。
     """
-    html_text = markdown_to_telegram_html(text)
+    html_text = text if is_html else markdown_to_telegram_html(text)
     if callback.message:
         try:
             await callback.message.edit_text(
@@ -38,35 +91,32 @@ async def _edit_panel(
             )
             return
         except TelegramBadRequest as e:
-            if "message is not modified" in str(e).lower():
+            low = str(e).lower()
+            if "message is not modified" in low:
                 return
+            if "can't parse entities" in low or "inline url is invalid" in low:
+                try:
+                    await callback.message.edit_text(
+                        _html_to_plain_fallback(html_text), reply_markup=reply_markup
+                    )
+                    return
+                except Exception:
+                    pass
         except Exception:
             pass
-    await callback.bot.send_message(
-        chat_id=callback.from_user.id,
-        text=html_text,
-        parse_mode="HTML",
+    await _send_panel_message(
+        callback.bot,
+        callback.from_user.id,
+        html_text,
         reply_markup=reply_markup,
+        is_html=True,
     )
-
-
-def _parse_cb_entity_id(data: str | None) -> int | None:
-    """解析回调 data 第 3 段中的整数主键 ID"""
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[2])
-    except ValueError:
-        return None
 
 
 def _build_confirm_keyboard(
     confirm_text: str, confirm_cb: str, cancel_cb: str
 ) -> InlineKeyboardMarkup:
-    """构造通用二次确认内联键盘"""
+    """构造通用二次确认内联键盘。"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -83,7 +133,7 @@ async def _get_chat_or_alert(
     chat_id: int,
     repo: ChatRepository,
 ):
-    """短只读事务获取群组记录；不存在时在连接释放后弹提示并返回 None"""
+    """短只读事务获取群组记录；不存在时在连接释放后弹提示并返回 None。"""
     async with session_factory() as session:
         chat = await repo.get_chat(session, chat_id)
     if not chat:
@@ -110,7 +160,11 @@ def _paginate_items(
 
 
 def _build_pagination_row(
-    cur_page: int, total_pages: int, cb_prefix: str
+    cur_page: int,
+    total_pages: int,
+    cb_prefix: str,
+    *,
+    noop_cb: str = "adm:noop",
 ) -> list[InlineKeyboardButton]:
     """构建通用分页导航行；仅 1 页时返回空列表。"""
     if total_pages <= 1:
@@ -121,7 +175,7 @@ def _build_pagination_row(
             InlineKeyboardButton(text="⬅️ 上一页", callback_data=f"{cb_prefix}:{cur_page - 1}")
         )
     row.append(
-        InlineKeyboardButton(text=f"{cur_page + 1} / {total_pages}", callback_data="adm:noop")
+        InlineKeyboardButton(text=f"{cur_page + 1} / {total_pages}", callback_data=noop_cb)
     )
     if cur_page + 1 < total_pages:
         row.append(

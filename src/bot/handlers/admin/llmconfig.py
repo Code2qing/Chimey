@@ -32,14 +32,14 @@ async def _refresh_chat_llm_panel(
     c_repo: ChatRepository,
     l_repo: LLMRepository,
     prefix: str = "",
-) -> None:
-    """刷新单群或全局的 LLM 绑定面板"""
+) -> bool:
+    """刷新单群或全局的 LLM 绑定面板；群组不存在时已弹窗提示并返回 False。"""
     if chat_id == GLOBAL_CONFIG_CHAT_ID:
         await _refresh_llmhub_panel(callback, session_factory, l_repo, prefix=prefix)
-        return
+        return True
     chat = await _get_chat_or_alert(callback, session_factory, chat_id, c_repo)
     if not chat:
-        return
+        return False
     async with session_factory() as session:
         chat_cfg, global_cfg = await l_repo.get_chat_and_global_bindings(session, chat_id)
         text = _render_chat_llm_binding_text(
@@ -48,6 +48,7 @@ async def _refresh_chat_llm_panel(
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(callback, text, _build_chat_llm_binding_keyboard(chat_id))
+    return True
 
 
 @admin_router.callback_query(F.data.startswith("adm:llmmenu:"), SuperAdminFilter())
@@ -64,8 +65,8 @@ async def cb_llm_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _refresh_chat_llm_panel(callback, session_factory, chat_id, chat_repo, llm_repository)
-    await callback.answer()
+    if await _refresh_chat_llm_panel(callback, session_factory, chat_id, chat_repo, llm_repository):
+        await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:llmslot:"), SuperAdminFilter())
@@ -134,10 +135,10 @@ async def cb_llm_bind_model(
         await llm_repository.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
     label = LLM_SLOT_LABELS[slot]
     msg = f"✅ {label}已更新。" if target_val else f"🧹 {label}已恢复默认。"
-    await _refresh_chat_llm_panel(
+    if await _refresh_chat_llm_panel(
         callback, session_factory, chat_id, chat_repo, llm_repository, prefix=msg
-    )
-    await callback.answer(msg)
+    ):
+        await callback.answer(msg)
 
 
 def _resolve_effective_slot_model(chat_cfg, global_cfg, slot: str):
@@ -179,8 +180,10 @@ async def cb_llm_cycle_effort(
     async with session_factory.begin() as session:
         await llm_repository.upsert_binding(session, chat_id, **{field_name: next_eff})
     disp = next_eff or "关闭"
-    await _refresh_chat_llm_panel(callback, session_factory, chat_id, chat_repo, llm_repository, prefix=f"🧠 思考档位已切换为 `{disp}`。")
-    await callback.answer(f"思考档位：{disp}")
+    if await _refresh_chat_llm_panel(
+        callback, session_factory, chat_id, chat_repo, llm_repository, prefix=f"🧠 思考档位已切换为 `{disp}`。"
+    ):
+        await callback.answer(f"思考档位：{disp}")
 
 
 @admin_router.callback_query(F.data.startswith("adm:llmreset:"), SuperAdminFilter())
@@ -200,7 +203,7 @@ async def cb_llm_reset(
     async with session_factory.begin() as session:
         deleted = await llm_repository.delete_binding(session, chat_id)
     msg = "🧹 已恢复全局默认配置。" if deleted else "本来就是全局默认配置，无需恢复。"
-    await _refresh_chat_llm_panel(
+    if await _refresh_chat_llm_panel(
         callback, session_factory, chat_id, chat_repo, llm_repository, prefix=msg
-    )
-    await callback.answer()
+    ):
+        await callback.answer()

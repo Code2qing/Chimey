@@ -1,6 +1,7 @@
 """代理对话：FSM 代理问答会话与私聊兜底。"""
 
 import asyncio
+import html
 import logging
 from typing import Any
 
@@ -75,7 +76,7 @@ async def _safe_log_proxy_usage(
 def _build_proxy_confirm_payload(
     chat_id: int, chat_title: str, timezone_str: str, persona_label: str
 ) -> tuple[str, InlineKeyboardMarkup]:
-    """构造进入代理会话模式的确认文案与内联操作键盘。"""
+    """构造进入代理会话模式的确认文案（受控 HTML）与内联操作键盘。"""
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[
             InlineKeyboardButton(text="❌ 退出会话", callback_data="proxy_exit"),
@@ -83,12 +84,12 @@ def _build_proxy_confirm_payload(
         ]]
     )
     confirm_text = (
-        f"🟢 **已进入【{chat_title}】的代理会话模式！**\n\n"
-        f"- **目标群 ID**：`{chat_id}`\n"
-        f"- **群组时区**：`{timezone_str}`\n"
-        f"- **生效人设**：{persona_label}\n\n"
-        f"💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与人设进行问答。\n\n"
-        f"👉 发送 /exit、/cancel 或点击下方按钮随时退出。"
+        f"🟢 <b>已进入【{html.escape(chat_title)}】的代理会话模式！</b>\n\n"
+        f"- <b>目标群 ID</b>：<code>{chat_id}</code>\n"
+        f"- <b>群组时区</b>：<code>{html.escape(timezone_str)}</code>\n"
+        f"- <b>生效人设</b>：{html.escape(persona_label)}\n\n"
+        "💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与最新人设进行问答。\n\n"
+        "👉 发送 /exit、/cancel 或点击下方按钮随时退出。"
     )
     return confirm_text, kb
 
@@ -127,7 +128,7 @@ async def cb_select_proxy_chat(
         chat_rec.chat_id, chat_title, timezone_str, persona_label
     )
     if callback.message:
-        await callback.message.edit_text(markdown_to_telegram_html(confirm_text), parse_mode="HTML", reply_markup=kb)
+        await callback.message.edit_text(confirm_text, parse_mode="HTML", reply_markup=kb)
     await callback.answer(f"已切换至 {chat_title}")
 
 
@@ -156,7 +157,11 @@ async def cb_switch_proxy_chat(
         await callback.answer("无可用群组", show_alert=True)
         return
     if callback.message:
-        await callback.message.edit_text("👑 **请选择要切换进入的目标群组：**", reply_markup=kb)
+        await callback.message.edit_text(
+            markdown_to_telegram_html("👑 **请选择要切换进入的目标群组：**"),
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
     await callback.answer()
 
 
@@ -171,19 +176,33 @@ async def cb_cancel_proxy_chat(callback: CallbackQuery) -> None:
 async def _load_proxy_context(
     session_factory: SessionFactory,
     target_chat_id: int,
-    timezone_str: str,
+    fallback_timezone: str,
+    fallback_title: str,
+    fallback_prompt: str | None,
     chat_repo: ChatRepository = default_chat_repo,
-) -> tuple[ResolvedLLMConfig | None, list[dict[str, str]], str | None]:
-    """短只读事务：解析目标群按群 LLM 配置并构建工作记忆。"""
+) -> tuple[ResolvedLLMConfig | None, list[dict[str, str]], str, str, str | None, str | None]:
+    """短只读事务：实时读取最新群配置（时区、标题、生效人设）、解析按群 LLM 配置并构建工作记忆。"""
+    live_tz = fallback_timezone
+    live_title = fallback_title
+    live_prompt = fallback_prompt
     async with session_factory() as session:
+        chat_rec = await chat_repo.get_chat(session, target_chat_id)
+        if chat_rec is not None and isinstance(getattr(chat_rec, "chat_id", None), int):
+            raw_tz = getattr(chat_rec, "timezone", None)
+            if isinstance(raw_tz, str) and raw_tz.strip():
+                live_tz = raw_tz
+            raw_title = getattr(chat_rec, "title", None)
+            if isinstance(raw_title, str) and raw_title.strip():
+                live_title = raw_title
+            live_prompt = resolve_effective_system_prompt(chat_rec)
         try:
             llm_cfg = await resolve_chat_llm_config(session, target_chat_id, chat_repo)
         except LLMConfigError as exc:
-            return None, [], f"⚠️ {exc}"
+            return None, [], live_tz, live_title, live_prompt, f"⚠️ {exc}"
         recent_context = await memory_service.build_working_memory(
-            session=session, chat_id=target_chat_id, timezone_str=timezone_str
+            session=session, chat_id=target_chat_id, timezone_str=live_tz
         )
-    return llm_cfg, recent_context, None
+    return llm_cfg, recent_context, live_tz, live_title, live_prompt, None
 
 
 async def _handle_proxy_turn_error(
@@ -309,8 +328,22 @@ async def handle_proxy_chat_message(
     if user_query is None:
         return
     timezone_str = data.get("timezone", "Asia/Shanghai")
-    llm_cfg, recent_context, err_text = await _load_proxy_context(
-        session_factory, target_chat_id, timezone_str, chat_repo=chat_repo,
+    fallback_title = data.get("target_chat_title", "群聊")
+    fallback_prompt = data.get("custom_prompt")
+    (
+        llm_cfg,
+        recent_context,
+        live_tz,
+        live_title,
+        live_prompt,
+        err_text,
+    ) = await _load_proxy_context(
+        session_factory,
+        target_chat_id,
+        timezone_str,
+        fallback_title,
+        fallback_prompt,
+        chat_repo=chat_repo,
     )
     if err_text or llm_cfg is None:
         if err_text:
@@ -320,7 +353,7 @@ async def handle_proxy_chat_message(
     try:
         await _execute_proxy_turn(
             message, bot, session_factory, llm_cfg, target_chat_id,
-            data.get("target_chat_title", "群聊"), timezone_str, data.get("custom_prompt"),
+            live_title, live_tz, live_prompt,
             user_query, image_data_url, recent_context, llm_repo=llm_repo,
         )
     finally:

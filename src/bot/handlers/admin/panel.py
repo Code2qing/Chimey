@@ -151,10 +151,10 @@ async def cb_chat_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _refresh_chat_menu(
+    if await _refresh_chat_menu(
         callback, session_factory, chat_id, chat_repo, redis_client
-    )
-    await callback.answer()
+    ):
+        await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:basic:"), SuperAdminFilter())
@@ -171,8 +171,8 @@ async def cb_basic_settings(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo, bot_repo)
-    await callback.answer()
+    if await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo, bot_repo):
+        await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:toggle_active:"), SuperAdminFilter())
