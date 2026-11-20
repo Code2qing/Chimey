@@ -20,7 +20,6 @@ BANTER_SYSTEM_INSTRUCTION = (
     "   - 拒绝刻薄与攻击：严禁人身攻击、粗口谩骂，严禁杠精挑刺，严禁无营养的附和（如‘哈哈确实’、‘+1’）；\n"
     "3. 工具赋能：你可以根据需要自主调用所有群记忆、检索与统计工具寻找趣味素材（如立誓名场面、历史言论趣味对照）；如果你认为当前上下文已经足够精彩，也可以直接针对现场气氛即兴接梗，无需调用工具。"
 )
-UTILITY_BUFFER_PREFIXES = ("路过", "看大家", "冒个泡", "翻了下")
 
 
 @dataclass(slots=True)
@@ -223,23 +222,6 @@ def build_proactive_generation_prompts(
         user_prompt = _build_banter_user_prompt(speaker, text, sub_type, target_reply_id)
         return sys_prompt, user_prompt
     return None
-
-
-def format_utility_reply(reply_content: str) -> str:
-    """为实用解答补充礼貌缓冲前缀，同时保留 AgentChatResponse 属性。"""
-    if not reply_content or any(reply_content.startswith(p) for p in UTILITY_BUFFER_PREFIXES):
-        return reply_content
-    prefixed = f"路过补充一下：\n{reply_content}"
-    if hasattr(reply_content, "usage_records"):
-        return reply_content.__class__(
-            prefixed,
-            total_credits=getattr(reply_content, "total_credits", 0.0),
-            prompt_tokens=getattr(reply_content, "prompt_tokens", 0),
-            cached_tokens=getattr(reply_content, "cached_tokens", 0),
-            completion_tokens=getattr(reply_content, "completion_tokens", 0),
-            usage_records=list(getattr(reply_content, "usage_records", []) or []),
-        )
-    return prefixed
 
 
 def build_scorer_kwargs(
