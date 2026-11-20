@@ -1,4 +1,4 @@
-"""主动讨论配置：开关、介入模式、高级配置项、负反馈重置。"""
+"""主动讨论配置：统一中心面板、开关、介入模式、参数配置与负反馈重置。"""
 
 import redis.asyncio as aioredis
 from aiogram import F
@@ -23,9 +23,76 @@ from .consts import (
     PROACTIVE_MODES,
     QUIET_HOURS_RE,
 )
-from .keyboards import _build_cfgmenu_keyboard, _build_flowctl_keyboard, _refresh_chat_menu
+from .group_keyboards import (
+    _build_flowctl_keyboard,
+    _build_proactive_center_keyboard,
+    _render_flowctl_text,
+    _render_proactive_center_text,
+)
 from .providers import handle_llm_hub_input
+from .stats import fetch_proactive_runtime_stats
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
+
+
+async def _load_proactive_center_parts(
+    session_factory: SessionFactory,
+    chat_id: int,
+    repo: ChatRepository,
+    redis_client: aioredis.Redis | None = None,
+) -> tuple:
+    """读取群配置与 Redis 主动讨论实时指标，返回 (chat, 文本, 键盘)。"""
+    async with session_factory() as session:
+        chat = await repo.get_chat(session, chat_id)
+    if not chat:
+        return None, None, None
+    try:
+        r = redis_client or get_redis_client()
+        runtime_stats = await fetch_proactive_runtime_stats(chat, chat_id, r)
+    except Exception:
+        runtime_stats = None
+    is_penalty = bool(runtime_stats["is_penalty"]) if runtime_stats else False
+    return (
+        chat,
+        _render_proactive_center_text(chat, runtime_stats=runtime_stats),
+        _build_proactive_center_keyboard(chat, is_penalty=is_penalty),
+    )
+
+
+async def _refresh_proactive_center(
+    callback: CallbackQuery,
+    session_factory: SessionFactory,
+    chat_id: int,
+    repo: ChatRepository,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """原地刷新「📣 主动讨论中心」子面板。"""
+    chat, text, kb = await _load_proactive_center_parts(
+        session_factory, chat_id, repo, redis_client
+    )
+    if not chat:
+        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+        return
+    await _edit_panel(callback, text, kb)
+
+
+@admin_router.callback_query(F.data.startswith("adm:promenu:"), SuperAdminFilter())
+async def cb_proactive_center(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    chat_repo: ChatRepository = default_chat_repo,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
+    """进入「📣 主动讨论中心」二级子面板。"""
+    await state.clear()
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    await _refresh_proactive_center(
+        callback, session_factory, chat_id, chat_repo, redis_client
+    )
+    await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:pro_toggle:"), SuperAdminFilter())
@@ -60,7 +127,7 @@ async def cb_proactive_toggle(
         await ProactiveStateManager(r).clear_penalty_and_negative_feedbacks(chat_id)
 
     await callback.answer("🟢 主动讨论已开启" if new_enabled else "🔴 主动讨论已关闭")
-    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)
+    await _refresh_proactive_center(callback, session_factory, chat_id, chat_repo, r)
 
 
 @admin_router.callback_query(F.data.startswith("adm:pmode:"), SuperAdminFilter())
@@ -86,7 +153,7 @@ async def cb_proactive_mode(
     )
 
     await callback.answer(f"介入模式已设为：{PROACTIVE_MODES[mode]}")
-    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, r)
+    await _refresh_proactive_center(callback, session_factory, chat_id, chat_repo, r)
 
 
 @admin_router.callback_query(F.data.startswith("adm:cfgmenu:"), SuperAdminFilter())
@@ -95,19 +162,16 @@ async def cb_advanced_config_menu(
     state: FSMContext,
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
+    redis_client: aioredis.Redis | None = None,
 ) -> None:
+    """兼容旧回调 `adm:cfgmenu:`：直接打开合并后的「📣 主动讨论中心」。"""
     await state.clear()
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
-    if not chat:
-        return
-    await _edit_panel(
-        callback,
-        "🔧 **主动讨论高级配置**\n\n点击配置项后直接发送新值，发送 /cancel 可取消：",
-        _build_cfgmenu_keyboard(chat, chat_id),
+    await _refresh_proactive_center(
+        callback, session_factory, chat_id, chat_repo, redis_client
     )
     await callback.answer()
 
@@ -138,11 +202,11 @@ async def cb_advanced_config_input(
     await state.update_data(panel_chat_id=chat_id, config_key=key)
     await _edit_panel(
         callback,
-        f"🔧 **{label}**\n\n当前值：`{current if current is not None else '未设置'}`\n\n"
+        f"📣 **{label}**\n\n当前值：`{current if current is not None else '未设置'}`\n\n"
         f"{hint}\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:cfgmenu:{chat_id}")]
+                [InlineKeyboardButton(text="🔙 返回主动讨论中心", callback_data=f"adm:promenu:{chat_id}")]
             ]
         ),
     )
@@ -215,17 +279,31 @@ async def _persist_config_value(
 
 
 async def _send_updated_config_menu(
-    bot, chat_id_to_reply: int, target_chat_id: int, scope: str, session_factory: SessionFactory, repo: ChatRepository
+    bot,
+    chat_id_to_reply: int,
+    target_chat_id: int,
+    scope: str,
+    session_factory: SessionFactory,
+    repo: ChatRepository,
+    redis_client: aioredis.Redis | None = None,
 ) -> None:
-    async with session_factory() as session:
-        chat = await repo.get_chat(session, target_chat_id)
-    if not chat:
-        return
-    menu_title = "🚦 **问答流控配置**" if scope == "agent_flow" else "🔧 **主动讨论高级配置**"
-    menu_keyboard = _build_flowctl_keyboard(chat, target_chat_id) if scope == "agent_flow" else _build_cfgmenu_keyboard(chat, target_chat_id)
+    """文本输入保存成功后发送完整更新后的流控或主动讨论中心面板。"""
+    if scope == "agent_flow":
+        async with session_factory() as session:
+            chat = await repo.get_chat(session, target_chat_id)
+        if not chat:
+            return
+        menu_text = _render_flowctl_text(chat)
+        menu_keyboard = _build_flowctl_keyboard(chat, target_chat_id)
+    else:
+        chat, menu_text, menu_keyboard = await _load_proactive_center_parts(
+            session_factory, target_chat_id, repo, redis_client
+        )
+        if not chat:
+            return
     await bot.send_message(
         chat_id=chat_id_to_reply,
-        text=markdown_to_telegram_html(menu_title),
+        text=markdown_to_telegram_html(menu_text),
         parse_mode="HTML",
         reply_markup=menu_keyboard,
     )
@@ -269,7 +347,9 @@ async def handle_config_value_input(
     await state.clear()
     display = parsed if parsed is not None else "已清除"
     await safe_send_message(bot, message.chat.id, f"✅ **{label}** 已更新为 `{display}`。")
-    await _send_updated_config_menu(bot, message.chat.id, chat_id, scope, session_factory, chat_repo)
+    await _send_updated_config_menu(
+        bot, message.chat.id, chat_id, scope, session_factory, chat_repo, redis_client
+    )
 
 
 @admin_router.callback_query(F.data.startswith("adm:reset_neg:"), SuperAdminFilter())
@@ -293,11 +373,4 @@ async def cb_reset_negative_feedback(
     await ProactiveStateManager(r).clear_penalty_and_negative_feedbacks(chat_id)
 
     await callback.answer("负反馈计数与惩罚静默已重置")
-    async with session_factory() as session:
-        chat = await chat_repo.get_chat(session, chat_id)
-    if chat:
-        await _edit_panel(
-            callback,
-            "🔧 **主动讨论高级配置**",
-            _build_cfgmenu_keyboard(chat, chat_id),
-        )
+    await _refresh_proactive_center(callback, session_factory, chat_id, chat_repo, r)

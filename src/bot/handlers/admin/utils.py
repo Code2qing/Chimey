@@ -1,5 +1,8 @@
 """管理员面板通用小工具。"""
 
+from collections.abc import Sequence
+from typing import Any
+
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -87,3 +90,41 @@ async def _get_chat_or_alert(
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return None
     return chat
+
+
+def _grid_buttons(
+    buttons: Sequence[InlineKeyboardButton], cols: int = 2
+) -> list[list[InlineKeyboardButton]]:
+    """将扁平按钮列表按每行 cols 个切分为二维键盘行。"""
+    return [list(buttons[i : i + cols]) for i in range(0, len(buttons), cols)]
+
+
+def _paginate_items(
+    items: Sequence[Any], page: int, page_size: int
+) -> tuple[list[Any], int, int]:
+    """按页码切片序列，返回 (当前页条目, 修正后页码, 总页数)。"""
+    total_pages = max(1, (len(items) + page_size - 1) // page_size)
+    cur_page = max(0, min(page, total_pages - 1))
+    start = cur_page * page_size
+    return list(items[start : start + page_size]), cur_page, total_pages
+
+
+def _build_pagination_row(
+    cur_page: int, total_pages: int, cb_prefix: str
+) -> list[InlineKeyboardButton]:
+    """构建通用分页导航行；仅 1 页时返回空列表。"""
+    if total_pages <= 1:
+        return []
+    row: list[InlineKeyboardButton] = []
+    if cur_page > 0:
+        row.append(
+            InlineKeyboardButton(text="⬅️ 上一页", callback_data=f"{cb_prefix}:{cur_page - 1}")
+        )
+    row.append(
+        InlineKeyboardButton(text=f"{cur_page + 1} / {total_pages}", callback_data="adm:noop")
+    )
+    if cur_page + 1 < total_pages:
+        row.append(
+            InlineKeyboardButton(text="➡️ 下一页", callback_data=f"{cb_prefix}:{cur_page + 1}")
+        )
+    return row

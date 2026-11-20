@@ -1,0 +1,243 @@
+"""群组二级子面板（基础设置、时区、人设、主动讨论中心、问答流控）的文本与键盘渲染。"""
+
+from typing import Any
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from src.services.billing import format_limit_amount
+
+from .consts import (
+    ADVANCED_CONFIG_ITEMS,
+    AGENT_FLOW_CONTROL_ITEMS,
+    PROACTIVE_MODES,
+    TZ_PRESETS,
+)
+from .utils import _grid_buttons
+
+_ADV_UNITS = {
+    "cooldown_utility": "s",
+    "cooldown_banter": "s",
+    "min_message_gap": "条",
+    "max_daily_banter": "次",
+}
+
+
+def _normalize_bot_id(chat: Any) -> int | None:
+    raw = getattr(chat, "bot_id", None)
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _render_basic_settings_text(chat: Any, bot_label: str | None = None) -> str:
+    """渲染「⚙️ 基础设置」子面板文本。"""
+    bot_id = _normalize_bot_id(chat)
+    bot_disp = bot_label or (f"ID {bot_id}" if bot_id else "未指定（首个自动绑定）")
+    source_desc = "Bot API（仅群内 @/实时消息）" if chat.ingestion_source == "bot" else "Userbot（全量群消息）"
+    return (
+        f"⚙️ **基础设置**\n"
+        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+        f"- **群组时区**：`{chat.timezone}`\n"
+        f"- **消息导入源**：`{chat.ingestion_source}`（{source_desc}）\n"
+        f"- **负责 Bot**：`{bot_disp}`\n\n"
+        "点击下方按钮切换或修改对应环境配置。"
+    )
+
+
+def _build_basic_settings_keyboard(
+    chat: Any, bot_label: str | None = None
+) -> InlineKeyboardMarkup:
+    """构建「⚙️ 基础设置」子面板内联键盘。"""
+    cid = chat.chat_id
+    bot_id = _normalize_bot_id(chat)
+    bot_short = bot_label or (str(bot_id) if bot_id else "自动绑定")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"🌍 时区：{chat.timezone}",
+                    callback_data=f"adm:tzmenu:{cid}",
+                ),
+                InlineKeyboardButton(
+                    text=f"📥 导入源：{chat.ingestion_source}",
+                    callback_data=f"adm:toggle_source:{cid}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"🤖 负责 Bot：{bot_short}",
+                    callback_data=f"adm:cbot_menu:{cid}",
+                )
+            ],
+            [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{cid}")],
+        ]
+    )
+
+
+def _build_tzmenu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    """构建两列排布的群组时区选择键盘。"""
+    preset_btns = [
+        InlineKeyboardButton(text=tz, callback_data=f"adm:settz:{chat_id}:{tz}")
+        for tz in TZ_PRESETS
+    ]
+    rows = _grid_buttons(preset_btns, cols=2)
+    rows.append([InlineKeyboardButton(text="✏️ 自定义输入…", callback_data=f"adm:tzcustom:{chat_id}")])
+    rows.append([InlineKeyboardButton(text="🔙 返回基础设置", callback_data=f"adm:basic:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _render_prompt_menu_text(chat: Any) -> str:
+    """渲染「🎭 人设配置」子面板文本。"""
+    raw = (chat.system_prompt or "").strip()
+    if len(raw) > 500:
+        preview = f"{raw[:500]}…（共 {len(raw)} 字）"
+    else:
+        preview = raw
+    return (
+        f"🎭 **群组人设配置**\n"
+        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+        f"当前自定义人设：\n> {preview}\n\n"
+        "可修改人设文本，或清除后恢复系统默认人设。"
+    )
+
+
+def _build_prompt_menu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    """构建「🎭 人设配置」子面板键盘。"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✏️ 修改人设", callback_data=f"adm:prompt:{chat_id}"),
+                InlineKeyboardButton(text="🗑️ 清除人设", callback_data=f"adm:prompt_clear:{chat_id}"),
+            ],
+            [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")],
+        ]
+    )
+
+
+def _render_proactive_center_text(
+    chat: Any, runtime_stats: dict[str, Any] | None = None
+) -> str:
+    """渲染整合开关、策略参数与实时状态指标的「📣 主动讨论中心」文本。"""
+    mode_label = PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)
+    status_line = f"🟢 已开启（{mode_label}）" if chat.proactive_enabled else "🔴 已关闭"
+    lines = [
+        f"📣 **主动讨论中心**\n**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n",
+        f"- **当前状态**：{status_line}",
+        f"- **冷却时间**：实用 `{chat.proactive_cooldown_utility}s` ｜ 幽默 `{chat.proactive_cooldown_banter}s`",
+        f"- **触发门槛**：间隔 ≥ `{chat.proactive_min_message_gap}` 条 ｜ 幽默上限 `{chat.proactive_max_daily_banter}` 次/天",
+        f"- **免打扰时段**：`{chat.proactive_quiet_hours or '未设置'}`",
+        f"- **累计负反馈**：`{chat.proactive_negative_feedback_count}` 次",
+    ]
+    if runtime_stats is not None:
+        u_stat = f"⏳冷却中({runtime_stats['remain_u']}s)" if runtime_stats["in_cd_u"] else "✅就绪"
+        b_stat = f"⏳冷却中({runtime_stats['remain_b']}s)" if runtime_stats["in_cd_b"] else "✅就绪"
+        penalty_str = "⚠️ 惩罚静默中" if runtime_stats["is_penalty"] else "正常"
+        lines.extend(
+            [
+                "",
+                "📈 **实时活跃度指标**：",
+                f"- 冷却状态：实用 {u_stat} ｜ 幽默 {b_stat}",
+                f"- 距上次发言：`{runtime_stats['msg_counter']}/{chat.proactive_min_message_gap}` 条 ｜ 惩罚：{penalty_str}",
+                f"- 近 2 分钟热度：`{runtime_stats['v_msgs']}` 条消息 / `{runtime_stats['v_users']}` 位群友",
+            ]
+        )
+    lines.append("\n点击下方参数按钮可修改数值，发送 /cancel 可取消输入。")
+    return "\n".join(lines)
+
+
+def _format_adv_btn_text(key: str, label: str, current: Any) -> str:
+    if key == "quiet_hours":
+        return f"🌙 {label}：{current or '未设置'}"
+    unit = _ADV_UNITS.get(key, "")
+    val = f"{current}{unit}" if current is not None else "未设置"
+    return f"{label}：{val}"
+
+
+def _build_proactive_center_keyboard(
+    chat: Any, is_penalty: bool = False
+) -> InlineKeyboardMarkup:
+    """构建「📣 主动讨论中心」条件渲染与两列参数键盘。"""
+    cid = chat.chat_id
+    toggle_text = "📣 状态：🟢 已开启" if chat.proactive_enabled else "📣 状态：🔴 已关闭"
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(text=toggle_text, callback_data=f"adm:pro_toggle:{cid}"),
+            InlineKeyboardButton(text="🔄 刷新状态", callback_data=f"adm:promenu:{cid}"),
+        ]
+    ]
+    if chat.proactive_enabled:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{'✅ ' if chat.proactive_mode == m else ''}{label}",
+                    callback_data=f"adm:pmode:{cid}:{m}",
+                )
+                for m, label in PROACTIVE_MODES.items()
+            ]
+        )
+    adv_btns = [
+        InlineKeyboardButton(
+            text=_format_adv_btn_text(key, label, getattr(chat, db_field, None)),
+            callback_data=f"adm:cfg:{cid}:{key}",
+        )
+        for key, (db_field, label, _hint) in ADVANCED_CONFIG_ITEMS.items()
+        if key != "quiet_hours"
+    ]
+    rows.extend(_grid_buttons(adv_btns, cols=2))
+
+    quiet_val = getattr(chat, ADVANCED_CONFIG_ITEMS["quiet_hours"][0], None)
+    last_param_row = [
+        InlineKeyboardButton(
+            text=_format_adv_btn_text("quiet_hours", "免打扰", quiet_val),
+            callback_data=f"adm:cfg:{cid}:quiet_hours",
+        )
+    ]
+    neg_count = getattr(chat, "proactive_negative_feedback_count", 0) or 0
+    if neg_count > 0 or is_penalty:
+        last_param_row.append(
+            InlineKeyboardButton(
+                text=f"🧹 重置负反馈 ({neg_count})",
+                callback_data=f"adm:reset_neg:{cid}",
+            )
+        )
+    rows.append(last_param_row)
+    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{cid}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _format_flow_btn_text(key: str, label: str, current: Any) -> str:
+    if key == "daily_limit" and current is not None:
+        disp = format_limit_amount(float(current))
+    else:
+        disp = str(current) if current is not None else "未设置"
+    return f"{label}：{disp}"
+
+
+def _build_flowctl_keyboard(chat: Any, chat_id: int) -> InlineKeyboardMarkup:
+    """构建两列网格排布的 Agent 问答流控配置菜单。"""
+    btns = [
+        InlineKeyboardButton(
+            text=_format_flow_btn_text(key, label, getattr(chat, db_field, None)),
+            callback_data=f"adm:flow:{chat_id}:{key}",
+        )
+        for key, (db_field, label, _hint) in AGENT_FLOW_CONTROL_ITEMS.items()
+    ]
+    rows = _grid_buttons(btns, cols=2)
+    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _render_flowctl_text(chat: Any) -> str:
+    """渲染 Agent 问答流控配置详情文本。"""
+    count = getattr(chat, "agent_user_rate_limit_count", 5)
+    window = getattr(chat, "agent_user_rate_limit_window", 600)
+    daily_disp = format_limit_amount(float(getattr(chat, "agent_daily_limit", 1000.0) or 0.0))
+    q_limit = getattr(chat, "agent_daily_question_limit", 200)
+    if not isinstance(q_limit, int) or isinstance(q_limit, bool):
+        q_limit = 200
+    return (
+        "🚦 **问答流控配置**\n\n"
+        f"- **并发问答数**：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
+        f"- **每日 Credits 限额**：`{daily_disp}`（按群时区每日 00:00 重置；准入预检拦截超额请求）\n"
+        f"- **每日问答次数上限**：`{q_limit}`（按群时区每日 00:00 重置；Credits 之外的次数保底）\n"
+        f"- **个人频次上限 / 个人时间窗口**：`{count}` 次 / `{window}` 秒（单人滑动时间窗口）\n\n"
+        "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
+    )

@@ -1131,3 +1131,22 @@ async def test_handle_agent_chat_routes_distinct_per_chat_configs(fake_redis, en
     cfg2 = mock_run_agent.call_args_list[1].kwargs["llm_config"]
     assert cfg1.model == "openai/deepseek-chat" and cfg1.is_custom is False
     assert cfg2.model == "openai/deepseek-reasoner" and cfg2.is_custom is True and cfg2.reasoning_effort == "high"
+
+
+@pytest.mark.asyncio
+async def test_slot_model_picker_pagination(enc_key):
+    """超过 8 个模型时模型点选列表自动分页。"""
+    prov = _make_provider()
+    models = [_make_model(mid=i + 1, provider=prov) for i in range(10)]
+    l_repo = AsyncMock()
+    l_repo.list_models.return_value = models
+    l_repo.get_binding.return_value = None
+
+    cb_p2 = _make_cb("adm:llmslot:-100123:main:1")
+    await cb_llm_slot_picker(cb_p2, AsyncMock(), FakeSessionFactory(), llm_repository=l_repo)
+    kb = cb_p2.message.edit_text.call_args.kwargs["reply_markup"]
+    cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "adm:llmbind:-100123:main:9" in cbs
+    assert "adm:llmbind:-100123:main:10" in cbs
+    assert "adm:llmbind:-100123:main:1" not in cbs
+    assert "adm:llmslot:-100123:main:0" in cbs

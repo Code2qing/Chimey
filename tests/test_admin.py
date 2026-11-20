@@ -15,6 +15,7 @@ from src.bot.handlers.admin.entry import (
 )
 from src.bot.handlers.admin.keyboards import _render_chat_menu_text
 from src.bot.handlers.admin.panel import (
+    cb_basic_settings,
     cb_chat_menu,
     cb_panel_groups,
     cb_panel_proxy_entry,
@@ -23,7 +24,12 @@ from src.bot.handlers.admin.panel import (
     cb_toggle_source,
 )
 from src.bot.handlers.admin.proactive import _parse_config_value, handle_config_value_input
-from src.bot.handlers.admin.prompt import cb_prompt_clear, cb_prompt_input, handle_prompt_input
+from src.bot.handlers.admin.prompt import (
+    cb_prompt_clear,
+    cb_prompt_input,
+    cb_prompt_menu,
+    handle_prompt_input,
+)
 from src.bot.handlers.admin.proxy import cb_select_proxy_chat, handle_proxy_chat_message
 from src.bot.handlers.admin.timezone import (
     cb_set_timezone,
@@ -93,16 +99,17 @@ async def test_cmd_admin_start_shows_panel(mock_bot):
 
     await cmd_admin_start(message, mock_state)
 
-    # 打开控制台即清理残留状态
+    # 打开控制台即清理残留状态，并只发送一条统一主面板消息
     mock_state.clear.assert_called_once()
-    # 第一条是面板说明，第二条带内联键盘
-    assert mock_bot.send_message.call_count == 2
+    assert mock_bot.send_message.call_count == 1
     first_text = mock_bot.send_message.call_args_list[0].kwargs["text"]
     assert "超级管理员控制台" in first_text
-    kb = mock_bot.send_message.call_args_list[1].kwargs["reply_markup"]
+    kb = mock_bot.send_message.call_args_list[0].kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "adm:groups" in callbacks
     assert "adm:proxy" in callbacks
+    assert "adm:bots" in callbacks
+    assert "adm:llmhub" in callbacks
 
 
 @pytest.mark.asyncio
@@ -224,15 +231,78 @@ async def test_cb_chat_menu_renders_summary(monkeypatch, fake_redis):
     assert "1/2" in text and "5/60" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:toggle_active:-100456" in callbacks
-    assert "adm:tzmenu:-100456" in callbacks
-    assert "adm:toggle_source:-100456" in callbacks
-    assert "adm:prompt:-100456" in callbacks
-    assert "adm:pro_toggle:-100456" in callbacks
-    assert "adm:pmode:-100456:all" in callbacks
-    assert "adm:cfgmenu:-100456" in callbacks
-    assert "adm:pstats:-100456" in callbacks
-    assert "adm:stats:-100456" not in callbacks  # 记忆统计按钮已移除，信息并入面板
+    assert callbacks == [
+        "adm:toggle_active:-100456",
+        "proxy_chat:-100456",
+        "adm:prompt:-100456",
+        "adm:llmmenu:-100456",
+        "adm:promenu:-100456",
+        "adm:flowmenu:-100456",
+        "adm:basic:-100456",
+        "adm:groups",
+    ]
+    assert "adm:tzmenu:-100456" not in callbacks
+    assert "adm:pmode:-100456:all" not in callbacks
+    assert "adm:stats:-100456" not in callbacks
+
+
+@pytest.mark.asyncio
+async def test_cb_panel_groups_filter_and_pagination():
+    chats = [make_chat(chat_id=-1000 - i, title=f"群{i}", is_active=(i < 7)) for i in range(8)]
+    mock_repo = AsyncMock()
+    mock_repo.list_all_chats.return_value = chats
+
+    # 第 2 页（共 2 页：6 + 2）
+    cb_page2 = make_callback("adm:groups:all:1")
+    await cb_panel_groups(cb_page2, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
+    kb2 = cb_page2.message.edit_text.call_args.kwargs["reply_markup"]
+    cbs2 = [b.callback_data for row in kb2.inline_keyboard for b in row]
+    assert "adm:menu:-1006" in cbs2
+    assert "adm:menu:-1007" in cbs2
+    assert "adm:menu:-1000" not in cbs2
+    assert "adm:groups:all:0" in cbs2  # 上一页
+
+    # 筛选仅已停用（只有第 7 个群）
+    cb_inact = make_callback("adm:groups:inactive:0")
+    await cb_panel_groups(cb_inact, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
+    kb_inact = cb_inact.message.edit_text.call_args.kwargs["reply_markup"]
+    cbs_inact = [b.callback_data for row in kb_inact.inline_keyboard for b in row]
+    assert "adm:menu:-1007" in cbs_inact
+    assert "adm:menu:-1000" not in cbs_inact
+
+
+@pytest.mark.asyncio
+async def test_cb_basic_settings_and_prompt_menu():
+    chat = make_chat(system_prompt="自定义人设文本")
+    chat.bot_id = None
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = chat
+
+    cb_basic = make_callback("adm:basic:-100456")
+    await cb_basic_settings(cb_basic, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
+    basic_text = cb_basic.message.edit_text.call_args.args[0]
+    assert "基础设置" in basic_text
+    basic_cbs = [
+        b.callback_data
+        for row in cb_basic.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    ]
+    assert "adm:tzmenu:-100456" in basic_cbs
+    assert "adm:toggle_source:-100456" in basic_cbs
+    assert "adm:cbot_menu:-100456" in basic_cbs
+    assert "adm:menu:-100456" in basic_cbs
+
+    cb_pm = make_callback("adm:promptmenu:-100456")
+    await cb_prompt_menu(cb_pm, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
+    pm_text = cb_pm.message.edit_text.call_args.args[0]
+    assert "自定义人设文本" in pm_text
+    pm_cbs = [
+        b.callback_data
+        for row in cb_pm.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    ]
+    assert "adm:prompt:-100456" in pm_cbs
+    assert "adm:prompt_clear:-100456" in pm_cbs
 
 
 def test_render_chat_menu_text_daily_limit_zero_shows_disabled():

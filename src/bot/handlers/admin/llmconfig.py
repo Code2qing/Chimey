@@ -75,11 +75,15 @@ async def cb_llm_slot_picker(
     session_factory: SessionFactory,
     llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
-    """打开某角色槽位 (main / scorer / vision) 的模型点选列表"""
+    """打开某角色槽位 (main / scorer / vision) 的模型点选列表（支持分页）"""
     await state.clear()
-    parts = callback.data.split(":", 3)
+    parts = callback.data.split(":", 4)
     chat_id = _parse_cb_chat_id(callback.data)
     slot = parts[3] if len(parts) > 3 else None
+    try:
+        page = max(0, int(parts[4])) if len(parts) > 4 else 0
+    except ValueError:
+        page = 0
     if chat_id is None or slot not in LLM_SLOT_LABELS:
         await callback.answer("参数解析失败", show_alert=True)
         return
@@ -95,7 +99,7 @@ async def cb_llm_slot_picker(
     current_id = getattr(binding, f"{slot}_model_id", None) if binding else None
     scope_name = "全局默认" if chat_id == GLOBAL_CONFIG_CHAT_ID else f"群组 `{chat_id}`"
     label = LLM_SLOT_LABELS[slot]
-    kb = _build_slot_model_picker_keyboard(chat_id, slot, models, current_id)
+    kb = _build_slot_model_picker_keyboard(chat_id, slot, models, current_id, page=page)
     await _edit_panel(
         callback,
         f"🎯 **选择{label}**（{scope_name}）\n\n请从下方已注册的模型中点选：",

@@ -168,7 +168,7 @@ async def test_admin_chat_bot_menu_and_set(fake_redis):
     cb_set = make_callback("adm:cbot_set:-1001234:1002")
     with patch("src.bot.handlers.admin.bots.set_chat_assigned_bot_id", new=AsyncMock()) as mock_set:
         with patch(
-            "src.bot.handlers.admin.bots._refresh_chat_menu", new=AsyncMock()
+            "src.bot.handlers.admin.bots._refresh_basic_settings", new=AsyncMock()
         ) as mock_refresh:
             await cb_admin_chat_bot_set(
                 cb_set, fake_factory, chat_repository=c_repo, redis_client=fake_redis

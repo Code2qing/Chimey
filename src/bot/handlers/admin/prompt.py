@@ -13,8 +13,41 @@ from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 
-from .keyboards import _build_chat_menu_keyboard, _get_chat_menu_parts, _refresh_chat_menu
+from .group_keyboards import _build_prompt_menu_keyboard, _render_prompt_menu_text
+from .keyboards import _build_chat_menu_keyboard, _get_chat_menu_bundle, _refresh_chat_menu
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
+
+
+@admin_router.callback_query(F.data.startswith("adm:promptmenu:"), SuperAdminFilter())
+async def cb_prompt_menu(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    chat_repo: ChatRepository = default_chat_repo,
+) -> None:
+    """打开「🎭 人设配置」二级子面板（查看当前人设、修改或清除）。"""
+    await state.clear()
+    chat_id = _parse_cb_chat_id(callback.data)
+    if chat_id is None:
+        await callback.answer("参数解析失败", show_alert=True)
+        return
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
+    if not chat:
+        return
+    if not chat.system_prompt:
+        await _edit_panel(
+            callback,
+            f"🎭 **群组人设配置**\n**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n当前为系统默认人设（未自定义）。",
+            InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="✏️ 设置人设", callback_data=f"adm:prompt:{chat_id}")],
+                    [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")],
+                ]
+            ),
+        )
+    else:
+        await _edit_panel(callback, _render_prompt_menu_text(chat), _build_prompt_menu_keyboard(chat_id))
+    await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("adm:prompt:"), SuperAdminFilter())
@@ -41,12 +74,13 @@ async def cb_prompt_input(
         if chat.system_prompt
         else "\n\n当前为默认人设（未自定义）。"
     )
+    back_cb = f"adm:promptmenu:{chat_id}" if chat.system_prompt else f"adm:menu:{chat_id}"
     await _edit_panel(
         callback,
         f"✏️ **设置群组人设**{current}\n\n请直接发送新的人设文本。\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:menu:{chat_id}")]
+                [InlineKeyboardButton(text="🔙 返回", callback_data=back_cb)]
             ]
         ),
     )
@@ -82,13 +116,15 @@ async def _reply_prompt_updated(
     redis_client: aioredis.Redis | None,
 ) -> None:
     await safe_send_message(bot, reply_chat_id, f"✅ 群组 `{chat_id}` 的人设已更新。")
-    chat, menu_text = await _get_chat_menu_parts(session_factory, chat_id, repo, redis_client)
+    chat, menu_text, llm_model = await _get_chat_menu_bundle(
+        session_factory, chat_id, repo, redis_client
+    )
     if chat:
         await bot.send_message(
             chat_id=reply_chat_id,
             text=markdown_to_telegram_html(menu_text),
             parse_mode="HTML",
-            reply_markup=_build_chat_menu_keyboard(chat),
+            reply_markup=_build_chat_menu_keyboard(chat, llm_model=llm_model),
         )
 
 
