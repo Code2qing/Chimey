@@ -196,13 +196,13 @@ class ProactiveStateManager:
         """只读门禁检查（惩罚、冷却、退避冷静期、消息密度、幽默日限额），不占用互斥锁。"""
         # 1. 惩罚检查
         if await self.is_in_penalty(chat_id):
-            logger.info("群组 %s 处于负反馈惩罚静默期，拦截主动交互", chat_id)
+            logger.debug("群组 %s 处于负反馈惩罚静默期，拦截主动交互", chat_id)
             return False
 
         # 2. 冷却检查 (基于时间戳比对，修改冷却配置后即时生效)
         in_cooldown, remaining = await self.is_in_cooldown(chat_id, track, cooldown_seconds)
         if in_cooldown:
-            logger.info(
+            logger.debug(
                 "群组 %s 轨道 %s 处于冷却中 (剩余 %ds / 门槛 %ds)，拦截主动交互",
                 chat_id, track, remaining, cooldown_seconds
             )
@@ -211,7 +211,7 @@ class ProactiveStateManager:
         # 3. 退避冷静期检查（意图决策被拒与主 LLM 生成失败共用同一键）
         rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
         if await self.redis.exists(rejection_key):
-            logger.info("群组 %s 轨道 %s 处于退避冷静期 (key: %s)，跳过本轮处理", chat_id, track, rejection_key)
+            logger.debug("群组 %s 轨道 %s 处于退避冷静期 (key: %s)，跳过本轮处理", chat_id, track, rejection_key)
             return False
 
         # 4. 消息密度检查
@@ -219,7 +219,7 @@ class ProactiveStateManager:
         msg_count_raw = await self.redis.get(counter_key)
         msg_count = int(msg_count_raw) if msg_count_raw else 0
         if msg_count < min_message_gap:
-            logger.info(
+            logger.debug(
                 "群组 %s 轨道 %s 发言间隔未达标: 当前真实消息仅 %d 条 (需满足至少 %d 条)",
                 chat_id, track, msg_count, min_message_gap
             )
@@ -233,7 +233,7 @@ class ProactiveStateManager:
             daily_raw = await self.redis.get(daily_key)
             daily_count = int(daily_raw) if daily_raw else 0
             if daily_count >= max_daily_banter:
-                logger.info(
+                logger.debug(
                     "群组 %s 今日幽默插话已达上限: %d/%d 次 (时区: %s, 日期: %s)",
                     chat_id, daily_count, max_daily_banter, timezone_str, today_str
                 )

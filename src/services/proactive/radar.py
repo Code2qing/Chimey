@@ -18,6 +18,15 @@ class RadarScanResult:
     sub_type: str | None = None  # "utility" 或 "hot_velocity"
     delay_seconds: float = 0.0
     reason: str = ""
+    source: str | None = None  # "regex" / "system_one" / "hot_velocity"
+    score_prob: float | None = None
+
+
+def _preview_text(text: str, limit: int = 50) -> str:
+    single_line = " ".join(text.splitlines()).strip()
+    if len(single_line) <= limit:
+        return single_line
+    return f"{single_line[:limit]}..."
 
 
 # 合并后的实用求助与历史记忆寻踪默认正则（可通过环境变量覆盖）
@@ -125,20 +134,54 @@ class ProactiveRadar:
             return False
         return self.is_eligible_message(text, is_bot=False, is_invocation=False)
 
+    @staticmethod
+    def _log_system_one_outcome(
+        chat_id: int | None,
+        message_id: int | None,
+        cleaned_text: str,
+        decision: Any,
+    ) -> None:
+        latency_str = f"{decision.latency_ms:.1f}ms" if decision.latency_ms is not None else "n/a"
+        verdict = "判定命中" if decision.matched else "判定放行"
+        logger.info(
+            "Stage 1 [system_one] %s (chat=%s, message_id=%s, choice=%s, p=%.3f, "
+            "route=%s, abstain=%s, outbound=%s, latency=%s): text=%r",
+            verdict,
+            chat_id,
+            message_id,
+            decision.choice,
+            decision.utility_prob,
+            decision.route,
+            decision.abstain,
+            decision.outbound,
+            latency_str,
+            _preview_text(cleaned_text),
+        )
+
     async def _scan_utility(
         self,
         cleaned_text: str,
         speaker: str,
         recent_messages: list[str] | None,
+        *,
+        chat_id: int | None = None,
+        message_id: int | None = None,
     ) -> RadarScanResult | None:
         """Track A: 先走合并正则快轨；未命中再可选调用 Vega/Jev `/v1/systemone` 做语义兜底。"""
         if self.utility_pattern.search(cleaned_text):
+            logger.info(
+                "Stage 1 [regex] 命中实用求助 (chat=%s, message_id=%s): text=%r",
+                chat_id,
+                message_id,
+                _preview_text(cleaned_text),
+            )
             return RadarScanResult(
                 matched=True,
                 track="utility",
                 sub_type="utility",
                 delay_seconds=self.utility_delay_seconds,
                 reason="命中实用求助与记忆检索正则",
+                source="regex",
             )
         if not self.system_one_client or not self.system_one_client.is_configured:
             return None
@@ -147,15 +190,20 @@ class ProactiveRadar:
             text=cleaned_text,
             recent_messages=recent_messages,
         )
-        if decision and decision.matched:
-            return RadarScanResult(
-                matched=True,
-                track="utility",
-                sub_type="utility",
-                delay_seconds=self.utility_delay_seconds,
-                reason=f"System-One 语义识别为实用求助 (p={decision.utility_prob:.2f})",
-            )
-        return None
+        if decision is None:
+            return None
+        self._log_system_one_outcome(chat_id, message_id, cleaned_text, decision)
+        if not decision.matched:
+            return None
+        return RadarScanResult(
+            matched=True,
+            track="utility",
+            sub_type="utility",
+            delay_seconds=self.utility_delay_seconds,
+            reason=f"System-One 语义识别为实用求助 (p={decision.utility_prob:.2f})",
+            source="system_one",
+            score_prob=decision.utility_prob,
+        )
 
     async def _scan_hot_velocity(self, chat_id: int) -> RadarScanResult | None:
         """Track B: 基于 Redis 滑动窗口检查群聊热度突增。"""
@@ -167,12 +215,19 @@ class ProactiveRadar:
             msg_count >= self.velocity_msg_threshold
             and user_count >= self.velocity_user_threshold
         ):
+            logger.info(
+                "Stage 1 [hot_velocity] 命中群聊热度突增 (chat=%s, msg=%d, users=%d)",
+                chat_id,
+                msg_count,
+                user_count,
+            )
             return RadarScanResult(
                 matched=True,
                 track="banter",
                 sub_type="hot_velocity",
                 delay_seconds=self.banter_delay_seconds,
                 reason=f"群聊热度突增 ({msg_count}条消息/{user_count}人参与)",
+                source="hot_velocity",
             )
         return None
 
@@ -189,7 +244,7 @@ class ProactiveRadar:
         speaker: str = "群友",
     ) -> RadarScanResult:
         """扫描输入消息并结合群聊热度指标，返回雷达命中结果"""
-        _ = (message_id, user_id)
+        _ = user_id
         cleaned_text = text.strip()
         utility_enabled = proactive_mode in ("all", "utility_only") and (
             True if allow_utility is None else allow_utility
@@ -199,7 +254,13 @@ class ProactiveRadar:
         )
 
         if utility_enabled:
-            utility_hit = await self._scan_utility(cleaned_text, speaker, recent_messages)
+            utility_hit = await self._scan_utility(
+                cleaned_text,
+                speaker,
+                recent_messages,
+                chat_id=chat_id,
+                message_id=message_id,
+            )
             if utility_hit is not None:
                 return utility_hit
 

@@ -52,6 +52,28 @@ from src.workers.proactive_stream import ProactiveStreamEvaluator
 logger = logging.getLogger("memoflow.proactive.worker")
 
 
+def _build_proactive_media_meta(
+    parsed: ProactiveTaskMeta,
+    decision_label: str,
+    target_reply_id: int | None,
+) -> dict[str, Any]:
+    """构造持久化到 `messages.media_meta` 的主动发言溯源标签（无需变更数据库表结构）。"""
+    meta: dict[str, Any] = {
+        "is_proactive": True,
+        "proactive_track": parsed.track,
+        "proactive_sub_type": parsed.sub_type,
+        "proactive_decision": decision_label,
+        "proactive_target_message_id": parsed.message_id,
+    }
+    if parsed.stage1_source:
+        meta["proactive_trigger"] = parsed.stage1_source
+    if parsed.stage1_prob is not None:
+        meta["proactive_stage1_prob"] = round(parsed.stage1_prob, 4)
+    if target_reply_id is not None:
+        meta["proactive_reply_to_message_id"] = target_reply_id
+    return meta
+
+
 class ProactiveWorker:
     """AI 自助加入群聊讨论后台守护进程 (Stage 2 迟滞复检 + Stage 3 LLM决策 + Stage 4 执行与闭环)"""
 
@@ -191,15 +213,29 @@ class ProactiveWorker:
             await self._log_proactive_usage(
                 parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_scorer", [s_usage]
             )
+        stage1_src = parsed.stage1_source or "unknown"
+        stage1_prob = f"{parsed.stage1_prob:.3f}" if parsed.stage1_prob is not None else "n/a"
         if decision.should_intervene:
             logger.info(
-                "🎯 群组 %s 主动交互决策通过: %s (置信度: %.2f, 原因: %s) message_id=%s",
-                parsed.chat_id, decision.decision, decision.confidence, decision.reason, parsed.message_id,
+                "🎯 群组 %s 主动交互决策通过: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
+                parsed.chat_id,
+                decision.decision,
+                decision.confidence,
+                stage1_src,
+                stage1_prob,
+                decision.reason,
+                parsed.message_id,
             )
             return decision
         logger.info(
-            "群组 %s 主动交互决策未达介入阈值: %s (置信度: %.2f, 原因: %s) message_id=%s",
-            parsed.chat_id, decision.decision, decision.confidence, decision.reason, parsed.message_id,
+            "群组 %s 主动交互决策未达介入阈值: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
+            parsed.chat_id,
+            decision.decision,
+            decision.confidence,
+            stage1_src,
+            stage1_prob,
+            decision.reason,
+            parsed.message_id,
         )
         rejection_cd = getattr(settings, "PROACTIVE_REJECTION_COOLDOWN_SECONDS", 300)
         await self.state.set_rejection_cooldown(chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=rejection_cd)
@@ -277,6 +313,7 @@ class ProactiveWorker:
         await self.state.set_intervention_cooldown(
             chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=cfg.cooldown_sec, timezone_str=cfg.timezone_str
         )
+        proactive_meta = _build_proactive_media_meta(parsed, decision_label, target_reply_id)
         source_chunks = split_message_text(resolved_text)
         for idx, s_msg in enumerate(sent_messages[: len(source_chunks)]):
             try:
@@ -287,6 +324,7 @@ class ProactiveWorker:
                     reply_to_message_id=target_reply_id if idx == 0 else None,
                     text_override=source_chunks[idx],
                     bot_id=sender_bot.id,
+                    media_meta_extra=proactive_meta,
                 )
             except Exception as exc:
                 # 回推失败仅记日志：消息已发出、冷却已占，不再让异常上抛导致任务半残
