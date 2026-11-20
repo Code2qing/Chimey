@@ -29,7 +29,9 @@ async def test_setup_bot_commands_success():
     # 1. 验证群组命令
     call_group = bot.set_my_commands.call_args_list[0]
     assert isinstance(call_group.kwargs["scope"], BotCommandScopeAllGroupChats)
-    assert any(cmd.command == "ask" for cmd in call_group.kwargs["commands"])
+    group_cmds = {cmd.command for cmd in call_group.kwargs["commands"]}
+    assert "ask" in group_cmds
+    assert "persona" in group_cmds
 
     # 2. 验证普通私聊命令
     call_private = bot.set_my_commands.call_args_list[1]

@@ -5,6 +5,7 @@ from typing import Any
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.services.billing import format_limit_amount
+from src.services.persona import format_prompt_preview, resolve_chat_persona
 
 from .consts import (
     ADVANCED_CONFIG_ITEMS,
@@ -85,31 +86,57 @@ def _build_tzmenu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
 
 
 def _render_prompt_menu_text(chat: Any) -> str:
-    """渲染「🎭 人设配置」子面板文本。"""
-    raw = (chat.system_prompt or "").strip()
-    if len(raw) > 500:
-        preview = f"{raw[:500]}…（共 {len(raw)} 字）"
-    else:
-        preview = raw
+    """渲染「🎭 人设配置」子面板文本（支持系统默认 / 预设人设 / 手动自定义三态）。"""
+    state = resolve_chat_persona(chat)
+    header = f"🎭 **群组人设配置**\n**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
+    if state.mode == "custom" and state.prompt:
+        preview = format_prompt_preview(state.prompt)
+        return (
+            f"{header}"
+            f"- **当前模式**：手动自定义人设（群内 `/persona` 已锁定不可覆盖）\n\n"
+            f"当前人设内容：\n> {preview}\n\n"
+            "可切换为预设人设、修改手动文本，或恢复系统默认人设。"
+        )
+    if state.mode == "preset" and state.preset_name and state.prompt:
+        preview = format_prompt_preview(state.prompt)
+        desc_line = f"- **对外简介**：{state.preset_description}\n" if state.preset_description else ""
+        return (
+            f"{header}"
+            f"- **当前模式**：预设人设「**{state.preset_name}**」（动态同步）\n"
+            f"{desc_line}\n"
+            f"当前生效提示词：\n> {preview}\n\n"
+            "可更换其他预设、改为手动输入，或恢复系统默认人设。"
+        )
     return (
-        f"🎭 **群组人设配置**\n"
-        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
-        f"当前自定义人设：\n> {preview}\n\n"
-        "可修改人设文本，或清除后恢复系统默认人设。"
+        f"{header}"
+        "- **当前模式**：系统默认人设（未自定义，未绑定预设）\n\n"
+        "可为本群指定预设人设，或手动输入专属人设文本。"
     )
 
 
-def _build_prompt_menu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+def _build_prompt_menu_keyboard(chat: Any) -> InlineKeyboardMarkup:
     """构建「🎭 人设配置」子面板键盘。"""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="✏️ 修改人设", callback_data=f"adm:prompt:{chat_id}"),
-                InlineKeyboardButton(text="🗑️ 清除人设", callback_data=f"adm:prompt_clear:{chat_id}"),
-            ],
-            [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")],
+    chat_id = chat if isinstance(chat, int) else chat.chat_id
+    state = resolve_chat_persona(None if isinstance(chat, int) else chat)
+    edit_label = "✏️ 修改手动人设" if state.mode == "custom" else "✏️ 手动输入人设"
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="🎭 选择预设人设", callback_data=f"adm:prompt_presets:{chat_id}:0"
+            ),
+            InlineKeyboardButton(text=edit_label, callback_data=f"adm:prompt:{chat_id}"),
         ]
-    )
+    ]
+    if isinstance(chat, int) or state.mode != "default":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🗑️ 恢复默认人设", callback_data=f"adm:prompt_clear:{chat_id}"
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _render_proactive_center_text(

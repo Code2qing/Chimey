@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.config import settings
+from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import is_in_quiet_hours
 
 logger = logging.getLogger("memoflow.proactive.worker")
@@ -112,7 +113,7 @@ def build_chat_config_if_eligible(
     return PreparedChatConfig(
         chat_title=chat.title,
         timezone_str=chat.timezone,
-        custom_system_prompt=chat.system_prompt,
+        custom_system_prompt=resolve_effective_system_prompt(chat),
         cooldown_sec=cooldown_sec,
         min_msg_gap=raw_gap if raw_gap is not None else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP,
         max_daily_banter=raw_banter if raw_banter is not None else settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER,

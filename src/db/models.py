@@ -73,6 +73,23 @@ class BotAccount(Base):
     )
 
 
+class PersonaPreset(Base):
+    """全局预设人设模板表（超管私聊控制台统一维护，支持群组动态引用绑定）"""
+
+    __tablename__ = "persona_presets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    chats: Mapped[list["Chat"]] = relationship(back_populates="persona_preset")
+
+
 class Chat(Base):
     """群组配置与元数据表"""
 
@@ -84,6 +101,9 @@ class Chat(Base):
     )  # 归属的主服务 Bot ID
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    persona_preset_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("persona_presets.id", ondelete="SET NULL"), nullable=True
+    )  # 绑定的预设人设 ID（与 system_prompt 互斥）
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
     ingestion_source: Mapped[str] = mapped_column(
         String(16), default="bot", nullable=False
@@ -114,6 +134,7 @@ class Chat(Base):
     )
 
     bot_account: Mapped["BotAccount | None"] = relationship(back_populates="chats")
+    persona_preset: Mapped["PersonaPreset | None"] = relationship(back_populates="chats")
     messages: Mapped[list["Message"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"
     )
@@ -121,7 +142,10 @@ class Chat(Base):
         back_populates="chat", cascade="all, delete-orphan"
     )
 
-    __table_args__ = (Index("idx_chats_bot_id", "bot_id"),)
+    __table_args__ = (
+        Index("idx_chats_bot_id", "bot_id"),
+        Index("idx_chats_persona_preset_id", "persona_preset_id"),
+    )
 
 
 class LLMProvider(Base):

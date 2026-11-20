@@ -41,6 +41,7 @@ async def setup_bot_commands(bot: Bot) -> None:
         await bot.set_my_commands(
             commands=[
                 BotCommand(command="ask", description="向 AI 提问或检索群聊记忆"),
+                BotCommand(command="persona", description="查看或切换本群预设人设"),
             ],
             scope=BotCommandScopeAllGroupChats(),
         )

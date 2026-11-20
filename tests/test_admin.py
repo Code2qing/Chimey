@@ -110,6 +110,7 @@ async def test_cmd_admin_start_shows_panel(mock_bot):
     assert "adm:proxy" in callbacks
     assert "adm:bots" in callbacks
     assert "adm:llmhub" in callbacks
+    assert "adm:personas:0" in callbacks
 
 
 @pytest.mark.asyncio
@@ -234,7 +235,7 @@ async def test_cb_chat_menu_renders_summary(monkeypatch, fake_redis):
     assert callbacks == [
         "adm:toggle_active:-100456",
         "proxy_chat:-100456",
-        "adm:prompt:-100456",
+        "adm:promptmenu:-100456",
         "adm:llmmenu:-100456",
         "adm:promenu:-100456",
         "adm:flowmenu:-100456",

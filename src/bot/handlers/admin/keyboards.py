@@ -15,6 +15,11 @@ from src.db.repositories import bot_repo as default_bot_repo
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 from src.services.billing import format_credit_amount, format_limit_amount
+from src.services.persona import (
+    format_persona_summary_label,
+    resolve_chat_persona,
+    truncate_label,
+)
 
 from .consts import PROACTIVE_MODES
 from .group_keyboards import (
@@ -55,7 +60,7 @@ _PROACTIVE_SHORT_LABELS = {"all": "全", "utility_only": "实用", "banter_only"
 
 
 def _build_root_keyboard() -> InlineKeyboardMarkup:
-    """构建 2×2 网格排布的控制台首页键盘。"""
+    """构建控制台首页键盘。"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -65,6 +70,9 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="🤖 机器人管理", callback_data="adm:bots"),
                 InlineKeyboardButton(text="🌐 模型与供应商", callback_data="adm:llmhub"),
+            ],
+            [
+                InlineKeyboardButton(text="🎭 预设人设", callback_data="adm:personas:0"),
             ],
         ]
     )
@@ -86,7 +94,8 @@ def _render_root_text(
         "📋 **群组管理**：群组启停、人设、主动讨论、流控与 LLM\n"
         "💬 **代理对话**：在私聊中代入指定群组记忆问答\n"
         "🤖 **机器人管理**：多 Bot 实例状态与在线纳管\n"
-        "🌐 **模型与供应商**：供应商密钥、模型单价与全局默认\n\n"
+        "🌐 **模型与供应商**：供应商密钥、模型单价与全局默认\n"
+        "🎭 **预设人设**：维护全局人设模板，支持群组复用与群管切换\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 
@@ -181,7 +190,7 @@ def _render_chat_menu_text(
 ) -> str:
     """渲染群组设置面板正文摘要（汇总所有核心配置与实时指标）。"""
     active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
-    prompt_tag = "已自定义" if chat.system_prompt else "默认"
+    prompt_tag = format_persona_summary_label(chat)
     proactive_tag = (
         f"🟢 开启（{PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)}）"
         if chat.proactive_enabled
@@ -283,10 +292,14 @@ def _build_chat_menu_keyboard(chat, llm_model: str | None = None) -> InlineKeybo
     """构建精简后的群组设置首页键盘（5 行、8 按钮，低频项下沉至二级子面板）。"""
     cid = chat.chat_id
     active_btn = "🟢 运行中（停用）" if chat.is_active else "🔴 已停用（启用）"
-    if chat.system_prompt:
-        prompt_btn = InlineKeyboardButton(text="🎭 人设：已自定义", callback_data=f"adm:promptmenu:{cid}")
+    persona_state = resolve_chat_persona(chat)
+    if persona_state.mode == "custom":
+        prompt_btn_text = "🎭 人设：已自定义"
+    elif persona_state.mode == "preset" and persona_state.preset_name:
+        prompt_btn_text = f"🎭 人设：{truncate_label(persona_state.preset_name, 10)}"
     else:
-        prompt_btn = InlineKeyboardButton(text="🎭 设置人设", callback_data=f"adm:prompt:{cid}")
+        prompt_btn_text = "🎭 人设：默认"
+    prompt_btn = InlineKeyboardButton(text=prompt_btn_text, callback_data=f"adm:promptmenu:{cid}")
     llm_btn_text = "🧠 LLM：按群" if llm_model else "🧠 LLM：全局默认"
     if chat.proactive_enabled:
         short_mode = _PROACTIVE_SHORT_LABELS.get(chat.proactive_mode, "开")
