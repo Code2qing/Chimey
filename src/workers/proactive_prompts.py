@@ -36,6 +36,8 @@ class ProactiveTaskMeta:
     sub_type: str
     reply_to_parent_id: int | None
     trigger_dt: datetime
+    stage1_source: str | None = None
+    stage1_prob: float | None = None
 
     @property
     def is_hot_velocity(self) -> bool:
@@ -58,6 +60,11 @@ class PreparedChatConfig:
 def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
     """解析 Redis 队列任务字典为强类型标量。"""
     trigger_ts = float(task.get("trigger_time", 0.0))
+    raw_prob = task.get("stage1_prob")
+    try:
+        stage1_prob = float(raw_prob) if raw_prob is not None else None
+    except (TypeError, ValueError):
+        stage1_prob = None
     return ProactiveTaskMeta(
         chat_id=int(task["chat_id"]),
         message_id=int(task["message_id"]),
@@ -68,6 +75,8 @@ def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
         sub_type=task.get("sub_type", "utility"),
         reply_to_parent_id=task.get("reply_to_parent_id"),
         trigger_dt=datetime.fromtimestamp(trigger_ts, tz=UTC),
+        stage1_source=task.get("stage1_source"),
+        stage1_prob=stage1_prob,
     )
 
 

@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 import redis.asyncio as aioredis
 from aiogram.types import Message as TgMessage
@@ -39,6 +40,7 @@ class IngestionService:
         text_override: str | None = None,
         bot_id: int | None = None,
         is_invocation: bool = False,
+        media_meta_extra: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """提取消息并极速推入 Redis Stream 缓冲总线 (<1ms)"""
         payload = extract_message_payload(
@@ -48,6 +50,11 @@ class IngestionService:
             payload["text"] = text_override
         if reply_to_message_id is not None and not payload["reply_to_message_id"]:
             payload["reply_to_message_id"] = str(reply_to_message_id)
+        if media_meta_extra:
+            existing_meta = payload.get("media_meta")
+            merged_meta = dict(existing_meta) if isinstance(existing_meta, dict) else {}
+            merged_meta.update(media_meta_extra)
+            payload["media_meta"] = merged_meta
 
         stream_data = serialize_stream_payload(payload)
         target_stream = stream_key or self.stream_key
@@ -75,6 +82,7 @@ async def push_message_to_stream(
     text_override: str | None = None,
     bot_id: int | None = None,
     is_invocation: bool = False,
+    media_meta_extra: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """快捷推流函数，直接复用 IngestionService 逻辑"""
     return await default_ingestion_service.push_message_to_stream(
@@ -86,4 +94,5 @@ async def push_message_to_stream(
         text_override=text_override,
         bot_id=bot_id,
         is_invocation=is_invocation,
+        media_meta_extra=media_meta_extra,
     )

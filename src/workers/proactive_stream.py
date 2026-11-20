@@ -184,6 +184,8 @@ class ProactiveStreamEvaluator:
         snap: ChatProactiveSnapshot,
         scan_res: Any,
     ) -> None:
+        stage1_source = getattr(scan_res, "source", None)
+        stage1_prob = getattr(scan_res, "score_prob", None)
         payload = {
             "bot_id": meta.bot_id or snap.bot_id,
             "chat_id": meta.chat_id,
@@ -194,6 +196,8 @@ class ProactiveStreamEvaluator:
             "reply_to_parent_id": meta.reply_to_parent_id,
             "track": scan_res.track,
             "sub_type": scan_res.sub_type,
+            "stage1_source": stage1_source,
+            "stage1_prob": stage1_prob,
             "trigger_time": time.time(),
         }
         task_id = f"{meta.chat_id}:{meta.message_id}:{scan_res.track}"
@@ -204,6 +208,15 @@ class ProactiveStreamEvaluator:
         )
         if scan_res.track == "utility":
             await self.state.mark_utility_pending(meta.chat_id, scan_res.delay_seconds)
+        logger.info(
+            "Stage 1 入队延迟复检 (chat=%s, message_id=%s, track=%s, source=%s, p1=%s, delay=%.1fs)",
+            meta.chat_id,
+            meta.message_id,
+            scan_res.track,
+            stage1_source,
+            f"{stage1_prob:.3f}" if stage1_prob is not None else "n/a",
+            scan_res.delay_seconds,
+        )
 
     async def _append_context_if_worthy(self, meta: _StreamMessageMeta) -> None:
         if self._is_stale_message(meta):

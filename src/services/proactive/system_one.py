@@ -1,6 +1,7 @@
 """Stage 1 外部 System-One 语义评估客户端（兼容 Vega Sidecar 与标准 TypeSafe Jev `/v1/systemone` 协议）。"""
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +41,7 @@ class SystemOneDecision:
     route: str | None = None
     abstain: bool | None = None
     outbound: bool | None = None
+    latency_ms: float | None = None
 
 
 def normalize_system_one_endpoint(raw_url: str) -> str:
@@ -181,12 +183,30 @@ class SystemOneClient:
             "state": build_stage1_state(speaker, text, recent_messages),
             "questions": STAGE1_UTILITY_QUESTIONS,
         }
+        start_t = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(endpoint, json=payload, headers=self._build_headers())
                 resp.raise_for_status()
                 data = resp.json()
-            return parse_system_one_response(data, self.threshold)
         except Exception as exc:
-            logger.warning("Stage 1 System-One 调用失败 (%s)，本条消息降级跳过语义兜底: %s", endpoint, exc)
+            logger.warning("Stage 1 System-One 调用失败 (%s): %s", endpoint, exc)
             return None
+
+        latency_ms = round((time.perf_counter() - start_t) * 1000, 1)
+        decision = parse_system_one_response(data, self.threshold)
+        if decision is None:
+            logger.warning("Stage 1 System-One 响应缺少有效 intent 字段 (%s): keys=%s", endpoint, list(data.keys()) if isinstance(data, dict) else type(data).__name__)
+            return None
+        decision.latency_ms = latency_ms
+        logger.debug(
+            "Stage 1 System-One 响应 (latency=%.1fms, matched=%s, choice=%s, p=%.3f, route=%s, abstain=%s, outbound=%s)",
+            latency_ms,
+            decision.matched,
+            decision.choice,
+            decision.utility_prob,
+            decision.route,
+            decision.abstain,
+            decision.outbound,
+        )
+        return decision

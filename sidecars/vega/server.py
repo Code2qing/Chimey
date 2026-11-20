@@ -5,11 +5,16 @@
 """
 
 import asyncio
+import json
+import logging
 import os
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -23,6 +28,21 @@ from protocol import (
 from pydantic import BaseModel
 
 _WARMUP_STATE = "预热测试消息：请问这个报错怎么排查？"
+
+
+def _setup_logger() -> logging.Logger:
+    log = logging.getLogger("vega.sidecar")
+    if not log.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        log.addHandler(handler)
+        log.propagate = False
+    raw_level = os.environ.get("VEGA_LOG_LEVEL", "INFO").strip().upper()
+    log.setLevel(getattr(logging, raw_level, logging.INFO))
+    return log
+
+
+logger = _setup_logger()
 
 
 @dataclass
@@ -115,12 +135,80 @@ def _load_runtime() -> tuple[Any, Any, str]:
         )
         if verify:
             _verify_policy_reader(policy)
-        print(f"Loaded vegaml policy from {policy_dir}: verified={policy.verified}")
+        logger.info("Loaded vegaml policy from %s: verified=%s", policy_dir, policy.verified)
         return policy.model, policy, "policy"
 
     model = vegaml.load(model_spec, **load_kw)
-    print(f"Loaded vegaml zero-shot model: {model}")
+    logger.info("Loaded vegaml zero-shot model: %s", model)
     return model, None, "zero-shot"
+
+
+def _extract_target_preview(state: Any, limit: int = 60) -> str:
+    text = str(state or "").strip()
+    marker = "[待判断消息]\n"
+    if marker in text:
+        text = text.split(marker)[-1]
+    single_line = " ".join(text.splitlines()).strip()
+    if len(single_line) <= limit:
+        return single_line
+    return f"{single_line[:limit]}..."
+
+
+def _log_system_one_decision(
+    req_state: Any,
+    formatted: dict[str, Any],
+    raw_result: dict[str, Any],
+    latency_ms: float,
+) -> None:
+    answers = formatted.get("answers") or {}
+    first_ans = next(iter(answers.values()), {}) if isinstance(answers, dict) else {}
+    if not isinstance(first_ans, dict):
+        first_ans = {}
+    tokens = (formatted.get("usage") or {}).get("input_tokens")
+    logger.info(
+        "[systemone] mode=%s model=%s latency=%.1fms tokens=%s choice=%s probs=%s "
+        "readout=%s route=%s abstain=%s outbound=%s target=%r",
+        _runtime.mode,
+        formatted.get("model"),
+        latency_ms,
+        tokens,
+        first_ans.get("choice"),
+        first_ans.get("probabilities"),
+        first_ans.get("x_vega_readout"),
+        first_ans.get("x_vega_route"),
+        first_ans.get("x_vega_abstain"),
+        first_ans.get("x_vega_outbound"),
+        _extract_target_preview(req_state),
+    )
+    _append_answer_log(req_state, raw_result, formatted, latency_ms)
+
+
+def _append_answer_log(
+    req_state: Any,
+    raw_result: dict[str, Any],
+    formatted: dict[str, Any],
+    latency_ms: float,
+) -> None:
+    raw_path = os.environ.get("VEGA_ANSWER_LOG_PATH", "").strip()
+    if not raw_path:
+        return
+    record = {
+        "ts": datetime.now(UTC).isoformat(),
+        "mode": _runtime.mode,
+        "model": formatted.get("model"),
+        "latency_ms": round(latency_ms, 2),
+        "n_tokens": raw_result.get("n_tokens"),
+        "state": req_state,
+        "answers": raw_result.get("answers"),
+        "formatted_answers": formatted.get("answers"),
+    }
+    try:
+        target = Path(raw_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as exc:
+        logger.warning("写入 Vega 推理审计日志失败 (%s): %s", raw_path, exc)
 
 
 def _run_decide(state: Any, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -202,18 +290,28 @@ async def systemone(
         raise HTTPException(status_code=503, detail="model not ready")
 
     loop = asyncio.get_running_loop()
+    start_t = time.perf_counter()
     try:
         async with _runtime.lock:
             raw_result = await loop.run_in_executor(
                 _infer_pool, _run_decide, req.state, req.questions
             )
     except (ValueError, RuntimeError) as exc:
+        logger.warning(
+            "[systemone] 推理异常 (mode=%s, target=%r): %s",
+            _runtime.mode,
+            _extract_target_preview(req.state),
+            exc,
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    latency_ms = (time.perf_counter() - start_t) * 1000.0
     strict = os.environ.get("VEGA_JEV_STRICT", "0").strip().lower() in ("1", "true", "yes")
-    return format_system_one_response(
+    formatted = format_system_one_response(
         raw_result,
         req.questions,
         req.model or DEFAULT_MODEL_NAME,
         strict=strict,
     )
+    _log_system_one_decision(req.state, formatted, raw_result, latency_ms)
+    return formatted

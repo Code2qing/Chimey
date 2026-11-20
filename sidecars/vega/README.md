@@ -195,6 +195,8 @@ docker run -d \
 | `VEGA_API_KEY` | `""` | HTTP 鉴权 | 可选 Bearer Token 鉴权密钥，留空不鉴权 |
 | `VEGA_JEV_STRICT` | `0` | HTTP 协议 | 设为 `1` 时剥离 `x_vega_*` 扩展字段，严格匹配 TypeSafe Jev 响应字段 |
 | `VEGA_WARMUP` | `1` | 服务启动 | 设为 `0` 可跳过启动期预热推理 |
+| `VEGA_LOG_LEVEL` | `INFO` | 观测日志 | Sidecar 推理日志级别（`DEBUG` / `INFO` / `WARNING`） |
+| `VEGA_ANSWER_LOG_PATH` | `""` | 审计与漂移监控 | 可选 JSONL 审计日志输出路径（留空不落盘，可用于后续漂移检查与灰区抽检） |
 
 ---
 
