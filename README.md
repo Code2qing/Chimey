@@ -16,7 +16,7 @@ Memoflow (忆流) 是一套具备**精准时空感知**、**结构化动作统�
 | **碎片化与高 Token 浪费** | 群聊“哈哈”、“+1”交错，单条逐个 Embedding 极度浪费且后台 LLM 摘要开销巨大 | **纯规则分块 + 单次整块 Embedding**：后台 `ChunkerWorker` 双触发（静默 5 分钟且 $\ge 8$ 条，或满 25 条）规则打包，**彻底移除后台 LLM 摘要接口，零后台闲置 Token 浪费**。 |
 | **远期回复盖楼断层** | 回复数天前的消息时，普通截取最近消息会丢失上下文 | **递归 Reply 树（PostgreSQL CTE）**：利用递归公用表表达式单次 SQL 向上回溯最多 5 层引用树，完整还原讨论因果。 |
 | **多模态富媒体断层** | 图片、文档、语音在历史检索中丢失；发图提问无法识别 | **全模态元数据归一化 + 多模态看图理解**：富媒体信息归一化记录；支持 **Direct 直连**（原生多模态模型）与 **Adapter 双模型转写**两类视觉模式，图片长边智能缩放与超时熔断防爆。 |
-| **群聊冷场与生硬插话** | 机器人要么完全被动等待呼叫，要么频繁无意义刷屏引起反感 | **双轨 AI 主动搭话系统 (Proactive Engagement)**：由 `ProactiveStreamEvaluator` 从入库热路径异步解耦执行 Stage 0+1 评估，支持**实用求助合并正则 + 可选 TypeSafe Jev `/v1/systemone` 语义兜底（可接入官方 Jev、自建 `sidecars/vega` 或任意兼容服务）+ 热度突增雷达**，经延迟防抢答复检与强打分模型裁决后接入；主动发言会在 `messages.media_meta` 持久化溯源标记，配合**免打扰时段**与**负反馈自适应静默惩罚**。 |
+| **群聊冷场与生硬插话** | 机器人要么完全被动等待呼叫，要么频繁无意义刷屏引起反感 | **双轨 AI 主动搭话系统 (Proactive Engagement)**：由 `ProactiveStreamEvaluator` 从入库热路径异步解耦执行 Stage 0+1 评估，支持**实用求助合并正则 + 可选 TypeSafe Jev `/v1/systemone` 语义兜底（可接入官方 Jev、自建 [`sidecars/vega`](sidecars/vega/README.md) 或任意兼容服务）+ 热度突增雷达**，经延迟防抢答复检与强打分模型裁决后接入；主动发言会在 `messages.media_meta` 持久化溯源标记，配合**免打扰时段**与**负反馈自适应静默惩罚**。 |
 | **外部时效知识盲区** | 历史记录未涵盖的新闻时事、技术文档与外部事实无法回答 | **网络搜索工具集成 (Web Search)**：Agent 内置 `web_search` 工具能力，支持 **Tavily** 高质量搜索与 **DuckDuckGo** 免费搜索自适应降级，并在 Prompt 沙箱内安全整合外部检索结果。 |
 | **历史记忆无法直达定位** | 检索回答了历史事实，但群员无法快速定位到原始消息现场 | **Telegram 原生消息深链 (Deep Link)**：全程保留并追踪不可变 `message_id`，回答中生成的 `(msg:ID)` 占位符自动解析为 Telegram 原生可点击的公有/私有超级群跳转链接。 |
 | **群员频繁更改昵称/账号** | 改名或更换 @handle 后历史发言全断，搜索不到且统计被割裂 | **不可变 `user_id` 实体消歧 + 历史别名池**：自动追踪维护 `users` 历史别名库；`dialogue_chunks` 固化不可变 `participant_user_ids` 配合 GIN 索引硬过滤，Prompt 注入实体映射，100% 穿透改名并消灭归因混淆。 |
@@ -114,7 +114,7 @@ memoflow/
 ├── scripts/                       # 运维与数据维护工具
 │   ├── import_history_json.py     # Telegram 导出的 JSON 聊天记录全量落库/切片工具 (支持断点续传)
 │   ├── refresh_chunks_raw_content.py # 存量会话分块格式轻量就地刷新脚本 (免重跑 Embedding)
-│   ├── build_vega_stage1_dataset.py # Stage 1 离线抽样、教师标注与分层时序切分入口（评测 / Vega 微调通用）
+│   ├── build_vega_stage1_dataset.py # Vega Stage 1 (sidecars/vega) 离线抽样、教师标注与分层时序切分入口
 │   └── vega_dataset_*.py          # 分时间片抽样、过滤分桶与切分辅助模块
 ├── sidecars/vega/                 # 可选的本地自建 /v1/systemone Sidecar 实现之一（基于 vegaml, Python 3.12）
 │   ├── server.py                  # FastAPI /v1/systemone 推理服务与审计日志
@@ -455,9 +455,9 @@ uv run python scripts/refresh_chunks_raw_content.py --dry-run
 uv run python scripts/refresh_chunks_raw_content.py
 ```
 
-### 3. Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+### 3. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
 
-如需从存量 `messages` 表抽取边界样本，用于**任意 `/v1/systemone` 兼容服务（Jev / 同类小模型）的离线评测**，或用于训练/校准可选自建的 `sidecars/vega`（详情及 Sidecar 启动见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
+专用于从存量 `messages` 表抽取边界样本，生成适配 [`sidecars/vega/fit.py`](sidecars/vega/fit.py) 的训练/校准/留出验证集（Sidecar 启动、拟合与调优详情见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
 
 ```bash
 # 1. 分时间片分层抽样候选集 (data/vega_stage1/candidates.jsonl)
