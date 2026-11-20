@@ -29,7 +29,7 @@ from .keyboards import (
     _build_assign_bot_keyboard,
     _build_bot_detail_keyboard,
     _build_bots_keyboard,
-    _refresh_chat_menu,
+    _refresh_basic_settings,
 )
 from .utils import _edit_panel, _parse_cb_chat_id
 
@@ -235,6 +235,7 @@ async def cb_admin_chat_bot_set(
     session_factory: SessionFactory,
     chat_repository: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
+    bot_repository: BotRepository = default_bot_repo,
 ) -> None:
     """保存群组负责机器人的切换设置"""
     parts = (callback.data or "").split(":")
@@ -247,4 +248,6 @@ async def cb_admin_chat_bot_set(
     r = redis_client or get_redis_client()
     await set_chat_assigned_bot_id(r, session_factory, chat_id, bot_id, chat_repo=chat_repository)
     await callback.answer("负责 Bot 切换成功")
-    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repository, r)
+    await _refresh_basic_settings(
+        callback, session_factory, chat_id, chat_repository, bot_repository
+    )

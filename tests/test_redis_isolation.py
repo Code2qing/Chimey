@@ -71,39 +71,63 @@ async def test_conftest_blocks_real_redis_connect_and_provides_fakes(fake_redis)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("handler_name", "cb_data"),
+    ("handler_name", "cb_data", "expected_spy"),
     [
-        ("menu", "adm:menu:-100456"),
-        ("toggle_active", "adm:toggle_active:-100456"),
-        ("toggle_source", "adm:toggle_source:-100456"),
-        ("pro_toggle", "adm:pro_toggle:-100456"),
-        ("pmode", "adm:pmode:-100456:utility_only"),
-        ("settz", "adm:settz:-100456:UTC"),
-        ("prompt_clear", "adm:prompt_clear:-100456"),
+        ("menu", "adm:menu:-100456", "flow"),
+        ("toggle_active", "adm:toggle_active:-100456", "flow"),
+        ("toggle_source", "adm:toggle_source:-100456", None),
+        ("pro_toggle", "adm:pro_toggle:-100456", "proactive"),
+        ("pmode", "adm:pmode:-100456:utility_only", "proactive"),
+        ("settz", "adm:settz:-100456:UTC", "invalidate"),
+        ("prompt_clear", "adm:prompt_clear:-100456", "flow"),
     ],
 )
 async def test_callback_handlers_forward_redis_client_to_menu_stats(
-    monkeypatch, fake_redis, handler_name, cb_data
+    monkeypatch, fake_redis, handler_name, cb_data, expected_spy
 ):
     seen_clients = []
 
-    async def spy_stats(redis_client, chat_id, **kwargs):
-        seen_clients.append(redis_client)
+    async def spy_flow_stats(redis_client, chat_id, **kwargs):
+        seen_clients.append(("flow", redis_client))
         return {"sem_in_use": 0, "daily_used": 0.0, "daily_question_count": 0}
 
-    monkeypatch.setattr("src.bot.handlers.admin.keyboards.get_flow_control_stats", spy_stats)
+    async def spy_proactive_stats(chat, chat_id, redis_client):
+        seen_clients.append(("proactive", redis_client))
+        return {
+            "is_penalty": False, "in_cd_u": False, "remain_u": 0,
+            "in_cd_b": False, "remain_b": 0, "msg_counter": 0,
+            "v_msgs": 0, "v_users": 0,
+        }
+
+    async def spy_invalidate(redis_client, chat_id):
+        seen_clients.append(("invalidate", redis_client))
+
+    monkeypatch.setattr("src.bot.handlers.admin.keyboards.get_flow_control_stats", spy_flow_stats)
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.proactive.fetch_proactive_runtime_stats", spy_proactive_stats
+    )
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.timezone.invalidate_chat_proactive_config", spy_invalidate
+    )
     cb, factory, repo = _make_cb(cb_data), FakeSessionFactory(), _make_repo()
+    bot_repo = AsyncMock()
+    bot_repo.get_bot.return_value = SimpleNamespace(username="test_bot")
     dispatch = {
         "menu": lambda: cb_chat_menu(cb, AsyncMock(), factory, chat_repo=repo, redis_client=fake_redis),
         "toggle_active": lambda: cb_toggle_active(cb, factory, chat_repo=repo, redis_client=fake_redis),
-        "toggle_source": lambda: cb_toggle_source(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "toggle_source": lambda: cb_toggle_source(
+            cb, factory, chat_repo=repo, redis_client=fake_redis, bot_repo=bot_repo
+        ),
         "pro_toggle": lambda: cb_proactive_toggle(cb, factory, chat_repo=repo, redis_client=fake_redis),
         "pmode": lambda: cb_proactive_mode(cb, factory, chat_repo=repo, redis_client=fake_redis),
-        "settz": lambda: cb_set_timezone(cb, factory, chat_repo=repo, redis_client=fake_redis),
+        "settz": lambda: cb_set_timezone(
+            cb, factory, chat_repo=repo, redis_client=fake_redis, bot_repo=bot_repo
+        ),
         "prompt_clear": lambda: cb_prompt_clear(cb, factory, chat_repo=repo, redis_client=fake_redis),
     }
     await dispatch[handler_name]()
-    assert seen_clients == [fake_redis]
+    if expected_spy is not None:
+        assert seen_clients == [(expected_spy, fake_redis)]
     # M15：各 handler 的 Redis 缓存写必须落到注入的 fake_redis（而非全局/真实
     # client）；只读面板统计、不写状态缓存的 handler 则断言注入端无任何状态写入。
     expected_writes = {
@@ -128,22 +152,39 @@ async def test_input_and_bot_set_handlers_forward_redis_client(
     seen_clients = []
 
     async def spy_stats(redis_client, chat_id, **kwargs):
-        seen_clients.append(redis_client)
+        seen_clients.append(("flow", redis_client))
         return {"sem_in_use": 0, "daily_used": 0.0, "daily_question_count": 0}
 
+    async def spy_invalidate(redis_client, chat_id):
+        seen_clients.append(("invalidate", redis_client))
+
     monkeypatch.setattr("src.bot.handlers.admin.keyboards.get_flow_control_stats", spy_stats)
+    monkeypatch.setattr(
+        "src.bot.handlers.admin.timezone.invalidate_chat_proactive_config", spy_invalidate
+    )
     factory, repo, state = FakeSessionFactory(), _make_repo(), AsyncMock()
+    bot_repo = AsyncMock()
+    bot_repo.get_bot.return_value = SimpleNamespace(username="test_bot")
     state.get_data.return_value = {"panel_chat_id": -100456}
     await handle_custom_timezone_input(
-        _make_msg(mock_bot, "UTC"), state, factory, chat_repo=repo, redis_client=fake_redis
+        _make_msg(mock_bot, "UTC"),
+        state,
+        factory,
+        chat_repo=repo,
+        redis_client=fake_redis,
+        bot_repo=bot_repo,
     )
     await handle_prompt_input(
         _make_msg(mock_bot, "新人设"), state, factory, chat_repo=repo, redis_client=fake_redis
     )
     await cb_admin_chat_bot_set(
-        _make_cb("adm:cbot_set:-100456:1002"), factory, chat_repository=repo, redis_client=fake_redis
+        _make_cb("adm:cbot_set:-100456:1002"),
+        factory,
+        chat_repository=repo,
+        redis_client=fake_redis,
+        bot_repository=bot_repo,
     )
-    assert seen_clients == [fake_redis, fake_redis, fake_redis]
-    # M15：两个输入 handler 只刷新面板、不写状态缓存；bot_set 的负责 Bot 缓存写
+    assert seen_clients == [("invalidate", fake_redis), ("flow", fake_redis)]
+    # M15：两个输入 handler 不写状态缓存；bot_set 的负责 Bot 缓存写
     # 必须落到注入的 fake_redis，且注入端除此之外无任何状态写入
     assert fake_redis.data == {"tg:chat:-100456:bot_id": "1002"}

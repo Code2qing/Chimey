@@ -13,15 +13,15 @@ from src.bot.states import AdminPanelInputState
 from src.bot.utils.chat_status import invalidate_chat_proactive_config
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.db.redis import get_redis_client
-from src.db.repositories import ChatRepository
+from src.db.repositories import BotRepository, ChatRepository
+from src.db.repositories import bot_repo as default_bot_repo
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 
 from .keyboards import (
-    _build_chat_menu_keyboard,
     _build_tzmenu_keyboard,
-    _get_chat_menu_parts,
-    _refresh_chat_menu,
+    _load_basic_settings_parts,
+    _refresh_basic_settings,
 )
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
 
@@ -42,6 +42,7 @@ async def cb_set_timezone(
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
+    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     parts = callback.data.split(":", 3)
     chat_id = _parse_cb_chat_id(callback.data)
@@ -62,7 +63,7 @@ async def cb_set_timezone(
         await chat_repo.update_timezone(session, chat_id=chat_id, timezone=tz_str)
     await invalidate_chat_proactive_config(redis_client or get_redis_client(), chat_id)
     await callback.answer(f"时区已更新为 {tz_str}")
-    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client)
+    await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo, bot_repo)
 
 
 @admin_router.callback_query(F.data.startswith("adm:tzcustom:"), SuperAdminFilter())
@@ -103,14 +104,17 @@ async def _reply_tz_updated(
     chat_id: int,
     tz_str: str,
     repo: ChatRepository,
-    redis_client: aioredis.Redis | None,
+    _redis_client: aioredis.Redis | None,
+    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
-    chat, menu_text = await _get_chat_menu_parts(session_factory, chat_id, repo, redis_client)
+    chat, menu_text, kb = await _load_basic_settings_parts(
+        session_factory, chat_id, repo, bot_repo
+    )
     await safe_send_message(bot, reply_chat_id, f"✅ 群组 `{chat_id}` 的时区已更新为 `{tz_str}`。")
     if chat:
         await bot.send_message(
             chat_id=reply_chat_id, text=markdown_to_telegram_html(menu_text),
-            parse_mode="HTML", reply_markup=_build_chat_menu_keyboard(chat),
+            parse_mode="HTML", reply_markup=kb,
         )
 
 
@@ -126,6 +130,7 @@ async def handle_custom_timezone_input(
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
+    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     bot = message.bot
     data = await state.get_data()
@@ -149,5 +154,5 @@ async def handle_custom_timezone_input(
     await invalidate_chat_proactive_config(redis_client or get_redis_client(), chat_id)
     await state.clear()
     await _reply_tz_updated(
-        bot, message.chat.id, session_factory, chat_id, tz_str, chat_repo, redis_client
+        bot, message.chat.id, session_factory, chat_id, tz_str, chat_repo, redis_client, bot_repo
     )

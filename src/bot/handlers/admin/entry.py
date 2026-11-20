@@ -15,28 +15,39 @@ from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminProxyChatState
 from src.bot.utils.chat_status import set_chat_active
-from src.bot.utils.sender import safe_send_message
+from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.db.redis import get_redis_client
-from src.db.repositories import ChatRepository
+from src.db.repositories import BotRepository, ChatRepository
+from src.db.repositories import bot_repo as default_bot_repo
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 
 from .keyboards import (
     _build_proxy_chat_keyboard,
     _build_root_keyboard,
+    _load_root_overview,
     _render_root_text,
 )
 
 
 @admin_router.message(Command("start"), SuperAdminFilter())
-async def cmd_admin_start(message: Message, state: FSMContext) -> None:
+async def cmd_admin_start(
+    message: Message,
+    state: FSMContext,
+    session_factory: SessionFactory | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    bot_repo: BotRepository = default_bot_repo,
+) -> None:
     # 打开控制台即视为离开其他流程，清理可能残留的文本输入/代理会话状态
     await state.clear()
-    bot = message.bot
-    await safe_send_message(bot, message.chat.id, _render_root_text())
-    await bot.send_message(
+    total_chats, active_chats, active_bots = await _load_root_overview(
+        session_factory, chat_repo=chat_repo, bot_repo=bot_repo
+    )
+    text = _render_root_text(total_chats, active_chats, active_bots)
+    await message.bot.send_message(
         chat_id=message.chat.id,
-        text="👇 请选择操作：",
+        text=markdown_to_telegram_html(text),
+        parse_mode="HTML",
         reply_markup=_build_root_keyboard(),
     )
 

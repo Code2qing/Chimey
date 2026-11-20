@@ -4,9 +4,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.bot.handlers.admin.group_keyboards import _build_proactive_center_keyboard
 from src.bot.handlers.admin.proactive import (
     cb_advanced_config_input,
     cb_advanced_config_menu,
+    cb_proactive_center,
     cb_proactive_mode,
     cb_proactive_toggle,
     cb_reset_negative_feedback,
@@ -70,8 +72,8 @@ async def test_cb_proactive_toggle_enable_resets_penalty(fake_redis):
     assert kwargs["proactive_mode"] == "all"
     assert fake_factory.commit_count == 1
     cb.answer.assert_called_with("🟢 主动讨论已开启")
-    # 面板被原地刷新
-    assert "群组设置" in cb.message.edit_text.call_args.args[0]
+    # 面板在主动讨论中心原地刷新
+    assert "主动讨论中心" in cb.message.edit_text.call_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -123,24 +125,46 @@ async def test_cb_proactive_mode_invalid():
 
 
 @pytest.mark.asyncio
-async def test_cb_advanced_config_menu():
-    chat = make_proactive_chat()
+async def test_cb_advanced_config_menu(fake_redis):
+    chat = make_proactive_chat(proactive_enabled=True)
     cb = make_callback("adm:cfgmenu:-1001234567890")
     mock_state = AsyncMock()
     mock_repo = AsyncMock()
     mock_repo.get_chat.return_value = chat
 
-    await cb_advanced_config_menu(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
+    await cb_advanced_config_menu(
+        cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
+    )
 
     mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
     text = cb.message.edit_text.call_args.args[0]
-    assert "高级配置" in text
+    assert "主动讨论中心" in text
+    assert "实时活跃度指标" in text
     kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "adm:pro_toggle:-1001234567890" in callbacks
+    assert "adm:pmode:-1001234567890:all" in callbacks
     assert "adm:cfg:-1001234567890:cooldown_utility" in callbacks
     assert "adm:cfg:-1001234567890:quiet_hours" in callbacks
     assert "adm:reset_neg:-1001234567890" in callbacks
     assert "adm:menu:-1001234567890" in callbacks
+
+
+@pytest.mark.asyncio
+async def test_proactive_center_hides_mode_and_reset_when_inactive(fake_redis):
+    chat = make_proactive_chat(proactive_enabled=False, proactive_negative_feedback_count=0)
+    kb = _build_proactive_center_keyboard(chat, is_penalty=False)
+    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "adm:pmode:-1001234567890:all" not in callbacks
+    assert "adm:reset_neg:-1001234567890" not in callbacks
+
+    cb = make_callback("adm:promenu:-1001234567890")
+    mock_repo = AsyncMock()
+    mock_repo.get_chat.return_value = chat
+    await cb_proactive_center(
+        cb, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
+    )
+    assert "主动讨论中心" in cb.message.edit_text.call_args.args[0]
 
 
 @pytest.mark.asyncio

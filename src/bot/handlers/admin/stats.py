@@ -25,16 +25,31 @@ def _back_to_menu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     )
 
 
-async def _build_pstats_text(chat: Any, chat_id: int, r: aioredis.Redis) -> str:
-    """汇总 Redis 中的冷却/热度指标并渲染主动讨论状态报告文本。"""
+async def fetch_proactive_runtime_stats(chat: Any, chat_id: int, r: aioredis.Redis) -> dict[str, Any]:
+    """汇总 Redis 中的主动讨论冷却、热度与惩罚状态指标。"""
     state_mgr = ProactiveStateManager(r)
     is_penalty = await state_mgr.is_in_penalty(chat_id)
     in_cd_u, remain_u = await state_mgr.is_in_cooldown(chat_id, "utility", chat.proactive_cooldown_utility)
     in_cd_b, remain_b = await state_mgr.is_in_cooldown(chat_id, "banter", chat.proactive_cooldown_banter)
     msg_counter = int(await r.get(f"tg:proactive:msg_counter:{chat_id}") or 0)
     v_msgs, v_users = await state_mgr.get_recent_velocity_stats(chat_id, window_seconds=120)
-    u_stat = f"⏳冷却中 (剩余 {remain_u}s)" if in_cd_u else "✅就绪"
-    b_stat = f"⏳冷却中 (剩余 {remain_b}s)" if in_cd_b else "✅就绪"
+    return {
+        "is_penalty": is_penalty,
+        "in_cd_u": in_cd_u,
+        "remain_u": remain_u,
+        "in_cd_b": in_cd_b,
+        "remain_b": remain_b,
+        "msg_counter": msg_counter,
+        "v_msgs": v_msgs,
+        "v_users": v_users,
+    }
+
+
+async def _build_pstats_text(chat: Any, chat_id: int, r: aioredis.Redis) -> str:
+    """汇总 Redis 中的冷却/热度指标并渲染主动讨论状态报告文本。"""
+    st = await fetch_proactive_runtime_stats(chat, chat_id, r)
+    u_stat = f"⏳冷却中 (剩余 {st['remain_u']}s)" if st["in_cd_u"] else "✅就绪"
+    b_stat = f"⏳冷却中 (剩余 {st['remain_b']}s)" if st["in_cd_b"] else "✅就绪"
     return (
         f"📊 **群组 `{chat_id}` 主动讨论状态报告**\n\n"
         f"🏷 **群组名称**：{chat.title}\n"
@@ -46,10 +61,10 @@ async def _build_pstats_text(chat: Any, chat_id: int, r: aioredis.Redis) -> str:
         f"🎯 **每日幽默上限**：最多 {chat.proactive_max_daily_banter} 次 / 天\n"
         f"🌙 **免打扰时段**：`{chat.proactive_quiet_hours or '无'}`\n"
         f"🚨 **累计负反馈次数**：{chat.proactive_negative_feedback_count}\n"
-        f"🚫 **静默惩罚状态**：{'⚠️ 处于惩罚静默中' if is_penalty else '正常'}\n\n"
+        f"🚫 **静默惩罚状态**：{'⚠️ 处于惩罚静默中' if st['is_penalty'] else '正常'}\n\n"
         f"📈 **实时活跃度指标**：\n"
-        f"- 自上次发言后真实消息：{msg_counter} 条 (当前门槛: {chat.proactive_min_message_gap} 条)\n"
-        f"- 最近 2 分钟热度：{v_msgs} 条消息 / {v_users} 位群友"
+        f"- 自上次发言后真实消息：{st['msg_counter']} 条 (当前门槛: {chat.proactive_min_message_gap} 条)\n"
+        f"- 最近 2 分钟热度：{st['v_msgs']} 条消息 / {st['v_users']} 位群友"
     )
 
 

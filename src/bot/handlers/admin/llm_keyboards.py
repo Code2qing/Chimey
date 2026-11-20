@@ -6,6 +6,10 @@ from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
 from src.services.llm_config import LLMConfigError, decrypt_api_key, mask_api_key
 
+from .utils import _build_pagination_row, _paginate_items
+
+_MODEL_PICKER_PAGE_SIZE = 8
+
 
 def _format_model_tag(model: LLMModel | None, default_text: str = "未配置") -> str:
     if model is None:
@@ -332,10 +336,14 @@ def _build_slot_model_picker_keyboard(
     slot: str,
     models: list[LLMModel],
     current_model_id: int | None,
+    page: int = 0,
 ) -> InlineKeyboardMarkup:
-    """构建某角色槽位的模型点选键盘"""
+    """构建某角色槽位的模型点选键盘（超过 8 个模型时自动分页）。"""
+    page_models, cur_page, total_pages = _paginate_items(
+        models, page, _MODEL_PICKER_PAGE_SIZE
+    )
     rows = []
-    for m in models:
+    for m in page_models:
         prov = m.provider.name if m.provider else "未知"
         check = "✅ " if m.id == current_model_id else ""
         v_icon = "👁️" if m.supports_vision else ""
@@ -347,6 +355,11 @@ def _build_slot_model_picker_keyboard(
                 )
             ]
         )
+    nav_row = _build_pagination_row(
+        cur_page, total_pages, f"adm:llmslot:{chat_id}:{slot}"
+    )
+    if nav_row:
+        rows.append(nav_row)
     if chat_id != GLOBAL_CONFIG_CHAT_ID or slot != "main":
         clear_label = "🌐 跟随全局默认" if chat_id != GLOBAL_CONFIG_CHAT_ID else "🧹 清除绑定（跟随默认）"
         rows.append(

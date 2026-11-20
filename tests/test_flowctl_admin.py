@@ -118,6 +118,10 @@ async def test_handle_config_value_input_agent_flow_saves(fake_redis):
     )
     assert fake_factory.commit_count == 1
     state.clear.assert_called_once()
+    # 回复的更新面板包含完整的流控详情说明而非仅标题
+    menu_text = msg.bot.send_message.call_args_list[-1].kwargs["text"]
+    assert "并发问答数" in menu_text
+    assert "每日 Credits 限额" in menu_text
 
 
 @pytest.mark.asyncio
