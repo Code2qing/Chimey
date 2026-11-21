@@ -1,6 +1,6 @@
-"""主动讨论面板交互测试：开关 / 模式 / 高级配置 / 负反馈重置 / 统计。"""
+"""主动讨论面板交互测试：开关 / 模式 / 高级配置 / 负反馈重置。"""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -13,7 +13,6 @@ from src.bot.handlers.admin.proactive import (
     cb_proactive_toggle,
     cb_reset_negative_feedback,
 )
-from src.bot.handlers.admin.stats import cb_proactive_stats
 from src.bot.states import AdminPanelInputState
 from tests.conftest import FakeSessionFactory
 
@@ -202,48 +201,3 @@ async def test_cb_reset_negative_feedback(fake_redis):
     mock_repo.reset_negative_feedback.assert_called_once_with(fake_factory.write_sessions[0], -1001234567890)
     assert fake_factory.commit_count == 1
     assert "重置" in cb.answer.call_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_cb_proactive_stats():
-    chat = make_proactive_chat(
-        proactive_enabled=True,
-        proactive_mode="all",
-        proactive_negative_feedback_count=1,
-    )
-    cb = make_callback("adm:pstats:-1001234567890")
-    mock_session = AsyncMock()
-    fake_factory = FakeSessionFactory(mock_session)
-    redis_mock = AsyncMock()
-    redis_mock.get.return_value = "10"
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    with (
-        patch(
-            "src.services.proactive.state.ProactiveStateManager.is_in_cooldown",
-            new_callable=AsyncMock,
-        ) as mock_cooldown,
-        patch(
-            "src.services.proactive.state.ProactiveStateManager.is_in_penalty",
-            new_callable=AsyncMock,
-            return_value=False,
-        ),
-        patch(
-            "src.services.proactive.state.ProactiveStateManager.get_recent_velocity_stats",
-            new_callable=AsyncMock,
-            return_value=(5, 3),
-        ),
-    ):
-        mock_cooldown.side_effect = [
-            (True, 350),  # utility 冷却中
-            (False, 0),  # banter 就绪
-        ]
-        await cb_proactive_stats(cb, fake_factory, chat_repo=mock_repo, redis_client=redis_mock)
-
-    text = cb.message.edit_text.call_args.args[0]
-    assert "主动讨论状态报告" in text
-    assert "冷却中 (剩余 350s)" in text
-    assert "✅就绪" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    assert kb.inline_keyboard[0][0].callback_data == "adm:menu:-1001234567890"

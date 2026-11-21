@@ -1,5 +1,7 @@
 """按群与全局默认 LLM 角色槽位绑定子菜单（点选模型与切换思考档位）。"""
 
+import html
+
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
@@ -47,7 +49,7 @@ async def _refresh_chat_llm_panel(
         )
     if prefix:
         text = f"{prefix}\n\n{text}"
-    await _edit_panel(callback, text, _build_chat_llm_binding_keyboard(chat_id))
+    await _edit_panel(callback, text, _build_chat_llm_binding_keyboard(chat_id), is_html=True)
     return True
 
 
@@ -98,13 +100,14 @@ async def cb_llm_slot_picker(
         )
         return
     current_id = getattr(binding, f"{slot}_model_id", None) if binding else None
-    scope_name = "全局默认" if chat_id == GLOBAL_CONFIG_CHAT_ID else f"群组 `{chat_id}`"
+    scope_name = "全局默认" if chat_id == GLOBAL_CONFIG_CHAT_ID else f"群组 <code>{chat_id}</code>"
     label = LLM_SLOT_LABELS[slot]
     kb = _build_slot_model_picker_keyboard(chat_id, slot, models, current_id, page=page)
     await _edit_panel(
         callback,
-        f"🎯 **选择{label}**（{scope_name}）\n\n请从下方已注册的模型中点选：",
+        f"🎯 <b>选择{html.escape(label)}</b>（{scope_name}）\n\n请从下方已注册的模型中点选：",
         kb,
+        is_html=True,
     )
     await callback.answer()
 
@@ -134,7 +137,7 @@ async def cb_llm_bind_model(
     async with session_factory.begin() as session:
         await llm_repository.upsert_binding(session, chat_id, **{f"{slot}_model_id": target_val})
     label = LLM_SLOT_LABELS[slot]
-    msg = f"✅ {label}已更新。" if target_val else f"🧹 {label}已恢复默认。"
+    msg = f"✅ {html.escape(label)}已更新。" if target_val else f"🧹 {html.escape(label)}已恢复默认。"
     if await _refresh_chat_llm_panel(
         callback, session_factory, chat_id, chat_repo, llm_repository, prefix=msg
     ):
@@ -181,7 +184,12 @@ async def cb_llm_cycle_effort(
         await llm_repository.upsert_binding(session, chat_id, **{field_name: next_eff})
     disp = next_eff or "关闭"
     if await _refresh_chat_llm_panel(
-        callback, session_factory, chat_id, chat_repo, llm_repository, prefix=f"🧠 思考档位已切换为 `{disp}`。"
+        callback,
+        session_factory,
+        chat_id,
+        chat_repo,
+        llm_repository,
+        prefix=f"🧠 思考档位已切换为 <code>{html.escape(disp)}</code>。",
     ):
         await callback.answer(f"思考档位：{disp}")
 

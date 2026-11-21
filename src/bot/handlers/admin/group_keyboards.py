@@ -30,16 +30,20 @@ def _normalize_bot_id(chat: Any) -> int | None:
 
 
 def _render_basic_settings_text(chat: Any, bot_label: str | None = None) -> str:
-    """渲染「⚙️ 基础设置」子面板文本。"""
+    """渲染「⚙️ 基础设置」子面板文本（受控 HTML，动态字段严格转义）。"""
     bot_id = _normalize_bot_id(chat)
     bot_disp = bot_label or (f"ID {bot_id}" if bot_id else "未指定（首个自动绑定）")
     source_desc = "Bot API（仅群内 @/实时消息）" if chat.ingestion_source == "bot" else "Userbot（全量群消息）"
+    safe_title = html.escape(chat.title or "未知群组")
+    safe_tz = html.escape(str(chat.timezone))
+    safe_src = html.escape(str(chat.ingestion_source))
+    safe_bot = html.escape(str(bot_disp))
     return (
-        f"⚙️ **基础设置**\n"
-        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n\n"
-        f"- **群组时区**：`{chat.timezone}`\n"
-        f"- **消息导入源**：`{chat.ingestion_source}`（{source_desc}）\n"
-        f"- **负责 Bot**：`{bot_disp}`\n\n"
+        f"⚙️ <b>基础设置</b>\n"
+        f"<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
+        f"- <b>群组时区</b>：<code>{safe_tz}</code>\n"
+        f"- <b>消息导入源</b>：<code>{safe_src}</code>（{source_desc}）\n"
+        f"- <b>负责 Bot</b>：<code>{safe_bot}</code>\n\n"
         "点击下方按钮切换或修改对应环境配置。"
     )
 
@@ -149,16 +153,18 @@ def _build_prompt_menu_keyboard(chat: Any) -> InlineKeyboardMarkup:
 def _render_proactive_center_text(
     chat: Any, runtime_stats: dict[str, Any] | None = None
 ) -> str:
-    """渲染整合开关、策略参数与实时状态指标的「📣 主动讨论中心」文本。"""
-    mode_label = PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)
+    """渲染整合开关、策略参数与实时状态指标的「📣 主动讨论中心」文本（受控 HTML）。"""
+    mode_label = html.escape(str(PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)))
     status_line = f"🟢 已开启（{mode_label}）" if chat.proactive_enabled else "🔴 已关闭"
+    safe_title = html.escape(chat.title or "未知群组")
+    safe_quiet = html.escape(str(chat.proactive_quiet_hours or "未设置"))
     lines = [
-        f"📣 **主动讨论中心**\n**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n",
-        f"- **当前状态**：{status_line}",
-        f"- **冷却时间**：实用 `{chat.proactive_cooldown_utility}s` ｜ 幽默 `{chat.proactive_cooldown_banter}s`",
-        f"- **触发门槛**：间隔 ≥ `{chat.proactive_min_message_gap}` 条 ｜ 幽默上限 `{chat.proactive_max_daily_banter}` 次/天",
-        f"- **免打扰时段**：`{chat.proactive_quiet_hours or '未设置'}`",
-        f"- **累计负反馈**：`{chat.proactive_negative_feedback_count}` 次",
+        f"📣 <b>主动讨论中心</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n",
+        f"- <b>当前状态</b>：{status_line}",
+        f"- <b>冷却时间</b>：实用 <code>{chat.proactive_cooldown_utility}s</code> ｜ 幽默 <code>{chat.proactive_cooldown_banter}s</code>",
+        f"- <b>触发门槛</b>：间隔 ≥ <code>{chat.proactive_min_message_gap}</code> 条 ｜ 幽默上限 <code>{chat.proactive_max_daily_banter}</code> 次/天",
+        f"- <b>免打扰时段</b>：<code>{safe_quiet}</code>",
+        f"- <b>累计负反馈</b>：<code>{chat.proactive_negative_feedback_count}</code> 次",
     ]
     if runtime_stats is not None:
         u_stat = f"⏳冷却中({runtime_stats['remain_u']}s)" if runtime_stats["in_cd_u"] else "✅就绪"
@@ -167,10 +173,10 @@ def _render_proactive_center_text(
         lines.extend(
             [
                 "",
-                "📈 **实时活跃度指标**：",
+                "📈 <b>实时活跃度指标</b>：",
                 f"- 冷却状态：实用 {u_stat} ｜ 幽默 {b_stat}",
-                f"- 距上次发言：`{runtime_stats['msg_counter']}/{chat.proactive_min_message_gap}` 条 ｜ 惩罚：{penalty_str}",
-                f"- 近 2 分钟热度：`{runtime_stats['v_msgs']}` 条消息 / `{runtime_stats['v_users']}` 位群友",
+                f"- 距上次发言：<code>{runtime_stats['msg_counter']}/{chat.proactive_min_message_gap}</code> 条 ｜ 惩罚：{penalty_str}",
+                f"- 近 2 分钟热度：<code>{runtime_stats['v_msgs']}</code> 条消息 / <code>{runtime_stats['v_users']}</code> 位群友",
             ]
         )
     lines.append("\n点击下方参数按钮可修改数值，发送 /cancel 可取消输入。")
@@ -260,7 +266,7 @@ def _build_flowctl_keyboard(chat: Any, chat_id: int) -> InlineKeyboardMarkup:
 
 
 def _render_flowctl_text(chat: Any) -> str:
-    """渲染 Agent 问答流控配置详情文本。"""
+    """渲染 Agent 问答流控配置详情文本（受控 HTML）。"""
     count = getattr(chat, "agent_user_rate_limit_count", 5)
     window = getattr(chat, "agent_user_rate_limit_window", 600)
     daily_disp = format_limit_amount(float(getattr(chat, "agent_daily_limit", 1000.0) or 0.0))
@@ -268,10 +274,10 @@ def _render_flowctl_text(chat: Any) -> str:
     if not isinstance(q_limit, int) or isinstance(q_limit, bool):
         q_limit = 200
     return (
-        "🚦 **问答流控配置**\n\n"
-        f"- **并发问答数**：`{chat.agent_max_concurrency}`（该群同时进行的问答上限）\n"
-        f"- **每日 Credits 限额**：`{daily_disp}`（按群时区每日 00:00 重置；准入预检拦截超额请求）\n"
-        f"- **每日问答次数上限**：`{q_limit}`（按群时区每日 00:00 重置；Credits 之外的次数保底）\n"
-        f"- **个人频次上限 / 个人时间窗口**：`{count}` 次 / `{window}` 秒（单人滑动时间窗口）\n\n"
+        "🚦 <b>问答流控配置</b>\n\n"
+        f"- <b>并发问答数</b>：<code>{chat.agent_max_concurrency}</code>（该群同时进行的问答上限）\n"
+        f"- <b>每日 Credits 限额</b>：<code>{daily_disp}</code>（按群时区每日 00:00 重置；准入预检拦截超额请求）\n"
+        f"- <b>每日问答次数上限</b>：<code>{q_limit}</code>（按群时区每日 00:00 重置；Credits 之外的次数保底）\n"
+        f"- <b>个人频次上限 / 个人时间窗口</b>：<code>{count}</code> 次 / <code>{window}</code> 秒（单人滑动时间窗口）\n\n"
         "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
     )

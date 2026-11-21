@@ -12,6 +12,7 @@ from src.bot.states import AdminPersonaPresetState
 from src.db.repositories import PersonaPresetRepository
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
+from src.services.persona import PERSONA_PROMPT_MAX_LEN
 
 from .persona_inputs import (  # noqa: F401  re-export & ensure FSM handlers registered
     EDIT_FIELD_PROMPTS,
@@ -128,7 +129,7 @@ async def cb_persona_skip_desc(callback: CallbackQuery, state: FSMContext) -> No
         f"➕ <b>新增预设人设（步骤 3/3）</b>\n\n"
         f"- 名称：<b>{safe_name}</b>\n"
         "- 简介：（未设置）\n\n"
-        "请发送该预设的<b>完整人设提示词</b>（支持多行文本）。\n"
+        f"请发送该预设的<b>完整人设提示词</b>（支持多行文本，不超过 {PERSONA_PROMPT_MAX_LEN} 字符）。\n"
         "发送 /cancel 可取消。",
         kb,
         is_html=True,

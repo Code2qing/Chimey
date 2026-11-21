@@ -1,10 +1,17 @@
 """群组人设与预设人设领域辅助函数（Single Source of Truth）。"""
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import InstanceState
+
+logger = logging.getLogger("memoflow.persona")
+
 PERSONA_NAME_MAX_LEN = 64
 PERSONA_DESC_MAX_LEN = 256
+PERSONA_PROMPT_MAX_LEN = 4000
 PERSONA_PROMPT_PREVIEW_LEN = 500
 PERSONA_BTN_NAME_MAX_LEN = 12
 
@@ -41,7 +48,7 @@ def _valid_non_empty_str(value: Any) -> str | None:
 def resolve_chat_persona(chat: Any) -> ChatPersonaState:
     """解析群组当前人设状态：手动自定义优先，其次绑定的预设人设，否则系统默认。
 
-    兼容 SQLAlchemy ORM 实例与测试替身（MagicMock 等）。
+    兼容 SQLAlchemy ORM 实例（含未预加载关系的实例）与测试替身（MagicMock 等）。
     """
     if chat is None:
         return ChatPersonaState(mode="default")
@@ -51,19 +58,33 @@ def resolve_chat_persona(chat: Any) -> ChatPersonaState:
         return ChatPersonaState(mode="custom", prompt=custom_prompt)
 
     preset_id = _valid_int_id(getattr(chat, "persona_preset_id", None))
-    preset = getattr(chat, "persona_preset", None)
-    if preset_id is not None and preset is not None:
-        preset_prompt = _valid_non_empty_str(getattr(preset, "prompt", None))
-        preset_name = _valid_non_empty_str(getattr(preset, "name", None))
-        if preset_prompt is not None and preset_name is not None:
-            preset_desc = _valid_non_empty_str(getattr(preset, "description", None))
-            return ChatPersonaState(
-                mode="preset",
-                prompt=preset_prompt,
-                preset_id=preset_id,
-                preset_name=preset_name,
-                preset_description=preset_desc,
+    if preset_id is not None:
+        orm_state = sa_inspect(chat, raiseerr=False)
+        if isinstance(orm_state, InstanceState) and "persona_preset" in orm_state.unloaded:
+            logger.warning(
+                "群组 %s 绑定预设 %s 但 persona_preset 关联未预加载，已回退系统默认",
+                getattr(chat, "chat_id", None),
+                preset_id,
             )
+            return ChatPersonaState(mode="default")
+        preset = getattr(chat, "persona_preset", None)
+        if preset is not None:
+            preset_prompt = _valid_non_empty_str(getattr(preset, "prompt", None))
+            preset_name = _valid_non_empty_str(getattr(preset, "name", None))
+            if preset_prompt is not None and preset_name is not None:
+                preset_desc = _valid_non_empty_str(getattr(preset, "description", None))
+                return ChatPersonaState(
+                    mode="preset",
+                    prompt=preset_prompt,
+                    preset_id=preset_id,
+                    preset_name=preset_name,
+                    preset_description=preset_desc,
+                )
+        logger.warning(
+            "群组 %s 绑定的预设 %s 无效或已失效，已回退系统默认",
+            getattr(chat, "chat_id", None),
+            preset_id,
+        )
 
     return ChatPersonaState(mode="default")
 
@@ -122,8 +143,10 @@ def validate_persona_description(raw: str | None) -> str | None:
 
 
 def validate_persona_prompt(raw: str | None) -> str:
-    """校验预设人设提示词正文（非空，支持多行）。"""
+    """校验预设人设提示词正文（非空，支持多行，不超过 4000 字符）。"""
     text = (raw or "").strip()
     if not text:
         raise PersonaValidationError("人设提示词不能为空。")
+    if len(text) > PERSONA_PROMPT_MAX_LEN:
+        raise PersonaValidationError(f"人设提示词不能超过 {PERSONA_PROMPT_MAX_LEN} 个字符。")
     return text

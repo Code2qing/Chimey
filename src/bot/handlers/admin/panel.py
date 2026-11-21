@@ -75,6 +75,7 @@ async def cb_panel_root(
         callback,
         _render_root_text(total_chats, active_chats, active_bots),
         _build_root_keyboard(),
+        is_html=True,
     )
     await callback.answer()
 
@@ -101,6 +102,7 @@ async def cb_panel_groups(
             InlineKeyboardMarkup(
                 inline_keyboard=[[InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")]]
             ),
+            is_html=True,
         )
         await callback.answer()
         return
@@ -108,6 +110,7 @@ async def cb_panel_groups(
         callback,
         _render_groups_text(chats, status_filter=status_filter),
         _build_groups_keyboard(chats, status_filter=status_filter, page=page),
+        is_html=True,
     )
     await callback.answer()
 
@@ -134,6 +137,7 @@ async def cb_panel_proxy_entry(
         callback,
         _render_proxy_chats_text(chats),
         _build_proxy_chat_keyboard(chats, page=page),
+        is_html=True,
     )
     await callback.answer()
 

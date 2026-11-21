@@ -15,7 +15,6 @@ from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminProxyChatState
 from src.bot.utils.media import extract_and_download_photo, extract_target_photo
 from src.bot.utils.sender import (
-    markdown_to_telegram_html,
     resolve_telegram_message_links,
     safe_send_message,
 )
@@ -37,6 +36,7 @@ from src.services.memory import memory_service
 from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
 
 from .keyboards import _build_proxy_chat_keyboard
+from .utils import _edit_panel
 
 logger = logging.getLogger("memoflow.admin.proxy")
 
@@ -127,8 +127,7 @@ async def cb_select_proxy_chat(
     confirm_text, kb = _build_proxy_confirm_payload(
         chat_rec.chat_id, chat_title, timezone_str, persona_label
     )
-    if callback.message:
-        await callback.message.edit_text(confirm_text, parse_mode="HTML", reply_markup=kb)
+    await _edit_panel(callback, confirm_text, kb, is_html=True)
     await callback.answer(f"已切换至 {chat_title}")
 
 
@@ -136,10 +135,13 @@ async def cb_select_proxy_chat(
 async def cb_exit_proxy_chat(callback: CallbackQuery, state: FSMContext) -> None:
     """通过按钮退出代理会话模式"""
     data = await state.get_data()
-    title = data.get("target_chat_title", "群组")
+    title = str(data.get("target_chat_title") or "群组")
     await state.clear()
-    if callback.message:
-        await callback.message.edit_text(f"🔴 已退出【{title}】的代理会话模式，恢复管理员普通控制台。")
+    await _edit_panel(
+        callback,
+        f"🔴 已退出【{html.escape(title)}】的代理会话模式，恢复管理员普通控制台。",
+        is_html=True,
+    )
     await callback.answer("已退出会话模式")
 
 
@@ -156,20 +158,19 @@ async def cb_switch_proxy_chat(
     if not kb:
         await callback.answer("无可用群组", show_alert=True)
         return
-    if callback.message:
-        await callback.message.edit_text(
-            markdown_to_telegram_html("👑 **请选择要切换进入的目标群组：**"),
-            parse_mode="HTML",
-            reply_markup=kb,
-        )
+    await _edit_panel(
+        callback,
+        "👑 <b>请选择要切换进入的目标群组：</b>",
+        kb,
+        is_html=True,
+    )
     await callback.answer()
 
 
 @admin_router.callback_query(F.data == "proxy_cancel", SuperAdminFilter())
 async def cb_cancel_proxy_chat(callback: CallbackQuery) -> None:
     """取消群组选择"""
-    if callback.message:
-        await callback.message.edit_text("已取消选择。")
+    await _edit_panel(callback, "已取消选择。", is_html=True)
     await callback.answer()
 
 

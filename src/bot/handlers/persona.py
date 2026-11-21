@@ -229,11 +229,12 @@ async def _apply_group_persona_update(
             render_group_persona_panel_text(refreshed_chat, refreshed_presets, page=page),
             build_group_persona_panel_keyboard(refreshed_chat, refreshed_presets, page=page),
         )
-        reason = (
-            _LOCKED_CUSTOM_ALERT
-            if resolve_chat_persona(refreshed_chat).mode == "custom"
-            else "本群尚未激活，无法修改人设"
-        )
+        if refreshed_chat is None:
+            reason = "群组记录不存在，请重新发送 /persona"
+        elif resolve_chat_persona(refreshed_chat).mode == "custom":
+            reason = _LOCKED_CUSTOM_ALERT
+        else:
+            reason = "本群尚未激活，无法修改人设"
         await callback.answer(reason, show_alert=True)
         return
 
