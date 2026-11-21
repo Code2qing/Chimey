@@ -99,7 +99,12 @@ async def main() -> None:
 
     try:
         logger.info("Starting aiogram polling loop for %d bots...", len(active_bots))
-        await dp.start_polling(*active_bots, handle_signals=True, close_bot_session=False)
+        await dp.start_polling(
+            *active_bots,
+            handle_signals=True,
+            close_bot_session=False,
+            tasks_concurrency_limit=settings.POLLING_TASKS_CONCURRENCY_LIMIT,
+        )
     finally:
         logger.info("Initiating graceful shutdown for background workers...")
         ingestion_worker.stop()

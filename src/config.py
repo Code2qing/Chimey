@@ -2,7 +2,7 @@ import os
 from typing import Any
 
 import litellm
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     SUPER_ADMIN_IDS: list[int] | str = []
     # 非激活群组友好提示中展示的管理员联系方式（用户名，可带或不带 @；留空则只显示通用提示）
     INACTIVE_PROMPT_ADMIN_USERNAME: str | None = None
+    # 单个 Bot 轮询并发处理的 Update 上限，防止启动恢复积压时瞬时创建过量并发任务（<= 0 表示不限制）
+    POLLING_TASKS_CONCURRENCY_LIMIT: int | None = 200
 
     # PostgreSQL 数据库配置
     POSTGRES_USER: str = "postgres"
@@ -34,6 +36,9 @@ class Settings(BaseSettings):
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: str | None = None
+    # 每个 Redis 连接池的最大连接数（运行期共 2 个独立池，共享池含 2 个常驻 xreadgroup 消费者，下限设为 10）
+    REDIS_MAX_CONNECTIONS: int = Field(default=50, ge=10)
+    REDIS_POOL_TIMEOUT: float = Field(default=20.0, gt=0, allow_inf_nan=False)
     REDIS_STREAM_KEY: str = "tg:stream:messages"
     # Redis Stream 按时间裁剪 (XADD MINID)，保留最近 N 天的消息
     REDIS_STREAM_RETENTION_DAYS: int = 3
@@ -220,21 +225,41 @@ class Settings(BaseSettings):
         "LLM_MAX_ITERATIONS",
         "POSTGRES_PORT",
         "REDIS_PORT",
+        "REDIS_MAX_CONNECTIONS",
+        "REDIS_POOL_TIMEOUT",
         "EMBEDDING_DIMENSIONS",
         "WEB_SEARCH_MAX_RESULTS",
         mode="before",
     )
     @classmethod
-    def empty_str_to_default_int(cls, v: Any, info: Any) -> Any:
-        if v == "" or v is None:
-            defaults = {
+    def empty_str_to_default_numeric(cls, v: Any, info: Any) -> Any:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            defaults: dict[str, int | float] = {
                 "LLM_MAX_ITERATIONS": 3,
                 "POSTGRES_PORT": 5432,
                 "REDIS_PORT": 6379,
+                "REDIS_MAX_CONNECTIONS": 50,
+                "REDIS_POOL_TIMEOUT": 20.0,
                 "EMBEDDING_DIMENSIONS": 1024,
                 "WEB_SEARCH_MAX_RESULTS": 5,
             }
             return defaults.get(info.field_name, v)
+        return v
+
+    @field_validator("POLLING_TASKS_CONCURRENCY_LIMIT", mode="before")
+    @classmethod
+    def preprocess_polling_concurrency_limit(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("POLLING_TASKS_CONCURRENCY_LIMIT must be an integer or None")
+        if isinstance(v, str) and not v.strip():
+            return 200
+        return v
+
+    @field_validator("POLLING_TASKS_CONCURRENCY_LIMIT", mode="after")
+    @classmethod
+    def normalize_polling_concurrency_limit(cls, v: int | None) -> int | None:
+        if v is None or v <= 0:
+            return None
         return v
 
 
