@@ -8,11 +8,12 @@ from typing import Any
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
-from src.bot.utils.sender import markdown_to_telegram_html
+from src.bot.utils.sender import _is_reply_target_missing, markdown_to_telegram_html
 from src.db.repositories import ChatRepository
 from src.db.session import SessionFactory
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MAX_PANEL_SEND_ATTEMPTS = 3
 
 
 def _parse_cb_int(data: str | None, index: int) -> int | None:
@@ -52,22 +53,34 @@ async def _send_panel_message(
     is_html: bool = False,
     reply_to_message_id: int | None = None,
 ) -> Any:
-    """发送面板消息（HTML 渲染，遇 Telegram 实体/URL 解析报错时自动降级纯文本）。"""
+    """发送面板消息（HTML 渲染，遇实体/URL 解析报错或被回复消息已删时自动降级）。"""
     html_text = text if is_html else markdown_to_telegram_html(text)
-    kwargs: dict[str, Any] = {
-        "chat_id": chat_id,
-        "text": html_text,
-        "parse_mode": "HTML",
-        "reply_markup": reply_markup,
-    }
-    if reply_to_message_id is not None:
-        kwargs["reply_to_message_id"] = reply_to_message_id
-    try:
-        return await bot.send_message(**kwargs)
-    except TelegramBadRequest:
-        kwargs["text"] = _html_to_plain_fallback(html_text)
-        kwargs.pop("parse_mode", None)
-        return await bot.send_message(**kwargs)
+    text_to_send = html_text
+    pm: str | None = "HTML"
+    rid = reply_to_message_id
+
+    for attempt in range(_MAX_PANEL_SEND_ATTEMPTS):
+        kwargs: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text_to_send,
+            "parse_mode": pm,
+            "reply_markup": reply_markup,
+        }
+        if rid is not None:
+            kwargs["reply_to_message_id"] = rid
+        try:
+            return await bot.send_message(**kwargs)
+        except TelegramBadRequest as exc:
+            if attempt == _MAX_PANEL_SEND_ATTEMPTS - 1:
+                raise
+            err_str = str(exc).lower()
+            if rid is not None and _is_reply_target_missing(err_str):
+                rid = None
+            elif pm is not None:
+                text_to_send = _html_to_plain_fallback(html_text)
+                pm = None
+            else:
+                raise
 
 
 async def _edit_panel(
@@ -97,7 +110,9 @@ async def _edit_panel(
             if "can't parse entities" in low or "inline url is invalid" in low:
                 try:
                     await callback.message.edit_text(
-                        _html_to_plain_fallback(html_text), reply_markup=reply_markup
+                        _html_to_plain_fallback(html_text),
+                        parse_mode=None,
+                        reply_markup=reply_markup,
                     )
                     return
                 except Exception:

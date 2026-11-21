@@ -1,5 +1,7 @@
 """Agent 问答流控配置：群级并发数、24h 问答上限。"""
 
+import html
+
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
@@ -36,6 +38,7 @@ async def cb_flowctl_menu(
         callback,
         _render_flowctl_text(chat),
         _build_flowctl_keyboard(chat, chat_id),
+        is_html=True,
     )
     await callback.answer()
 
@@ -60,18 +63,20 @@ async def cb_flowctl_input(
 
     db_field, label, hint = AGENT_FLOW_CONTROL_ITEMS[key]
     current = getattr(chat, db_field, None)
+    cur_disp = html.escape(str(current)) if current is not None else "未设置"
 
     await state.clear()
     await state.set_state(AdminPanelInputState.waiting_config_value)
     await state.update_data(panel_chat_id=chat_id, config_key=key, config_scope="agent_flow")
     await _edit_panel(
         callback,
-        f"🚦 **{label}**\n\n当前值：`{current if current is not None else '未设置'}`\n\n"
+        f"🚦 <b>{html.escape(label)}</b>\n\n当前值：<code>{cur_disp}</code>\n\n"
         f"{hint}\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:flowmenu:{chat_id}")]
             ]
         ),
+        is_html=True,
     )
     await callback.answer()

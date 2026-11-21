@@ -1,5 +1,7 @@
 """主动讨论配置：统一中心面板、开关、介入模式、参数配置与负反馈重置。"""
 
+import html
+
 import redis.asyncio as aioredis
 from aiogram import F
 from aiogram.fsm.context import FSMContext
@@ -9,7 +11,7 @@ from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
 from src.bot.utils.chat_status import invalidate_chat_proactive_config, set_chat_proactive_config
-from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.bot.utils.sender import safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
@@ -31,7 +33,7 @@ from .group_keyboards import (
 )
 from .providers import handle_llm_hub_input
 from .stats import fetch_proactive_runtime_stats
-from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
+from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id, _send_panel_message
 
 
 async def _load_proactive_center_parts(
@@ -72,7 +74,7 @@ async def _refresh_proactive_center(
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return False
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, text, kb, is_html=True)
     return True
 
 
@@ -197,19 +199,21 @@ async def cb_advanced_config_input(
 
     db_field, label, hint = ADVANCED_CONFIG_ITEMS[key]
     current = getattr(chat, db_field, None)
+    cur_disp = html.escape(str(current)) if current is not None else "未设置"
 
     await state.clear()
     await state.set_state(AdminPanelInputState.waiting_config_value)
     await state.update_data(panel_chat_id=chat_id, config_key=key)
     await _edit_panel(
         callback,
-        f"📣 **{label}**\n\n当前值：`{current if current is not None else '未设置'}`\n\n"
+        f"📣 <b>{html.escape(label)}</b>\n\n当前值：<code>{cur_disp}</code>\n\n"
         f"{hint}\n发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 返回主动讨论中心", callback_data=f"adm:promenu:{chat_id}")]
             ]
         ),
+        is_html=True,
     )
     await callback.answer()
 
@@ -222,7 +226,7 @@ def _parse_config_value(key: str, raw: str):
             return True, None
         if QUIET_HOURS_RE.match(raw):
             return True, raw
-        return False, "格式错误，应为 `HH:MM-HH:MM`（如 01:00-08:00）或发送 “无” 清除"
+        return False, "格式错误，应为 HH:MM-HH:MM（如 01:00-08:00）或发送 “无” 清除"
     if key == "daily_limit":
         try:
             f_val = float(raw)
@@ -302,11 +306,12 @@ async def _send_updated_config_menu(
         )
         if not chat:
             return
-    await bot.send_message(
-        chat_id=chat_id_to_reply,
-        text=markdown_to_telegram_html(menu_text),
-        parse_mode="HTML",
+    await _send_panel_message(
+        bot,
+        chat_id_to_reply,
+        menu_text,
         reply_markup=menu_keyboard,
+        is_html=True,
     )
 
 
@@ -329,25 +334,36 @@ async def handle_config_value_input(
     if scope == "llm_hub":
         if key not in LLM_HUB_INPUT_FIELDS:
             await state.clear()
-            await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+            await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None)
             return
         await handle_llm_hub_input(message, state, session_factory)
         return
     items = AGENT_FLOW_CONTROL_ITEMS if scope == "agent_flow" else ADVANCED_CONFIG_ITEMS
     if not chat_id or key not in items:
         await state.clear()
-        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None)
         return
     ok, parsed = _parse_config_value(key, message.text or "")
     bound_err = _validate_flow_bounds(scope, key, parsed, items) if ok else parsed
     if bound_err:
-        await safe_send_message(bot, message.chat.id, f"❌ {bound_err}\n请重新发送，或发送 /cancel 取消。", reply_to_message_id=message.message_id)
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            f"❌ {bound_err}\n请重新发送，或发送 /cancel 取消。",
+            reply_to_message_id=message.message_id,
+            parse_mode=None,
+        )
         return  # 保持在输入状态，允许重试
     db_field, label, _hint = items[key]
     await _persist_config_value(session_factory, chat_repo, redis_client, scope, key, db_field, parsed, chat_id)
     await state.clear()
     display = parsed if parsed is not None else "已清除"
-    await safe_send_message(bot, message.chat.id, f"✅ **{label}** 已更新为 `{display}`。")
+    await _send_panel_message(
+        bot,
+        message.chat.id,
+        f"✅ <b>{html.escape(label)}</b> 已更新为 <code>{html.escape(str(display))}</code>。",
+        is_html=True,
+    )
     await _send_updated_config_menu(
         bot, message.chat.id, chat_id, scope, session_factory, chat_repo, redis_client
     )

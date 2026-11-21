@@ -1,5 +1,7 @@
 """管理员面板键盘与文本渲染。"""
 
+import html
+
 import redis.asyncio as aioredis
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -82,19 +84,24 @@ def _render_root_text(
     active_chats: int | None = None,
     active_bots: int | None = None,
 ) -> str:
-    """渲染控制台首页文本（支持可选全局概览计数）。"""
+    """渲染控制台首页文本（受控 HTML，支持可选全局概览计数）。"""
     overview = ""
     if total_chats is not None and active_chats is not None:
-        bot_part = f" ｜ 在线 Bot `{active_bots}` 个" if active_bots is not None else ""
-        overview = f"📊 **系统概览**：已托管 `{total_chats}` 群（启用 `{active_chats}`）{bot_part}\n\n"
+        bot_part = (
+            f" ｜ 在线 Bot <code>{active_bots}</code> 个" if active_bots is not None else ""
+        )
+        overview = (
+            f"📊 <b>系统概览</b>：已托管 <code>{total_chats}</code> 群"
+            f"（启用 <code>{active_chats}</code>）{bot_part}\n\n"
+        )
     return (
-        "👑 **超级管理员控制台 (Memoflow)**\n\n"
+        "👑 <b>超级管理员控制台 (Memoflow)</b>\n\n"
         f"{overview}"
-        "📋 **群组管理**：群组启停、人设、主动讨论、流控与 LLM\n"
-        "💬 **代理对话**：在私聊中代入指定群组记忆问答\n"
-        "🤖 **机器人管理**：多 Bot 实例状态与在线纳管\n"
-        "🌐 **模型与供应商**：供应商密钥、模型单价与全局默认\n"
-        "🎭 **预设人设**：维护全局人设模板，支持群组复用与群管切换\n\n"
+        "📋 <b>群组管理</b>：群组启停、人设、主动讨论、流控与 LLM\n"
+        "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
+        "🤖 <b>机器人管理</b>：多 Bot 实例状态与在线纳管\n"
+        "🌐 <b>模型与供应商</b>：供应商密钥、模型单价与全局默认\n"
+        "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 
@@ -126,15 +133,15 @@ def _filter_chats(chats: list, status_filter: str = "all") -> list:
 
 
 def _render_groups_text(chats: list, status_filter: str = "all") -> str:
-    """渲染群组列表顶部概览文本。"""
+    """渲染群组列表顶部概览文本（受控 HTML）。"""
     total = len(chats)
     active = sum(1 for c in chats if c.is_active)
     inactive = total - active
     filter_names = {"all": "全部", "active": "仅已启用", "inactive": "仅已停用"}
     cur_label = filter_names.get(status_filter, "全部")
     return (
-        f"📋 **已托管群组列表**（共 `{total}` ｜ 🟢 `{active}` ｜ 🔴 `{inactive}`）\n\n"
-        f"当前视图：**{cur_label}**，点击下方群组进入设置面板："
+        f"📋 <b>已托管群组列表</b>（共 <code>{total}</code> ｜ 🟢 <code>{active}</code> ｜ 🔴 <code>{inactive}</code>）\n\n"
+        f"当前视图：<b>{html.escape(cur_label)}</b>，点击下方群组进入设置面板："
     )
 
 
@@ -187,29 +194,39 @@ def _render_chat_menu_text(
     flow_stats: dict | None = None,
     llm_model: str | None = None,
 ) -> str:
-    """渲染群组设置面板正文摘要（汇总所有核心配置与实时指标）。"""
+    """渲染群组设置面板正文摘要（受控 HTML，动态字段严格转义）。"""
     active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
-    prompt_tag = format_persona_summary_label(chat)
+    prompt_tag = html.escape(format_persona_summary_label(chat))
+    proactive_mode_disp = html.escape(
+        str(PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode))
+    )
     proactive_tag = (
-        f"🟢 开启（{PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)}）"
+        f"🟢 开启（{proactive_mode_disp}）"
         if chat.proactive_enabled
         else "🔴 关闭"
     )
-    llm_tag = f"按群 `{llm_model}`" if llm_model else "全局默认"
+    llm_tag = f"按群 <code>{html.escape(llm_model)}</code>" if llm_model else "全局默认"
     raw_bot_id = getattr(chat, "bot_id", None)
-    bot_id_disp = raw_bot_id if isinstance(raw_bot_id, int) and not isinstance(raw_bot_id, bool) else "自动绑定"
+    bot_id_disp = (
+        raw_bot_id
+        if isinstance(raw_bot_id, int) and not isinstance(raw_bot_id, bool)
+        else "自动绑定"
+    )
+    safe_title = html.escape(chat.title or "未知群组")
+    safe_tz = html.escape(str(chat.timezone))
+    safe_source = html.escape(str(chat.ingestion_source))
     lines = [
-        "⚙️ **群组设置**\n",
-        f"**{chat.title or '未知群组'}** (`{chat.chat_id}`)\n",
-        f"- 运行状态：{active_tag} ｜ 负责 Bot：`{bot_id_disp}`",
-        f"- 基础环境：时区 `{chat.timezone}` ｜ 导入源 `{chat.ingestion_source}`",
+        "⚙️ <b>群组设置</b>\n",
+        f"<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n",
+        f"- 运行状态：{active_tag} ｜ 负责 Bot：<code>{bot_id_disp}</code>",
+        f"- 基础环境：时区 <code>{safe_tz}</code> ｜ 导入源 <code>{safe_source}</code>",
         f"- 人设：{prompt_tag} ｜ LLM：{llm_tag}",
         f"- 主动讨论：{proactive_tag}",
     ]
     if mem_stats is not None:
         lines.append(
-            f"- 记忆消息：`{mem_stats.get('message_count', 0)}` 条 / "
-            f"长期分块：`{mem_stats.get('chunk_count', 0)}` 块"
+            f"- 记忆消息：<code>{mem_stats.get('message_count', 0)}</code> 条 / "
+            f"长期分块：<code>{mem_stats.get('chunk_count', 0)}</code> 块"
         )
     if flow_stats is not None:
         lines.append(f"- 问答流控：{_format_flow_summary(chat, flow_stats)}")
@@ -222,7 +239,7 @@ def _format_flow_summary(chat, flow_stats: dict) -> str:
     if not isinstance(daily, (int, float)):
         daily = DEFAULT_DAILY_LIMIT
     if daily <= 0:
-        return f"并发 `{flow_stats['sem_in_use']}/{max_c}` / 今日问答：已禁用"
+        return f"并发 <code>{flow_stats['sem_in_use']}/{max_c}</code> / 今日问答：已禁用"
     raw_used = float(flow_stats.get("daily_used", 0.0) or 0.0)
     used_str = (
         format_limit_amount(raw_used)
@@ -235,9 +252,9 @@ def _format_flow_summary(chat, flow_stats: dict) -> str:
         q_limit = 200
     q_count = flow_stats.get("daily_question_count", 0)
     return (
-        f"并发 `{flow_stats['sem_in_use']}/{max_c}` / "
-        f"今日 Credits `{used_str}/{limit_str}` / "
-        f"今日次数 `{q_count}/{q_limit}`"
+        f"并发 <code>{flow_stats['sem_in_use']}/{max_c}</code> / "
+        f"今日 Credits <code>{used_str}/{limit_str}</code> / "
+        f"今日次数 <code>{q_count}/{q_limit}</code>"
     )
 
 
@@ -331,7 +348,9 @@ async def _refresh_chat_menu(
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return False
-    await _edit_panel(callback, text, _build_chat_menu_keyboard(chat, llm_model=llm_model))
+    await _edit_panel(
+        callback, text, _build_chat_menu_keyboard(chat, llm_model=llm_model), is_html=True
+    )
     return True
 
 
@@ -374,12 +393,14 @@ async def _refresh_basic_settings(
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return False
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, text, kb, is_html=True)
     return True
 
 
 def _render_proxy_chats_text(chats: list) -> str:
-    return f"💬 **请选择要进入对话上下文的目标群组**（共 `{len(chats)}` 个）："
+    return (
+        f"💬 <b>请选择要进入对话上下文的目标群组</b>（共 <code>{len(chats)}</code> 个）："
+    )
 
 
 def _build_proxy_chat_keyboard(chats: list, page: int = 0) -> InlineKeyboardMarkup:

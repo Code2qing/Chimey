@@ -1,5 +1,7 @@
 """超管私聊控制台：🌐 模型供应商与模型注册表（能力标签、三档积分定价、连通性测试）回调处理器。"""
 
+import html
+
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -50,7 +52,7 @@ async def _refresh_llmhub_panel(
         kb = _build_llmhub_keyboard(global_cfg, providers)
     if prefix:
         text = f"{prefix}\n\n{text}"
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, text, kb, is_html=True)
 
 
 @admin_router.callback_query(F.data == "adm:llmhub", SuperAdminFilter())
@@ -78,7 +80,12 @@ async def cb_provider_add_start(callback: CallbackQuery, state: FSMContext) -> N
             [InlineKeyboardButton(text="🔙 返回", callback_data="adm:llmhub")]
         ]
     )
-    await _edit_panel(callback, f"🏢 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await _edit_panel(
+        callback,
+        f"🏢 <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。",
+        kb,
+        is_html=True,
+    )
     await callback.answer()
 
 
@@ -101,7 +108,7 @@ async def cb_provider_detail(
     if not panel:
         await callback.answer("供应商不存在", show_alert=True)
         return
-    await _edit_panel(callback, *panel)
+    await _edit_panel(callback, *panel, is_html=True)
     await callback.answer()
 
 
@@ -129,7 +136,12 @@ async def cb_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> 
             ]
         ]
     )
-    await _edit_panel(callback, f"🏢 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await _edit_panel(
+        callback,
+        f"🏢 <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。",
+        kb,
+        is_html=True,
+    )
     await callback.answer()
 
 
@@ -156,9 +168,10 @@ async def cb_provider_delete_confirm(
     kb = _build_confirm_keyboard("⚠️ 确认删除供应商", f"adm:provdelok:{provider_id}", f"adm:prov:{provider_id}")
     await _edit_panel(
         callback,
-        f"⚠️ **确认删除供应商：{prov_name}？**\n\n"
-        f"此操作将级联删除旗下 `{m_count}` 个模型，且已绑定这些模型的全局/单群角色槽位将自动解绑。",
+        f"⚠️ <b>确认删除供应商：{html.escape(prov_name)}？</b>\n\n"
+        f"此操作将级联删除旗下 <code>{m_count}</code> 个模型，且已绑定这些模型的全局/单群角色槽位将自动解绑。",
         kb,
+        is_html=True,
     )
     await callback.answer()
 
@@ -205,7 +218,12 @@ async def cb_model_add_start(callback: CallbackQuery, state: FSMContext) -> None
             ]
         ]
     )
-    await _edit_panel(callback, f"🤖 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await _edit_panel(
+        callback,
+        f"🤖 <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。",
+        kb,
+        is_html=True,
+    )
     await callback.answer()
 
 
@@ -228,7 +246,7 @@ async def cb_model_detail(
     if not panel:
         await callback.answer("模型不存在", show_alert=True)
         return
-    await _edit_panel(callback, *panel)
+    await _edit_panel(callback, *panel, is_html=True)
     await callback.answer()
 
 
@@ -257,7 +275,7 @@ async def cb_model_toggle(
         updated = await llm_repository.get_model(session, model_id)
         panel = (_render_model_text(updated), _build_model_keyboard(updated)) if updated else None
     if panel:
-        await _edit_panel(callback, *panel)
+        await _edit_panel(callback, *panel, is_html=True)
     await callback.answer("已更新模型能力")
 
 
@@ -285,7 +303,12 @@ async def cb_model_edit_start(callback: CallbackQuery, state: FSMContext) -> Non
             ]
         ]
     )
-    await _edit_panel(callback, f"🤖 **{label}**\n\n{hint}\n\n发送 /cancel 可取消。", kb)
+    await _edit_panel(
+        callback,
+        f"🤖 <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。",
+        kb,
+        is_html=True,
+    )
     await callback.answer()
 
 
@@ -311,13 +334,13 @@ async def cb_model_test(
         return
     model_key, key_enc, api_base, disp_name, base_text, kb = snap
     await callback.answer()
-    await _edit_panel(callback, f"⏳ 正在测试连通性…\n\n{base_text}", kb)
+    await _edit_panel(callback, f"⏳ 正在测试连通性…\n\n{base_text}", kb, is_html=True)
     try:
         api_key = decrypt_api_key(key_enc)
         await test_llm_triple(model_key, api_key, api_base, disp_name)
-        await _edit_panel(callback, f"✅ 连通性测试通过！\n\n{base_text}", kb)
+        await _edit_panel(callback, f"✅ 连通性测试通过！\n\n{base_text}", kb, is_html=True)
     except (LLMConfigError, LLMConfigValidationError) as exc:
-        await _edit_panel(callback, f"❌ {exc}\n\n{base_text}", kb)
+        await _edit_panel(callback, f"❌ {html.escape(str(exc))}\n\n{base_text}", kb, is_html=True)
 
 
 @admin_router.callback_query(F.data.startswith("adm:mdldel:"), SuperAdminFilter())
@@ -343,9 +366,10 @@ async def cb_model_delete_confirm(
     kb = _build_confirm_keyboard("⚠️ 确认删除模型", f"adm:mdldelok:{model_id}", f"adm:mdl:{model_id}")
     await _edit_panel(
         callback,
-        f"⚠️ **确认删除模型：{disp_name} (`{m_key}`)？**\n\n"
+        f"⚠️ <b>确认删除模型：{html.escape(disp_name)} (<code>{html.escape(m_key)}</code>)？</b>\n\n"
         "删除后已绑定该模型的全局/单群角色槽位将自动解绑并回退。",
         kb,
+        is_html=True,
     )
     await callback.answer()
 
@@ -376,6 +400,6 @@ async def cb_model_delete(
         panel = (_render_provider_text(provider), _build_provider_keyboard(provider)) if provider else None
     await callback.answer("🗑️ 模型已删除")
     if panel:
-        await _edit_panel(callback, "🗑️ 模型已删除。\n\n" + panel[0], panel[1])
+        await _edit_panel(callback, "🗑️ 模型已删除。\n\n" + panel[0], panel[1], is_html=True)
     else:
         await _refresh_llmhub_panel(callback, session_factory, llm_repository)

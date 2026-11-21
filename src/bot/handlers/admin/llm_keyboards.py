@@ -1,5 +1,7 @@
 """LLM 供应商、模型注册表与角色槽位绑定面板的文本与键盘渲染模块。"""
 
+import html
+
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
@@ -13,15 +15,19 @@ _MODEL_PICKER_PAGE_SIZE = 8
 
 def _format_model_tag(model: LLMModel | None, default_text: str = "未配置") -> str:
     if model is None:
-        return default_text
-    prov_name = model.provider.name if getattr(model, "provider", None) else "未知供应商"
-    return f"`{prov_name} / {model.display_name}` (`{model.model_key}`)"
+        return html.escape(default_text)
+    prov_name = (
+        html.escape(model.provider.name) if getattr(model, "provider", None) else "未知供应商"
+    )
+    disp = html.escape(model.display_name or "")
+    key = html.escape(model.model_key or "")
+    return f"<code>{prov_name} / {disp}</code> (<code>{key}</code>)"
 
 
 def _render_llmhub_text(
     global_cfg: ChatLLMConfig | None, providers: list[LLMProvider]
 ) -> str:
-    """渲染全局「🌐 模型与供应商管理」首页文本"""
+    """渲染全局「🌐 模型与供应商管理」首页文本（受控 HTML）。"""
     main_m = global_cfg.main_model if global_cfg else None
     scorer_m = global_cfg.scorer_model if global_cfg else None
     eff_scorer_m = scorer_m or main_m
@@ -31,14 +37,14 @@ def _render_llmhub_text(
     total_models = sum(len(p.models or []) for p in providers)
 
     lines = [
-        "🌐 **模型与供应商管理**\n",
-        "📌 **全局默认角色绑定**：",
+        "🌐 <b>模型与供应商管理</b>\n",
+        "📌 <b>全局默认角色绑定</b>：",
         f"- 主问答模型：{_format_model_tag(main_m)}",
-        f"- 主模型思考档位：`{main_eff if (main_m and main_m.supports_reasoning) else '不支持/关闭'}`",
+        f"- 主模型思考档位：<code>{html.escape(main_eff) if (main_m and main_m.supports_reasoning) else '不支持/关闭'}</code>",
         f"- 意愿打分模型：{_format_model_tag(scorer_m, '跟随主模型')}",
-        f"- 打分思考档位：`{scorer_eff if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}`",
+        f"- 打分思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
         f"- 视觉转写模型：{_format_model_tag(vision_m, '自动(主模型直连或未配)')}\n",
-        f"🏢 **已注册供应商**：`{len(providers)}` 个 ｜ **模型总数**：`{total_models}` 个",
+        f"🏢 <b>已注册供应商</b>：<code>{len(providers)}</code> 个 ｜ <b>模型总数</b>：<code>{total_models}</code> 个",
     ]
     return "\n".join(lines)
 
@@ -91,25 +97,26 @@ def _build_llmhub_keyboard(
 
 
 def _render_provider_text(provider: LLMProvider) -> str:
-    """渲染单个供应商详情页文本"""
+    """渲染单个供应商详情页文本（受控 HTML，动态字段严格转义）。"""
     try:
         key_mask = mask_api_key(decrypt_api_key(provider.api_key_enc))
     except LLMConfigError:
         key_mask = "⚠️ 解密失败（请重新设置）"
     models = provider.models or []
     lines = [
-        f"🏢 **供应商：{provider.name}**\n",
-        f"- **API Base**：`{provider.api_base}`",
-        f"- **API Key**：`{key_mask}`",
-        f"- **旗下模型数**：`{len(models)}` 个\n",
+        f"🏢 <b>供应商：{html.escape(provider.name or '')}</b>\n",
+        f"- <b>API Base</b>：<code>{html.escape(provider.api_base or '')}</code>",
+        f"- <b>API Key</b>：<code>{html.escape(key_mask)}</code>",
+        f"- <b>旗下模型数</b>：<code>{len(models)}</code> 个\n",
     ]
     if models:
-        lines.append("📦 **模型列表**（点击下方模型按钮可配置能力与 Credits 单价）：")
+        lines.append("📦 <b>模型列表</b>（点击下方模型按钮可配置能力与 Credits 单价）：")
         for m in models:
             v_tag = "👁️多模态" if m.supports_vision else "纯文本"
             r_tag = "🧠可思考" if m.supports_reasoning else "普通"
             lines.append(
-                f"• **{m.display_name}** (`{m.model_key}`) [{v_tag} | {r_tag}]"
+                f"• <b>{html.escape(m.display_name or '')}</b> "
+                f"(<code>{html.escape(m.model_key or '')}</code>) [{v_tag} | {r_tag}]"
             )
     else:
         lines.append("📦 暂无模型，请点击下方「➕ 新增模型」添加。")
@@ -167,8 +174,8 @@ def _build_provider_keyboard(provider: LLMProvider) -> InlineKeyboardMarkup:
 
 
 def _render_model_text(model: LLMModel) -> str:
-    """渲染单个模型详情与定价配置文本"""
-    prov_name = model.provider.name if model.provider else "未知"
+    """渲染单个模型详情与定价配置文本（受控 HTML，动态字段严格转义）。"""
+    prov_name = html.escape(model.provider.name) if model.provider else "未知"
     v_str = "🟢 支持（可直连看图）" if model.supports_vision else "🔴 不支持"
     r_str = "🟢 支持（可选 low/medium/high）" if model.supports_reasoning else "🔴 不支持"
     in_p = format_limit_amount(model.input_price_per_m)
@@ -179,15 +186,15 @@ def _render_model_text(model: LLMModel) -> str:
     )
     out_p = format_limit_amount(model.output_price_per_m)
     return (
-        f"🤖 **模型详情：{model.display_name}**\n\n"
-        f"- **所属供应商**：`{prov_name}`\n"
-        f"- **调用标识 (model_key)**：`{model.model_key}`\n"
-        f"- **多模态看图**：{v_str}\n"
-        f"- **思考档位调节**：{r_str}\n\n"
-        "💰 **Token Credits 单价（每百万 Tokens）**：\n"
-        f"- **常规输入价**：`{in_p}` Credits / 1M\n"
-        f"- **缓存命中输入价**：`{cache_p}` Credits / 1M\n"
-        f"- **输出单价**：`{out_p}` Credits / 1M"
+        f"🤖 <b>模型详情：{html.escape(model.display_name or '')}</b>\n\n"
+        f"- <b>所属供应商</b>：<code>{prov_name}</code>\n"
+        f"- <b>调用标识 (model_key)</b>：<code>{html.escape(model.model_key or '')}</code>\n"
+        f"- <b>多模态看图</b>：{v_str}\n"
+        f"- <b>思考档位调节</b>：{r_str}\n\n"
+        "💰 <b>Token Credits 单价（每百万 Tokens）</b>：\n"
+        f"- <b>常规输入价</b>：<code>{in_p}</code> Credits / 1M\n"
+        f"- <b>缓存命中输入价</b>：<code>{cache_p}</code> Credits / 1M\n"
+        f"- <b>输出单价</b>：<code>{out_p}</code> Credits / 1M"
     )
 
 
@@ -250,7 +257,7 @@ def _render_chat_llm_binding_text(
     chat_cfg: ChatLLMConfig | None,
     global_cfg: ChatLLMConfig | None,
 ) -> str:
-    """渲染单群「🤖 LLM 配置」角色槽位绑定面板文本"""
+    """渲染单群「🤖 LLM 配置」角色槽位绑定面板文本（受控 HTML）。"""
     c_main = chat_cfg.main_model if chat_cfg else None
     g_main = global_cfg.main_model if global_cfg else None
     c_scorer = chat_cfg.scorer_model if chat_cfg else None
@@ -273,17 +280,17 @@ def _render_chat_llm_binding_text(
         if c_vision
         else f"🌐 跟随全局 ({_format_model_tag(g_vision, '自动')})"
     )
-    eff_main = (chat_cfg.main_reasoning_effort if chat_cfg else None) or "默认/关闭"
-    eff_scorer = (chat_cfg.scorer_reasoning_effort if chat_cfg else None) or "默认/关闭"
+    eff_main = html.escape((chat_cfg.main_reasoning_effort if chat_cfg else None) or "默认/关闭")
+    eff_scorer = html.escape((chat_cfg.scorer_reasoning_effort if chat_cfg else None) or "默认/关闭")
 
     return (
-        f"🤖 **按群 LLM 角色配置**\n"
-        f"**{chat_title}** (`{chat_id}`)\n\n"
-        f"- **主问答模型**：{main_str}\n"
-        f"- **主模型思考档位**：`{eff_main}`\n"
-        f"- **意愿打分模型**：{scorer_str}\n"
-        f"- **打分思考档位**：`{eff_scorer}`\n"
-        f"- **视觉转写模型**：{vision_str}\n\n"
+        "🤖 <b>按群 LLM 角色配置</b>\n"
+        f"<b>{html.escape(chat_title or '未知群组')}</b> (<code>{chat_id}</code>)\n\n"
+        f"- <b>主问答模型</b>：{main_str}\n"
+        f"- <b>主模型思考档位</b>：<code>{eff_main}</code>\n"
+        f"- <b>意愿打分模型</b>：{scorer_str}\n"
+        f"- <b>打分思考档位</b>：<code>{eff_scorer}</code>\n"
+        f"- <b>视觉转写模型</b>：{vision_str}\n\n"
         "💡 点击下方按钮可直接从已注册的模型池中点选切换。"
     )
 

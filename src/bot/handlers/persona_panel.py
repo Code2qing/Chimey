@@ -121,7 +121,9 @@ async def edit_group_panel(
         if "can't parse entities" in low or "inline url is invalid" in low:
             try:
                 await callback.message.edit_text(
-                    _html_to_plain_fallback(html_text), reply_markup=reply_markup
+                    _html_to_plain_fallback(html_text),
+                    parse_mode=None,
+                    reply_markup=reply_markup,
                 )
                 return
             except Exception:

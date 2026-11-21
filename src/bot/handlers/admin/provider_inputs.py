@@ -1,10 +1,12 @@
 """超管私聊控制台：🌐 模型供应商与模型注册表的 FSM 文本输入处理模块。"""
 
+import html
+
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from sqlalchemy.exc import IntegrityError
 
-from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.bot.utils.sender import safe_send_message
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
@@ -20,15 +22,17 @@ from .llm_keyboards import (
     _render_model_text,
     _render_provider_text,
 )
+from .utils import _send_panel_message
 
 
 async def _send_panel_reply(message: Message, text: str, reply_markup) -> None:
     """统一以 HTML 格式回发配置结果面板，避免各输入分支重复 send_message 样板。"""
-    await message.bot.send_message(
-        chat_id=message.chat.id,
-        text=markdown_to_telegram_html(text),
-        parse_mode="HTML",
+    await _send_panel_message(
+        message.bot,
+        message.chat.id,
+        text,
         reply_markup=reply_markup,
+        is_html=True,
     )
 
 
@@ -46,19 +50,24 @@ async def _handle_add_provider_input(
     await _delete_secret_input_safe(message)
     lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
     if len(lines) < 3:
-        await safe_send_message(message.bot, message.chat.id, "❌ 格式不正确：请分 3 行发送（第1行名称、第2行 API Base、第3行 API Key），或发送 /cancel 取消。")
+        await safe_send_message(
+            message.bot,
+            message.chat.id,
+            "❌ 格式不正确：请分 3 行发送（第1行名称、第2行 API Base、第3行 API Key），或发送 /cancel 取消。",
+            parse_mode=None,
+        )
         return
     name, api_base, api_key = lines[0], lines[1], lines[2]
     try:
         validate_provider_fields(name, api_base, api_key)
         key_enc = encrypt_api_key(api_key)
     except LLMConfigValidationError as exc:
-        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}")
+        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}", parse_mode=None)
         return
     async with session_factory() as session:
         existing = await repo.get_provider_by_name(session, name)
     if existing:
-        await safe_send_message(message.bot, message.chat.id, f"❌ 供应商 `{name}` 已存在。")
+        await safe_send_message(message.bot, message.chat.id, f"❌ 供应商 {name} 已存在。", parse_mode=None)
         return
     try:
         async with session_factory.begin() as session:
@@ -68,14 +77,18 @@ async def _handle_add_provider_input(
         # 否则下一条消息仍会被当作本次新增输入消费。
         await safe_send_message(
             message.bot, message.chat.id,
-            f"❌ 供应商 `{name}` 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            f"❌ 供应商 {name} 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            parse_mode=None,
         )
         await state.clear()
         return
     await state.clear()
     async with session_factory() as session:
         fresh = await repo.get_provider(session, provider.id)
-        panel = (f"✅ 供应商 **{fresh.name}** 已创建！\n\n{_render_provider_text(fresh)}", _build_provider_keyboard(fresh)) if fresh else None
+        panel = (
+            f"✅ 供应商 <b>{html.escape(fresh.name)}</b> 已创建！\n\n{_render_provider_text(fresh)}",
+            _build_provider_keyboard(fresh),
+        ) if fresh else None
     if panel:
         await _send_panel_reply(message, *panel)
 
@@ -101,12 +114,12 @@ async def _handle_edit_provider_input(
     if key == "edit_provider_key":
         await _delete_secret_input_safe(message)
     if not raw:
-        await safe_send_message(message.bot, message.chat.id, "❌ 内容不能为空。")
+        await safe_send_message(message.bot, message.chat.id, "❌ 内容不能为空。", parse_mode=None)
         return
     try:
         updates = _build_provider_updates(key, raw)
     except LLMConfigValidationError as exc:
-        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}")
+        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}", parse_mode=None)
         return
     async with session_factory.begin() as session:
         await repo.update_provider(session, provider_id, **updates)
@@ -124,11 +137,11 @@ async def _handle_add_model_input(
     """处理新增模型输入：支持 `model_key` 或 `model_key | display_name`"""
     raw = (message.text or "").strip()
     if not raw:
-        await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。")
+        await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。", parse_mode=None)
         return
     m_key, disp = ([p.strip() for p in raw.split("|", 1)] if "|" in raw else [raw, raw])
     if not m_key:
-        await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。")
+        await safe_send_message(message.bot, message.chat.id, "❌ 模型标识不能为空。", parse_mode=None)
         return
     try:
         async with session_factory.begin() as session:
@@ -138,7 +151,8 @@ async def _handle_add_model_input(
         # 否则下一条消息仍会被当作本次新增输入消费。
         await safe_send_message(
             message.bot, message.chat.id,
-            f"❌ 模型 `{m_key}` 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            f"❌ 模型 {m_key} 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            parse_mode=None,
         )
         await state.clear()
         return
@@ -146,7 +160,7 @@ async def _handle_add_model_input(
     async with session_factory() as session:
         fresh = await repo.get_model(session, model.id)
         panel = (
-            f"✅ 模型 **{fresh.display_name}** 已创建！可继续切换能力或设置 Credits 单价：\n\n{_render_model_text(fresh)}",
+            f"✅ 模型 <b>{html.escape(fresh.display_name)}</b> 已创建！可继续切换能力或设置 Credits 单价：\n\n{_render_model_text(fresh)}",
             _build_model_keyboard(fresh),
         ) if fresh else None
     if panel:
@@ -176,13 +190,13 @@ async def _handle_edit_model_input(
     raw = (message.text or "").strip()
     if key == "edit_model_name":
         if not raw:
-            await safe_send_message(message.bot, message.chat.id, "❌ 名称不能为空。")
+            await safe_send_message(message.bot, message.chat.id, "❌ 名称不能为空。", parse_mode=None)
             return
         updates = {"display_name": raw}
     else:
         ok, price_val, err = _parse_price_input(raw, allow_clear=(key == "edit_model_cache_price"))
         if not ok:
-            await safe_send_message(message.bot, message.chat.id, f"❌ {err}")
+            await safe_send_message(message.bot, message.chat.id, f"❌ {err}", parse_mode=None)
             return
         field_map = {
             "edit_model_input_price": "input_price_per_m",

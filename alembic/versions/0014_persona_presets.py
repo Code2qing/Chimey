@@ -37,6 +37,10 @@ def upgrade() -> None:
             server_default=sa.func.now(),
             nullable=False,
         ),
+        sa.CheckConstraint(
+            "length(trim(prompt)) > 0",
+            name="ck_persona_presets_prompt_non_empty",
+        ),
     )
 
     op.add_column(

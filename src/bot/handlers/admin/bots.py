@@ -1,9 +1,11 @@
 """超级管理员控制台：Telegram 机器人资产管理与群组归属切换模块。"""
 
+import html
 import logging
 
 import redis.asyncio as aioredis
 from aiogram import F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -31,7 +33,7 @@ from .keyboards import (
     _build_bots_keyboard,
     _refresh_basic_settings,
 )
-from .utils import _edit_panel, _parse_cb_chat_id
+from .utils import _edit_panel, _html_to_plain_fallback, _parse_cb_chat_id
 
 logger = logging.getLogger("memoflow.admin.bots")
 
@@ -40,9 +42,9 @@ def _render_bots_overview_text(bots: list) -> str:
     """渲染机器人管理面板首页文本"""
     active_count = sum(1 for b in bots if b.is_active)
     return (
-        "🤖 **Telegram 机器人管理**\n\n"
-        f"- 已纳管 Bot 总数：`{len(bots)}` 个\n"
-        f"- 在线运行中：`{active_count}` 个\n\n"
+        "🤖 <b>Telegram 机器人管理</b>\n\n"
+        f"- 已纳管 Bot 总数：<code>{len(bots)}</code> 个\n"
+        f"- 在线运行中：<code>{active_count}</code> 个\n\n"
         "点击下方机器人查看详情、启停调度或设为主控默认。\n"
         "亦可点击「➕ 添加新机器人」热挂载上线新 Bot。"
     )
@@ -53,12 +55,12 @@ def _render_bot_detail_text(bot_acc, chat_count: int) -> str:
     status_tag = "🟢 在线运行中" if bot_acc.is_active else "🔴 已停用"
     role_tag = "⭐ 主控默认机器人" if bot_acc.is_default else "普通成员机器人"
     return (
-        f"🤖 **机器人详情：@{bot_acc.username}**\n\n"
-        f"- ID：`{bot_acc.bot_id}`\n"
-        f"- 昵称：{bot_acc.display_name}\n"
+        f"🤖 <b>机器人详情：@{html.escape(bot_acc.username or '')}</b>\n\n"
+        f"- ID：<code>{bot_acc.bot_id}</code>\n"
+        f"- 昵称：{html.escape(bot_acc.display_name or '')}\n"
         f"- 调度状态：{status_tag}\n"
         f"- 角色地位：{role_tag}\n"
-        f"- 管辖群组：`{chat_count}` 个群\n\n"
+        f"- 管辖群组：<code>{chat_count}</code> 个群\n\n"
         "可在此停用/启用调度，或设为主控默认机器。"
     )
 
@@ -74,7 +76,7 @@ async def cb_admin_bots_root(
     await state.clear()
     async with session_factory() as session:
         bots = await bot_repository.list_all_bots(session)
-    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
+    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots), is_html=True)
     await callback.answer()
 
 
@@ -101,7 +103,7 @@ async def cb_admin_bot_view(
         return
 
     kb = _build_bot_detail_keyboard(bot_acc.bot_id, bot_acc.is_active, bot_acc.is_default)
-    await _edit_panel(callback, _render_bot_detail_text(bot_acc, len(chats)), kb)
+    await _edit_panel(callback, _render_bot_detail_text(bot_acc, len(chats)), kb, is_html=True)
     await callback.answer()
 
 
@@ -114,10 +116,12 @@ async def cb_admin_bot_toggle(
     """切换指定机器人的激活调度状态"""
     bot_id_str = (callback.data or "").split(":")[-1]
     if not bot_id_str.isdigit():
+        await callback.answer("参数非法", show_alert=True)
         return
     async with session_factory() as session:
         bot_acc = await bot_repository.get_bot(session, int(bot_id_str))
     if not bot_acc:
+        await callback.answer("机器人记录不存在", show_alert=True)
         return
     if bot_acc.is_default and bot_acc.is_active:
         await callback.answer("⚠️ 默认主控机器人受保护，禁止停用！请先将其他机器人设为主控。", show_alert=True)
@@ -130,7 +134,7 @@ async def cb_admin_bot_toggle(
     await callback.answer(msg)
     async with session_factory() as session:
         bots = await bot_repository.list_all_bots(session)
-    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
+    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots), is_html=True)
 
 
 @admin_router.callback_query(F.data.startswith("adm:bot:setdefault:"), SuperAdminFilter())
@@ -142,6 +146,7 @@ async def cb_admin_bot_setdefault(
     """将指定机器人设为主控默认机器人"""
     bot_id_str = (callback.data or "").split(":")[-1]
     if not bot_id_str.isdigit():
+        await callback.answer("参数非法", show_alert=True)
         return
     bot_id = int(bot_id_str)
     async with session_factory.begin() as session:
@@ -150,7 +155,7 @@ async def cb_admin_bot_setdefault(
     await callback.answer("已设为主控默认机器人")
     async with session_factory() as session:
         bots = await bot_repository.list_all_bots(session)
-    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots))
+    await _edit_panel(callback, _render_bots_overview_text(bots), _build_bots_keyboard(bots), is_html=True)
 
 
 @admin_router.callback_query(F.data == "adm:bot:add", SuperAdminFilter())
@@ -158,15 +163,15 @@ async def cb_admin_bot_add(callback: CallbackQuery, state: FSMContext) -> None:
     """引导管理员输入待添加的 Bot Token"""
     await state.set_state(AdminBotInputState.waiting_token)
     text = (
-        "➕ **添加新 Telegram 机器人**\n\n"
-        "请向本对话发送待纳管的机器人 **Bot Token**（格式如 `123456789:ABCdef...`）。\n\n"
+        "➕ <b>添加新 Telegram 机器人</b>\n\n"
+        "请向本对话发送待纳管的机器人 <b>Bot Token</b>（格式如 <code>123456789:ABCdef...</code>）。\n\n"
         "系统将在线验证有效性、加密存储凭据并配置命令菜单（重启服务后正式上线接入）。\n"
         "如需取消，请发送 /cancel。"
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🔙 取消返回", callback_data="adm:bots")]]
     )
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, text, kb, is_html=True)
     await callback.answer()
 
 
@@ -181,23 +186,26 @@ async def msg_admin_bot_token_input(
     except Exception:
         pass
     if not token or ":" not in token:
-        await message.answer("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。")
+        await message.answer("⚠️ Token 格式不正确，请重新输入或发送 /cancel 取消。", parse_mode=None)
         return
     try:
         acc = await bot_manager.register_new_bot(session_factory=session_factory, token=token)
         await state.clear()
         reply_text = (
-            f"✅ **新机器人添加成功！**\n\n"
-            f"- 用户名：@{acc.username}\n"
-            f"- 昵称：{acc.display_name}\n"
-            f"- Bot ID：`{acc.bot_id}`\n\n"
+            "✅ <b>新机器人添加成功！</b>\n\n"
+            f"- 用户名：@{html.escape(acc.username or '')}\n"
+            f"- 昵称：{html.escape(acc.display_name or '')}\n"
+            f"- Bot ID：<code>{acc.bot_id}</code>\n\n"
             "凭证已加密存入数据库并完成命令菜单配置。\n"
             "⚠️ 提示：受 Telegram 长轮询机制限制，新机器人将在下一次服务重启时自动加载上线。"
         )
-        await message.answer(reply_text)
+        try:
+            await message.answer(reply_text, parse_mode="HTML")
+        except TelegramBadRequest:
+            await message.answer(_html_to_plain_fallback(reply_text), parse_mode=None)
     except Exception as e:
         logger.error("Failed to register new bot token: %s", e)
-        await message.answer("❌ 机器人验证或入库失败，请检查 Token 是否有效或网络是否畅通。")
+        await message.answer("❌ 机器人验证或入库失败，请检查 Token 是否有效或网络是否畅通。", parse_mode=None)
 
 
 @admin_router.callback_query(F.data.startswith("adm:cbot_menu:"), SuperAdminFilter())
@@ -218,14 +226,15 @@ async def cb_admin_chat_bot_menu(
     if not chat:
         await callback.answer("群组不存在", show_alert=True)
         return
+    cur_bot_disp = html.escape(str(chat.bot_id)) if chat.bot_id else "未绑定"
     text = (
-        f"🤖 **群组负责 Bot 切换**\n\n"
-        f"目标群组：**{chat.title}** (`{chat.chat_id}`)\n"
-        f"当前绑定：`{chat.bot_id or '未绑定'}`\n\n"
+        "🤖 <b>群组负责 Bot 切换</b>\n\n"
+        f"目标群组：<b>{html.escape(chat.title or f'Chat {chat_id}')}</b> (<code>{chat.chat_id}</code>)\n"
+        f"当前绑定：<code>{cur_bot_disp}</code>\n\n"
         "请选择由哪个机器人负责该群组的消息摄入与问答交互："
     )
     kb = _build_assign_bot_keyboard(chat_id, bots, chat.bot_id)
-    await _edit_panel(callback, text, kb)
+    await _edit_panel(callback, text, kb, is_html=True)
     await callback.answer()
 
 
@@ -240,6 +249,7 @@ async def cb_admin_chat_bot_set(
     """保存群组负责机器人的切换设置"""
     parts = (callback.data or "").split(":")
     if len(parts) < 4:
+        await callback.answer("参数错误", show_alert=True)
         return
     if not parts[2].lstrip("-").isdigit() or not parts[3].isdigit():
         await callback.answer("参数错误", show_alert=True)

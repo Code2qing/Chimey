@@ -41,7 +41,7 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
     "quiet_hours": (
         "proactive_quiet_hours",
         "免打扰时段",
-        "请输入免打扰时段 `HH:MM-HH:MM`（如 01:00-08:00），发送 “无” 则清除",
+        "请输入免打扰时段 <code>HH:MM-HH:MM</code>（如 01:00-08:00），发送 “无” 则清除",
     ),
 }
 
@@ -58,18 +58,18 @@ LLM_SLOT_LABELS: dict[str, str] = {
 LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
     "add_provider": (
         "新增模型供应商",
-        "请按 **3 行** 发送供应商信息（包含 Key，发送后本条消息将自动删除）：\n"
-        "第 1 行：供应商名称（如 `DeepSeek`）\n"
-        "第 2 行：API Base（如 `https://api.deepseek.com/v1`）\n"
-        "第 3 行：API Key（如 `sk-xxx`）",
+        "请按 <b>3 行</b> 发送供应商信息（包含 Key，发送后本条消息将自动删除）：\n"
+        "第 1 行：供应商名称（如 <code>DeepSeek</code>）\n"
+        "第 2 行：API Base（如 <code>https://api.deepseek.com/v1</code>）\n"
+        "第 3 行：API Key（如 <code>sk-xxx</code>）",
     ),
     "edit_provider_name": (
         "修改供应商名称",
-        "请输入新的供应商显示名称（如 `DeepSeek 官方`）：",
+        "请输入新的供应商显示名称（如 <code>DeepSeek 官方</code>）：",
     ),
     "edit_provider_base": (
         "修改 API Base",
-        "请输入兼容 OpenAI 协议的接口地址（必须以 `http://` 或 `https://` 开头）：",
+        "请输入兼容 OpenAI 协议的接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头）：",
     ),
     "edit_provider_key": (
         "更换 API Key",
@@ -77,24 +77,24 @@ LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "add_model": (
         "新增模型",
-        "请输入模型标识 `model_key`（如 `deepseek-chat`），\n"
-        "或用 `|` 同时指定显示名称：`deepseek-chat | DeepSeek-V3`",
+        "请输入模型标识 <code>model_key</code>（如 <code>deepseek-chat</code>），\n"
+        "或用 <code>|</code> 同时指定显示名称：<code>deepseek-chat | DeepSeek-V3</code>",
     ),
     "edit_model_name": (
         "修改模型显示名称",
-        "请输入新的模型显示名称（如 `DeepSeek-V3`）：",
+        "请输入新的模型显示名称（如 <code>DeepSeek-V3</code>）：",
     ),
     "edit_model_input_price": (
         "常规输入单价 (Credits/1M Tokens)",
-        "请输入常规输入每百万 Token 消耗的 Credits（非负数字，如 `2000`）：",
+        "请输入常规输入每百万 Token 消耗的 Credits（非负数字，如 <code>2000</code>）：",
     ),
     "edit_model_cache_price": (
         "缓存命中输入单价 (Credits/1M Tokens)",
-        "请输入缓存命中输入每百万 Token 消耗的 Credits（非负数字，如 `500`；发送 `-` 则与常规输入同价）：",
+        "请输入缓存命中输入每百万 Token 消耗的 Credits（非负数字，如 <code>500</code>；发送 <code>-</code> 则与常规输入同价）：",
     ),
     "edit_model_output_price": (
         "输出单价 (Credits/1M Tokens)",
-        "请输入输出每百万 Token 消耗的 Credits（非负数字，如 `8000`）：",
+        "请输入输出每百万 Token 消耗的 Credits（非负数字，如 <code>8000</code>）：",
     ),
 }
 

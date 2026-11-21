@@ -1,5 +1,6 @@
 """群组时区设置：预设选择与自定义文本输入。"""
 
+import html
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import redis.asyncio as aioredis
@@ -11,7 +12,7 @@ from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
 from src.bot.utils.chat_status import invalidate_chat_proactive_config
-from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
+from src.bot.utils.sender import safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import BotRepository, ChatRepository
 from src.db.repositories import bot_repo as default_bot_repo
@@ -23,7 +24,7 @@ from .keyboards import (
     _load_basic_settings_parts,
     _refresh_basic_settings,
 )
-from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id
+from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id, _send_panel_message
 
 
 @admin_router.callback_query(F.data.startswith("adm:tzmenu:"), SuperAdminFilter())
@@ -36,7 +37,12 @@ async def cb_timezone_menu(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    await _edit_panel(callback, "🌍 **请选择群组时区：**", _build_tzmenu_keyboard(chat_id))
+    await _edit_panel(
+        callback,
+        "🌍 <b>请选择群组时区：</b>",
+        _build_tzmenu_keyboard(chat_id),
+        is_html=True,
+    )
     await callback.answer()
 
 
@@ -91,12 +97,13 @@ async def cb_timezone_custom(
     await state.update_data(panel_chat_id=chat_id)
     await _edit_panel(
         callback,
-        f"🌍 **自定义时区**\n\n当前时区：`{chat.timezone}`\n\n"
-        "请直接发送时区名称（如 `Asia/Shanghai`、`UTC`、`America/New_York`）。\n"
+        f"🌍 <b>自定义时区</b>\n\n当前时区：<code>{html.escape(str(chat.timezone))}</code>\n\n"
+        "请直接发送时区名称（如 <code>Asia/Shanghai</code>、<code>UTC</code>、<code>America/New_York</code>）。\n"
         "发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:tzmenu:{chat_id}")]]
         ),
+        is_html=True,
     )
     await callback.answer()
 
@@ -114,11 +121,19 @@ async def _reply_tz_updated(
     chat, menu_text, kb = await _load_basic_settings_parts(
         session_factory, chat_id, repo, bot_repo
     )
-    await safe_send_message(bot, reply_chat_id, f"✅ 群组 `{chat_id}` 的时区已更新为 `{tz_str}`。")
+    await _send_panel_message(
+        bot,
+        reply_chat_id,
+        f"✅ 群组 <code>{chat_id}</code> 的时区已更新为 <code>{html.escape(tz_str)}</code>。",
+        is_html=True,
+    )
     if chat:
-        await bot.send_message(
-            chat_id=reply_chat_id, text=markdown_to_telegram_html(menu_text),
-            parse_mode="HTML", reply_markup=kb,
+        await _send_panel_message(
+            bot,
+            reply_chat_id,
+            menu_text,
+            reply_markup=kb,
+            is_html=True,
         )
 
 
@@ -142,15 +157,16 @@ async def handle_custom_timezone_input(
     tz_str = (message.text or "").strip()
     if not chat_id:
         await state.clear()
-        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None)
         return
     try:
         ZoneInfo(tz_str)
     except ZoneInfoNotFoundError:
         await safe_send_message(
             bot, message.chat.id,
-            f"❌ 无效的时区名称：`{tz_str}`。\n请重新发送有效时区，或发送 /cancel 取消。",
+            f"❌ 无效的时区名称：「{tz_str}」。\n请重新发送有效时区，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     async with session_factory.begin() as session:

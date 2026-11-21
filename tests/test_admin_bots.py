@@ -177,3 +177,58 @@ async def test_admin_chat_bot_menu_and_set(fake_redis):
             assert mock_set.call_args.args[0] is fake_redis
             assert mock_set.call_args.args[1] is fake_factory
             mock_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_admin_bot_m15_html_escape_and_invalid_callback_answers():
+    from aiogram.exceptions import TelegramBadRequest
+
+    # 1) msg_admin_bot_token_input 转义 display_name / username 并显式传 parse_mode="HTML"
+    msg = MagicMock()
+    msg.text = "123456789:ABC_def_valid_token"
+    msg.answer = AsyncMock()
+    msg.delete = AsyncMock()
+    state = AsyncMock()
+    session_factory = MagicMock()
+    evil_acc = make_bot_account(123456789, username="evil<bot")
+    evil_acc.display_name = "Bob & <Co>"
+    with patch(
+        "src.bot.handlers.admin.bots.bot_manager.register_new_bot",
+        new=AsyncMock(return_value=evil_acc),
+    ):
+        await msg_admin_bot_token_input(msg, state, session_factory)
+    assert msg.answer.call_args.kwargs.get("parse_mode") == "HTML"
+    sent_html = msg.answer.call_args.args[0]
+    assert "Bob &amp; &lt;Co&gt;" in sent_html
+    assert "@evil&lt;bot" in sent_html
+
+    # 2) 若 HTML 发送遭遇 TelegramBadRequest，降级为纯文本 (parse_mode=None)
+    msg_fb = MagicMock()
+    msg_fb.text = "123456789:ABC_def_valid_token"
+    msg_fb.answer = AsyncMock(
+        side_effect=[TelegramBadRequest(method=MagicMock(), message="can't parse"), None]
+    )
+    msg_fb.delete = AsyncMock()
+    with patch(
+        "src.bot.handlers.admin.bots.bot_manager.register_new_bot",
+        new=AsyncMock(return_value=evil_acc),
+    ):
+        await msg_admin_bot_token_input(msg_fb, AsyncMock(), session_factory)
+    assert msg_fb.answer.await_count == 2
+    assert msg_fb.answer.call_args_list[1].kwargs.get("parse_mode") is None
+    assert "<b>" not in msg_fb.answer.call_args_list[1].args[0]
+    assert "Bob & <Co>" in msg_fb.answer.call_args_list[1].args[0]
+
+    # 3) 非法参数与缺失记录的早退必须 answer callback，避免前端按钮一直转圈
+    b_repo = AsyncMock()
+    b_repo.get_bot = AsyncMock(return_value=None)
+    for bad_cb, handler in (
+        (make_callback("adm:bot:toggle:abc"), lambda c: cb_admin_bot_toggle(c, FakeSessionFactory(), bot_repository=b_repo)),
+        (make_callback("adm:bot:toggle:999"), lambda c: cb_admin_bot_toggle(c, FakeSessionFactory(), bot_repository=b_repo)),
+        (make_callback("adm:bot:setdefault:abc"), lambda c: cb_admin_bot_setdefault(c, FakeSessionFactory(), bot_repository=b_repo)),
+        (make_callback("adm:cbot_set:-1001"), lambda c: cb_admin_chat_bot_set(c, FakeSessionFactory())),
+    ):
+        await handler(bad_cb)
+        bad_cb.answer.assert_awaited_once()
+        assert bad_cb.answer.call_args.kwargs.get("show_alert") is True
+

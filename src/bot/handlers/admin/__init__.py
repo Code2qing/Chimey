@@ -16,7 +16,7 @@ from aiogram import Router
 admin_router = Router(name="admin_router")
 
 # 按注册顺序导入子模块：
-# 命令入口 → 面板导航 → 各配置域 → 统计 → 文本输入型 FSM → 代理会话 → 私聊兜底（必须最后）
+# 命令入口 → 面板导航 → 各配置域 → 文本输入型 FSM → 代理会话 → 私聊兜底（必须最后）
 from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     entry,
     panel,
@@ -27,7 +27,6 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     llmconfig,
     personas,
     prompt,
-    stats,
     timezone,
     proxy,
 )

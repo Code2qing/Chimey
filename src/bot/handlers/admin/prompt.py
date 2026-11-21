@@ -16,7 +16,13 @@ from src.db.repositories import ChatRepository, PersonaPresetRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
-from src.services.persona import format_prompt_preview, resolve_chat_persona
+from src.services.persona import (
+    PERSONA_PROMPT_MAX_LEN,
+    PersonaValidationError,
+    format_prompt_preview,
+    resolve_chat_persona,
+    validate_persona_prompt,
+)
 
 from .group_keyboards import _build_prompt_menu_keyboard, _render_prompt_menu_text
 from .keyboards import _build_chat_menu_keyboard, _get_chat_menu_bundle, _refresh_chat_menu
@@ -110,6 +116,7 @@ async def cb_prompt_set_preset(
         await callback.answer("该预设人设已不存在", show_alert=True)
         return
     try:
+        # 超管后台绑定有意走无条件更新以覆盖群内状态（含自定义锁）
         async with session_factory.begin() as session:
             await chat_repo.update_persona_preset(
                 session, chat_id=chat_id, persona_preset_id=preset_id
@@ -169,7 +176,9 @@ async def cb_prompt_input(
         current = "\n\n当前为默认人设（未自定义）。"
     await _edit_panel(
         callback,
-        f"✏️ <b>设置群组手动人设</b>{current}\n\n请直接发送新的人设文本。\n发送 /cancel 可取消。",
+        f"✏️ <b>设置群组手动人设</b>{current}\n\n"
+        f"请直接发送新的人设文本（不超过 {PERSONA_PROMPT_MAX_LEN} 字符）。\n"
+        "发送 /cancel 可取消。",
         InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:promptmenu:{chat_id}")]
@@ -211,7 +220,12 @@ async def _reply_prompt_updated(
     repo: ChatRepository,
     redis_client: aioredis.Redis | None,
 ) -> None:
-    await safe_send_message(bot, reply_chat_id, f"✅ 群组 `{chat_id}` 的人设已更新。")
+    await _send_panel_message(
+        bot,
+        reply_chat_id,
+        f"✅ 群组 <code>{chat_id}</code> 的人设已更新。",
+        is_html=True,
+    )
     chat, menu_text, llm_model = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client
     )
@@ -221,6 +235,7 @@ async def _reply_prompt_updated(
             reply_chat_id,
             menu_text,
             reply_markup=_build_chat_menu_keyboard(chat, llm_model=llm_model),
+            is_html=True,
         )
 
 
@@ -240,18 +255,22 @@ async def handle_prompt_input(
     bot = message.bot
     data = await state.get_data()
     chat_id = data.get("panel_chat_id")
-    new_prompt = (message.text or "").strip()
 
     if not chat_id:
         await state.clear()
-        await safe_send_message(bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。")
+        await safe_send_message(
+            bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None
+        )
         return
-    if not new_prompt:
+    try:
+        new_prompt = validate_persona_prompt(message.text)
+    except PersonaValidationError as exc:
         await safe_send_message(
             bot,
             message.chat.id,
-            "⚠️ 人设文本为空，请重新发送，或发送 /cancel 取消。",
+            f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return  # 保持在输入状态，允许重试
 

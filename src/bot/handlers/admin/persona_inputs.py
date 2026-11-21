@@ -15,6 +15,7 @@ from src.db.repositories import PersonaPresetRepository
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
 from src.services.persona import (
+    PERSONA_PROMPT_MAX_LEN,
     PersonaValidationError,
     validate_persona_description,
     validate_persona_name,
@@ -33,7 +34,10 @@ EDIT_FIELD_PROMPTS: dict[str, tuple[str, str]] = {
         "修改对外简介",
         "请输入新的对外简介（展示给群组管理员，不超过 256 字符；发送「无」或点击下方按钮可清空）：",
     ),
-    "prompt": ("修改人设提示词", "请发送新的完整提示词正文（支持多行）："),
+    "prompt": (
+        "修改人设提示词",
+        f"请发送新的完整提示词正文（支持多行，不超过 {PERSONA_PROMPT_MAX_LEN} 字符）：",
+    ),
 }
 
 
@@ -100,6 +104,7 @@ async def handle_create_persona_name(
         await safe_send_message(
             message.bot, message.chat.id, f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     async with session_factory() as session:
@@ -146,6 +151,7 @@ async def handle_create_persona_desc(message: Message, state: FSMContext) -> Non
         await safe_send_message(
             message.bot, message.chat.id, f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     data = await state.get_data()
@@ -162,7 +168,7 @@ async def handle_create_persona_desc(message: Message, state: FSMContext) -> Non
         f"➕ <b>新增预设人设（步骤 3/3）</b>\n\n"
         f"- 名称：<b>{safe_name}</b>\n"
         f"- 简介：{safe_desc}\n\n"
-        "请发送该预设的<b>完整人设提示词</b>（支持多行文本）。\n"
+        f"请发送该预设的<b>完整人设提示词</b>（支持多行文本，不超过 {PERSONA_PROMPT_MAX_LEN} 字符）。\n"
         "发送 /cancel 可取消。",
         kb,
         is_html=True,
@@ -187,7 +193,9 @@ async def handle_create_persona_prompt(
     desc = data.get("create_desc")
     if not name:
         await state.clear()
-        await safe_send_message(message.bot, message.chat.id, "⚠️ 创建状态已失效，请重新操作。")
+        await safe_send_message(
+            message.bot, message.chat.id, "⚠️ 创建状态已失效，请重新操作。", parse_mode=None
+        )
         return
     try:
         prompt = validate_persona_prompt(message.text)
@@ -195,6 +203,7 @@ async def handle_create_persona_prompt(
         await safe_send_message(
             message.bot, message.chat.id, f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     try:
@@ -259,7 +268,9 @@ async def handle_edit_persona_field(
     preset_id, field = data.get("preset_id"), data.get("edit_field")
     if not preset_id or field not in EDIT_FIELD_PROMPTS:
         await state.clear()
-        await safe_send_message(message.bot, message.chat.id, "⚠️ 编辑状态已失效，请重新操作。")
+        await safe_send_message(
+            message.bot, message.chat.id, "⚠️ 编辑状态已失效，请重新操作。", parse_mode=None
+        )
         return
     try:
         updates = _validate_edit_payload(field, message.text)
@@ -267,6 +278,7 @@ async def handle_edit_persona_field(
         await safe_send_message(
             message.bot, message.chat.id, f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     if field == "name" and await _check_duplicate_edit_name(
@@ -280,11 +292,14 @@ async def handle_edit_persona_field(
         await safe_send_message(
             message.bot, message.chat.id, "⚠️ 该名称已被占用，请换一个名称重试。",
             reply_to_message_id=message.message_id,
+            parse_mode=None,
         )
         return
     await state.clear()
     if updated is None:
-        await safe_send_message(message.bot, message.chat.id, "⚠️ 目标预设已不存在。")
+        await safe_send_message(
+            message.bot, message.chat.id, "⚠️ 目标预设已不存在。", parse_mode=None
+        )
         return
     await _reply_preset_detail(
         message, session_factory, persona_repo, preset_id, "✅ 预设人设已更新！"

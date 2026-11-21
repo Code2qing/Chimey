@@ -113,7 +113,7 @@ class ChatRepository(BaseRepository[Chat]):
         persona_preset_id: int | None,
         title: str | None = None,
     ) -> None:
-        """为群组指定预设人设或恢复系统默认（同时清空手动自定义人设，保证互斥）"""
+        """为群组指定预设人设或恢复系统默认（超管操作：有意绕过群内锁并清空手动自定义人设，保证互斥）。"""
         await self.upsert_chat(
             session,
             chat_id=chat_id,
@@ -143,7 +143,7 @@ class ChatRepository(BaseRepository[Chat]):
                 Chat.is_active.is_(True),
                 or_(
                     Chat.system_prompt.is_(None),
-                    func.btrim(Chat.system_prompt) == "",
+                    func.btrim(Chat.system_prompt, " \t\n\r") == "",
                 ),
             )
             .values(**values)
