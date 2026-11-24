@@ -83,9 +83,8 @@ class GroupPersonaCommandFilter(Filter):
         if not await is_chat_active(r, message.chat.id, session_factory=session_factory):
             return False
         target_username = (match.group(1) or "").lower()
-        bot_info = await bot.get_me()
-        bot_username = (bot_info.username or "").lower()
         if target_username:
+            bot_username = ((await bot.me()).username or "").lower()
             return bool(bot_username and target_username == bot_username)
         if not bot_manager.is_bot_active(bot.id):
             return False

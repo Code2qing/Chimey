@@ -93,7 +93,7 @@ def empty_query_short_circuit():
             if message is None:
                 return await func(*args, **kwargs)
             bot: Bot = message.bot  # type: ignore
-            bot_username = (await bot.get_me()).username
+            bot_username = (await bot.me()).username
             user_query = clean_query_text(message.text or message.caption or "", bot_username)
             photo_list = getattr(message, "photo", None)
             if user_query or extract_reply_info(message) or (isinstance(photo_list, list) and bool(photo_list)):
@@ -328,7 +328,7 @@ async def handle_agent_chat(
     if message.chat.type not in ("group", "supergroup"):
         return
     bot: Bot = message.bot  # type: ignore
-    bot_info = await bot.get_me()
+    bot_info = await bot.me()
     target_reply_info = extract_reply_info(message)
     user_query, image_data_url = await resolve_user_query_and_image(
         bot, message, bot_info.username, target_reply_info

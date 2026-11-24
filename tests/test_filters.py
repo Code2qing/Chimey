@@ -254,11 +254,11 @@ async def test_multi_bot_bare_ask_command_routing(fake_redis):
 
     bot_a = MagicMock()
     bot_a.id = 1001
-    bot_a.get_me = AsyncMock(return_value=MagicMock(id=1001, username="bot_a"))
+    bot_a.me = AsyncMock(return_value=MagicMock(id=1001, username="bot_a"))
 
     bot_b = MagicMock()
     bot_b.id = 1002
-    bot_b.get_me = AsyncMock(return_value=MagicMock(id=1002, username="bot_b"))
+    bot_b.me = AsyncMock(return_value=MagicMock(id=1002, username="bot_b"))
 
     msg = MagicMock()
     msg.chat.id = chat_id
@@ -329,7 +329,7 @@ async def test_inactive_group_bare_ask_skips_deactivated_bot(mock_bot, fake_redi
 
 @pytest.mark.asyncio
 async def test_inactive_filter_short_circuits_on_active_group(mock_bot, fake_redis):
-    """已激活群组在 BotInvokedInactiveFilter 入口即短路，不重复调用 get_me 与选举。"""
+    """已激活群组在 BotInvokedInactiveFilter 入口即短路，不重复调用 me() 与选举。"""
     inactive_filt = BotInvokedInactiveFilter()
     chat_id = -100555888
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
@@ -342,4 +342,89 @@ async def test_inactive_filter_short_circuits_on_active_group(mock_bot, fake_red
     ) as mock_elect:
         assert await inactive_filt(msg, mock_bot, redis_client=fake_redis) is False
         mock_elect.assert_not_awaited()
-    mock_bot.get_me.assert_not_awaited()
+    mock_bot.me.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_filter_username_prefix_boundary_and_forum_topic_guard(fake_redis):
+    """验证 @bot 严格用户名边界（不误匹配 @bot_2）以及 ForumTopicCreated 不被误判为回复 Bot。"""
+    from aiogram.types import ForumTopicCreated
+
+    filt = BotInvocationFilter()
+    chat_id = -100555999
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+
+    bot_short = MagicMock()
+    bot_short.id = 2001
+    bot_short.me = AsyncMock(return_value=MagicMock(id=2001, username="memo_bot"))
+
+    bot_long = MagicMock()
+    bot_long.id = 2002
+    bot_long.me = AsyncMock(return_value=MagicMock(id=2002, username="memo_bot_2"))
+
+    # 1. @memo_bot_2 与 /ask@memo_bot_2 不能误触发 memo_bot
+    msg = _make_invoke_msg(chat_id)
+    msg.text = "@memo_bot_2 帮我查一下"
+    assert await filt(msg, bot_short, redis_client=fake_redis) is False
+    assert await filt(msg, bot_long, redis_client=fake_redis) is True
+
+    msg.text = "/ask@memo_bot_2 帮我查一下"
+    assert await filt(msg, bot_short, redis_client=fake_redis) is False
+    assert await filt(msg, bot_long, redis_client=fake_redis) is True
+
+    # URL 路径里的 /@memo_bot 不应被误判为艾特机器人
+    msg_url = _make_invoke_msg(chat_id)
+    msg_url.text = "这篇文章不错 https://medium.com/@memo_bot/post"
+    assert await filt(msg_url, bot_short, redis_client=fake_redis) is False
+
+    # 2. ForumTopicCreated 服务消息（话题创建者为 Bot）不应误触发回复唤醒
+    msg_topic = _make_invoke_msg(chat_id)
+    msg_topic.text = "请问今天天气怎么样"
+    topic_reply = MagicMock()
+    topic_reply.from_user = MagicMock(id=2001, is_bot=True, username="memo_bot")
+    topic_reply.forum_topic_created = ForumTopicCreated(name="Topic", icon_color=0)
+    msg_topic.reply_to_message = topic_reply
+    assert await filt(msg_topic, bot_short, redis_client=fake_redis) is False
+
+
+@pytest.mark.asyncio
+async def test_filter_and_cached_me_avoid_repeated_get_me_calls(fake_redis):
+    """验证真实 aiogram.Bot 多次经过过滤器仅触发一次底层的 get_me() 请求。"""
+    from aiogram import Bot
+
+    chat_id = -100556000
+    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
+    filt = BotInvocationFilter()
+
+    real_bot = Bot(token="1001:AAECAwQFBgcICQoLDA0ODw")
+    user_me = MagicMock(id=1001, username="real_memo_bot", full_name="Real Memo")
+    try:
+        with patch.object(Bot, "get_me", new=AsyncMock(return_value=user_me)) as mock_get_me:
+            # 1. 多次调用过滤器也仅首次触发 1 次 get_me()
+            msg = _make_invoke_msg(chat_id)
+            msg.text = "普通群聊消息"
+            assert await filt(msg, real_bot, redis_client=fake_redis) is False
+            assert await filt(msg, real_bot, redis_client=fake_redis) is False
+            assert await real_bot.me() is user_me
+            assert mock_get_me.await_count == 1
+
+            # 2. 经由 bot.me() 验活的新 Bot，后续经过过滤器 0 次 get_me()
+            bot2 = Bot(token="1002:AAECAwQFBgcICQoLDA0ODw")
+            try:
+                me2 = MagicMock(id=1002, username="bot_two", full_name="Bot Two")
+                mock_get_me.return_value = me2
+                mock_get_me.reset_mock()
+                assert await bot2.me() is me2
+                assert mock_get_me.await_count == 1
+
+                mock_get_me.reset_mock()
+                msg2 = _make_invoke_msg(chat_id)
+                msg2.text = "@bot_two 你好"
+                assert await filt(msg2, bot2, redis_client=fake_redis) is True
+                assert await bot2.me() is me2
+                mock_get_me.assert_not_awaited()
+            finally:
+                await bot2.session.close()
+    finally:
+        await real_bot.session.close()
+

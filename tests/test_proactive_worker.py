@@ -90,7 +90,7 @@ def mock_bot():
     bot_info.id = 9999
     bot_info.username = "test_bot"
     bot_info.full_name = "Test Bot"
-    bot.get_me.return_value = bot_info
+    bot.me.return_value = bot_info
     return bot
 
 

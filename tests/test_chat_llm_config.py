@@ -342,7 +342,7 @@ async def test_handle_agent_chat_records_usage_and_strips_footer_in_stream(
     )
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(
+    bot.me.return_value = MagicMock(
         id=999, username="test_bot", full_name="Test Bot", is_bot=True
     )
     message.bot = bot
@@ -768,7 +768,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     )
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(
+    bot.me.return_value = MagicMock(
         id=999, username="test_bot", full_name="Test Bot", is_bot=True
     )
     message.bot = bot
@@ -1102,7 +1102,7 @@ async def test_handle_agent_chat_routes_distinct_per_chat_configs(fake_redis, en
         m.photo = None
         m.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
         m.bot = AsyncMock()
-        m.bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+        m.bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
         return m
 
     with (

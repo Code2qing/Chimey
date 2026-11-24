@@ -61,7 +61,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
 
     # 构造 Bot
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     # 构造 Session 与 mocks
@@ -160,7 +160,7 @@ async def test_handle_agent_chat_long_reply_stores_source_chunks(fake_redis):
     message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_session = AsyncMock()
@@ -248,7 +248,7 @@ async def _run_agent_chat(fake_redis, agent_reply, sent_messages):
     message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_chat_repo = _make_chat_repo()
@@ -313,9 +313,17 @@ def test_clean_query_text():
     assert clean_query_text("/ask@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert clean_query_text("/ASK 帮我总结一下", bot_username) == "帮我总结一下"
 
-    # 2. 混合 @mention 提问
+    # 2. 混合 @mention 提问（含前缀相似用户名与 URL 路径防误删）
     assert clean_query_text("@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert clean_query_text("/ask @memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
+    assert (
+        clean_query_text("@memoflow_bot 评价一下 @memoflow_bot_2 的回答", bot_username)
+        == "评价一下 @memoflow_bot_2 的回答"
+    )
+    assert (
+        clean_query_text("@memoflow_bot 总结 https://medium.com/@memoflow_bot/post", bot_username)
+        == "总结 https://medium.com/@memoflow_bot/post"
+    )
 
     # 3. 仅发送 /ask
     assert clean_query_text("/ask", bot_username) == ""
@@ -342,7 +350,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
     message.from_user = MagicMock(id=101, full_name="Bob", username="bob", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_session = AsyncMock()
@@ -406,7 +414,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
     message.from_user = MagicMock(id=102, full_name="Dave", username="dave", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_session = AsyncMock()
@@ -565,7 +573,7 @@ async def test_handle_agent_chat_empty_query_returns_usage(fake_redis):
     message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_run_agent = AsyncMock()
@@ -601,7 +609,7 @@ def _make_empty_query_message(msg_id=1001):
     message.reply_to_message = None
     message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
     return message
 
@@ -650,7 +658,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
     message.from_user = MagicMock(id=101, full_name="Bob", username="bob", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_session = AsyncMock()
@@ -707,7 +715,7 @@ async def test_handle_agent_chat_image_download_failure(fake_redis):
     message.from_user = MagicMock(id=101, full_name="Bob", username="bob", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     mock_run_agent = AsyncMock(return_value="图片下载失败提示")
@@ -749,7 +757,7 @@ async def test_handle_agent_chat_records_partial_usage_when_agent_raises(fake_re
     message.from_user = MagicMock(id=101, full_name="Alice", username="alice", is_bot=False)
 
     bot = AsyncMock()
-    bot.get_me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
+    bot.me.return_value = MagicMock(id=999, username="test_bot", full_name="Test Bot", is_bot=True)
     message.bot = bot
 
     fake_factory = FakeSessionFactory()

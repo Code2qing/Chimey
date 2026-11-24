@@ -354,7 +354,7 @@ class ProactiveWorker:
         if not sender_bot:
             logger.warning("No sender bot available for chat_id %s, skip proactive task.", parsed.chat_id)
             return False
-        bot_info = await sender_bot.get_me()
+        bot_info = await sender_bot.me()
         loaded = await self._load_execution_context(parsed, cfg, bot_info.id)
         if loaded is None:
             return False

@@ -84,7 +84,12 @@ def clean_query_text(raw_text: str, bot_username: str | None) -> str:
             text,
             flags=re.IGNORECASE,
         )
-        text = re.sub(rf"@{re.escape(bot_username)}", "", text, flags=re.IGNORECASE)
+        text = re.sub(
+            rf"(?<![A-Za-z0-9_/])@{re.escape(bot_username)}(?![A-Za-z0-9_])",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
     else:
         text = re.sub(r"^/ask(?:\s+|$)", "", text, flags=re.IGNORECASE)
     return text.strip()

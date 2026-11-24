@@ -53,10 +53,10 @@ async def _is_target_bot_invoked(
     if not _is_group_human_message(message):
         return False
 
-    bot_info = await bot.get_me()
-    bot_username = (bot_info.username or "").lower()
+    me = await bot.me()
+    bot_username = (me.username or "").lower()
 
-    if is_explicitly_invoked(message, bot_info.id, bot_username):
+    if is_explicitly_invoked(message, me.id, bot_username):
         return True
 
     if not is_bare_ask_command(message):

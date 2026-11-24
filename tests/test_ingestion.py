@@ -247,7 +247,7 @@ async def test_is_bot_invoked_moved_to_utils_equivalent():
     assert reexported is is_bot_invoked
 
     bot = MagicMock()
-    bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
+    bot.me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
 
     cases = [
         ("@testbot 请问这个怎么解决", True),
@@ -283,7 +283,7 @@ async def test_middleware_tags_invocation_without_running_proactive_radar(fake_r
     handler = AsyncMock(return_value="handled")
     bot = MagicMock()
     bot.id = 999
-    bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
+    bot.me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
     data = {"bot": bot}
 
     await middleware(handler, _invocation_msg("@testbot 请问这个报错怎么解决", message_id=801), data)
@@ -297,7 +297,7 @@ async def test_middleware_tags_invocation_without_running_proactive_radar(fake_r
 
 
 @pytest.mark.asyncio
-async def test_middleware_handles_get_me_failure_gracefully(fake_redis):
+async def test_middleware_handles_bot_me_failure_gracefully(fake_redis):
     chat_id = -100999888777
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
     await fake_redis.set(f"tg:chat:{chat_id}:primary_bot", "42")
@@ -306,7 +306,7 @@ async def test_middleware_handles_get_me_failure_gracefully(fake_redis):
     handler = AsyncMock(return_value="ok")
     mock_bot = MagicMock()
     mock_bot.id = 42
-    mock_bot.get_me = AsyncMock(side_effect=RuntimeError("telegram timeout"))
+    mock_bot.me = AsyncMock(side_effect=RuntimeError("telegram timeout"))
 
     event = Message.model_construct(
         message_id=777,

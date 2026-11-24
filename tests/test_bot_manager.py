@@ -14,7 +14,7 @@ def mock_bot():
     user_me.id = 12345
     user_me.username = "test_bot"
     user_me.full_name = "Test Bot"
-    bot.get_me = AsyncMock(return_value=user_me)
+    bot.me = AsyncMock(return_value=user_me)
     return bot
 
 
@@ -99,7 +99,7 @@ async def test_bot_manager_register_duplicate_rejected(mock_bot, fake_session_fa
     mgr.register_bot_instance(mock_bot, 12345, "test_bot")
 
     new_bot = MagicMock()
-    new_bot.get_me = AsyncMock(return_value=MagicMock(id=12345, username="test_bot"))
+    new_bot.me = AsyncMock(return_value=MagicMock(id=12345, username="test_bot"))
     new_bot.session = MagicMock()
     new_bot.session.close = AsyncMock()
 
@@ -156,7 +156,7 @@ async def test_bot_manager_mount_failure_closes_bot_session():
     broken_bot = MagicMock(spec=Bot)
     broken_bot.session = MagicMock()
     broken_bot.session.close = AsyncMock()
-    broken_bot.get_me = AsyncMock(side_effect=RuntimeError("network timeout"))
+    broken_bot.me = AsyncMock(side_effect=RuntimeError("network timeout"))
 
     session_mock = AsyncMock()
     session_factory = MagicMock(return_value=session_mock)
@@ -182,7 +182,7 @@ async def test_bot_manager_register_new_bot_concurrent_race_closes_second_sessio
     racing_bot = MagicMock(spec=Bot)
     racing_bot.session = MagicMock()
     racing_bot.session.close = AsyncMock()
-    racing_bot.get_me = AsyncMock(
+    racing_bot.me = AsyncMock(
         return_value=MagicMock(id=12345, username="race_bot", full_name="Race Bot")
     )
 
@@ -280,3 +280,35 @@ async def test_bot_manager_register_new_bot_rolls_back_on_save_failure(
     assert fake_session_factory.commit_count == 1
     assert mgr.is_known_bot(12345) is True
     assert mgr.get_bot(12345) is mock_bot
+
+
+@pytest.mark.asyncio
+async def test_bot_manager_active_usernames_and_prewarms_real_bot_me():
+    """验证 get_active_bot_usernames 过滤已停用 Bot，且 fallback/load_all 通过 bot.me() 缓存身份。"""
+    from aiogram import Bot
+
+    mgr = BotManager()
+    b1 = MagicMock(spec=Bot)
+    b2 = MagicMock(spec=Bot)
+    mgr.register_bot_instance(b1, 101, "Alpha_Bot", is_default=True)
+    mgr.register_bot_instance(b2, 102, "Beta_Bot")
+    assert set(mgr.get_active_bot_usernames()) == {"alpha_bot", "beta_bot"}
+
+    mgr.set_bot_active(102, False)
+    assert mgr.get_active_bot_usernames() == ["alpha_bot"]
+
+    # 真实 Bot 在 load_all 时通过 bot.me() 缓存，后续再次调用 bot.me() 零 API 调用
+    real_bot = Bot(token="555:AAECAwQFBgcICQoLDA0ODw")
+    me_obj = MagicMock(id=555, username="real_five", full_name="Real Five")
+    try:
+        with (
+            patch.object(BotManager, "create_bot", return_value=real_bot),
+            patch.object(Bot, "get_me", new=AsyncMock(return_value=me_obj)) as mock_get_me,
+        ):
+            await mgr.load_all(session_factory=None, fallback_tokens=["555:AAECAwQFBgcICQoLDA0ODw"])
+            assert mock_get_me.await_count == 1
+            assert await real_bot.me() is me_obj
+            assert mock_get_me.await_count == 1
+    finally:
+        await real_bot.session.close()
+

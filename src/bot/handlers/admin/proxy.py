@@ -272,7 +272,7 @@ async def _execute_proxy_turn(
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Admin") if sender else "Admin"
     sender_id = sender.id if sender else None
-    bot_info = await bot.get_me()
+    bot_info = await bot.me()
     try:
         reply_content = await agent_service.chat(
             session_factory=session_factory, chat_id=target_chat_id, chat_title=target_chat_title,

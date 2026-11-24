@@ -384,7 +384,7 @@ def mock_bot():
     user_mock = MagicMock()
     user_mock.id = 123456
     user_mock.username = "memoflow_bot"
-    bot.get_me.return_value = user_mock
+    bot.me.return_value = user_mock
     bot.send_message = AsyncMock(return_value=MagicMock(message_id=999))
     bot.send_chat_action = AsyncMock(return_value=True)
     return bot

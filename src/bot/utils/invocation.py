@@ -5,54 +5,117 @@ filters 本就依赖 utils，不会产生循环引用。
 """
 
 import re
+from collections.abc import Iterable
 
 from aiogram import Bot
-from aiogram.types import Message
+from aiogram.types import ForumTopicCreated, Message
 
 
-def is_explicitly_invoked(message: Message, bot_id: int, bot_username: str) -> bool:
-    """判断消息是否明确指定呼叫当前机器人（@机器人、/ask@bot_username 或 回复该机器人的消息）"""
+def _is_group_human_message(message: Message) -> bool:
     if not message or not message.from_user or message.from_user.is_bot:
         return False
-    if message.chat.type not in ("group", "supergroup"):
+    return message.chat.type in ("group", "supergroup")
+
+
+def _is_reply_to_bot_ids(message: Message, target_bot_ids: set[int]) -> bool:
+    """判断消息是否回复了目标机器人集合中的任一成员（排除 Forum Topic 创建服务消息）。"""
+    reply_to = message.reply_to_message
+    if not reply_to or not target_bot_ids:
+        return False
+    if isinstance(getattr(reply_to, "forum_topic_created", None), ForumTopicCreated):
+        return False
+    reply_user = getattr(reply_to, "from_user", None)
+    return bool(reply_user and reply_user.id in target_bot_ids)
+
+
+def _matches_ask_target(raw_text: str, clean_username: str) -> bool:
+    return bool(
+        clean_username
+        and re.match(
+            rf"^/ask@{re.escape(clean_username)}(?:\s+|$)",
+            raw_text,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def _contains_username_mention(raw_text: str, clean_username: str) -> bool:
+    return bool(
+        clean_username
+        and re.search(
+            rf"(?<![A-Za-z0-9_/])@{re.escape(clean_username)}(?![A-Za-z0-9_])",
+            raw_text,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def is_explicitly_invoked_for_any(
+    message: Message,
+    bot_ids: Iterable[int] = (),
+    bot_usernames: Iterable[str] = (),
+) -> bool:
+    """判断消息是否显式呼叫目标机器人集合中的任一机器人（@机器人、/ask@bot 或回复该机器人）。"""
+    if not _is_group_human_message(message):
         return False
 
-    # 1. 回复了当前机器人的发言
-    if (
-        message.reply_to_message
-        and message.reply_to_message.from_user
-        and message.reply_to_message.from_user.id == bot_id
-    ):
+    target_ids = {
+        bid for bid in bot_ids if isinstance(bid, int) and not isinstance(bid, bool)
+    }
+    target_usernames = {
+        u.strip().lstrip("@").lower() for u in bot_usernames if isinstance(u, str) and u.strip()
+    }
+
+    # 1. 回复了目标集合中任一机器人的发言
+    if _is_reply_to_bot_ids(message, target_ids):
         return True
 
     raw_text = (message.text or message.caption or "").strip()
-    clean_user = (bot_username or "").lower()
 
-    # 2. 显式带有 @bot_username 的 /ask 命令
-    if clean_user and re.match(
-        rf"^/ask@{re.escape(clean_user)}(?:\s+|$)", raw_text, flags=re.IGNORECASE
-    ):
-        return True
-
-    # 3. 文本或实体中包含 @bot_username
-    if clean_user and f"@{clean_user}" in raw_text.lower():
-        return True
+    # 2~3. 仅当消息含 '@' 时才扫描 /ask@bot 与 @mention 正则，绝大多数普通消息 O(1) 跳过
+    if "@" in raw_text and target_usernames:
+        if any(_matches_ask_target(raw_text, uname) for uname in target_usernames):
+            return True
+        if any(_contains_username_mention(raw_text, uname) for uname in target_usernames):
+            return True
 
     for entity in message.entities or message.caption_entities or []:
-        if entity.type == "text_mention" and entity.user and entity.user.id == bot_id:
+        if entity.type == "text_mention" and entity.user and entity.user.id in target_ids:
             return True
 
     return False
 
 
+def is_explicitly_invoked(message: Message, bot_id: int, bot_username: str) -> bool:
+    """判断消息是否明确指定呼叫当前机器人（@机器人、/ask@bot_username 或 回复该机器人的消息）"""
+    return is_explicitly_invoked_for_any(
+        message,
+        bot_ids=(bot_id,),
+        bot_usernames=(bot_username,) if bot_username else (),
+    )
+
+
 def is_bare_ask_command(message: Message) -> bool:
     """检查是否为未携带任何 @ 目标后缀的纯 /ask 斜杠命令"""
-    if not message or not message.from_user or message.from_user.is_bot:
-        return False
-    if message.chat.type not in ("group", "supergroup"):
+    if not _is_group_human_message(message):
         return False
     raw_text = (message.text or message.caption or "").strip()
     return bool(re.match(r"^/ask(?:\s+|$)", raw_text, flags=re.IGNORECASE))
+
+
+def is_any_bot_invoked(
+    message: Message,
+    bot_ids: Iterable[int] = (),
+    bot_usernames: Iterable[str] = (),
+    *,
+    is_assigned_bot: bool = True,
+) -> bool:
+    """判断消息是否在呼叫目标集合中的任一机器人（或裸 /ask 命令）。"""
+    if is_explicitly_invoked_for_any(message, bot_ids=bot_ids, bot_usernames=bot_usernames):
+        return True
+    if is_assigned_bot and is_bare_ask_command(message):
+        return True
+    return False
 
 
 def is_bot_invoked_by_identity(
@@ -68,8 +131,8 @@ def is_bot_invoked_by_identity(
 
 async def is_bot_invoked(message: Message, bot: Bot, is_assigned_bot: bool = True) -> bool:
     """判断消息是否在呼叫机器人（与群组激活状态无关）。"""
-    bot_info = await bot.get_me()
-    bot_username = bot_info.username.lower() if bot_info.username else ""
+    me = await bot.me()
+    bot_username = (me.username or "").lower()
     return is_bot_invoked_by_identity(
-        message, bot_info.id, bot_username, is_assigned_bot=is_assigned_bot
+        message, me.id, bot_username, is_assigned_bot=is_assigned_bot
     )
