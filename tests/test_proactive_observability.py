@@ -268,7 +268,7 @@ async def test_stream_enqueue_and_worker_persist_proactive_attribution(fake_redi
     chat_repo.get_chat.return_value = chat
     bot = MagicMock()
     bot.id = 8888
-    bot.get_me = AsyncMock(return_value=MagicMock(id=8888, full_name="MemoFlow"))
+    bot.me = AsyncMock(return_value=MagicMock(id=8888, full_name="MemoFlow"))
     worker = ProactiveWorker(
         bot=bot,
         session_factory=FakeSessionFactory(),

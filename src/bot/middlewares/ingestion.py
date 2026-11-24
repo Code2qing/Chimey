@@ -8,7 +8,7 @@ from aiogram.types import Message
 
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
-from src.bot.utils.invocation import is_bot_invoked_by_identity
+from src.bot.utils.invocation import is_any_bot_invoked
 from src.db.session import SessionFactory
 from src.services.ingestion import push_message_to_stream
 
@@ -32,20 +32,28 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         self._bot_identities: dict[int, tuple[int, str]] = {}
 
     async def _bot_identity(self, bot: Bot) -> tuple[int, str]:
-        username = bot_manager.get_bot_username(bot.id)
-        if username:
-            return bot.id, username
-        if bot.id not in self._bot_identities:
-            me = await bot.get_me()
-            self._bot_identities[bot.id] = (me.id, (me.username or "").lower())
-        return self._bot_identities[bot.id]
+        raw_id = getattr(bot, "id", None)
+        has_int_id = isinstance(raw_id, int) and not isinstance(raw_id, bool)
+        if has_int_id:
+            username = bot_manager.get_bot_username(raw_id)
+            if username:
+                return raw_id, username
+            if raw_id in self._bot_identities:
+                return self._bot_identities[raw_id]
+        me = await bot.me()
+        identity = (me.id, (me.username or "").lower())
+        if has_int_id:
+            self._bot_identities[raw_id] = identity
+        return identity
 
     async def _is_invocation(self, event: Message, bot: Bot | None) -> bool:
-        """检查消息是否显式呼叫了当前机器人"""
+        """检查消息是否显式呼叫了当前机器人或系统内其他在线纳管机器人"""
         if bot is None:
             return False
         bot_id, bot_username = await self._bot_identity(bot)
-        return is_bot_invoked_by_identity(event, bot_id, bot_username)
+        bot_ids = {bot_id, *bot_manager.get_active_bot_ids()}
+        bot_usernames = {u for u in (bot_username, *bot_manager.get_active_bot_usernames()) if u}
+        return is_any_bot_invoked(event, bot_ids=bot_ids, bot_usernames=bot_usernames)
 
     async def _process_group_ingestion(
         self,

@@ -17,7 +17,7 @@ from src.bot.handlers.persona_panel import (
     edit_group_panel,
     render_group_persona_panel_text,
 )
-from src.bot.manager import bot_manager
+from src.bot.manager import bot_manager, resolve_bot_identity
 from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
 from src.config import settings
 from src.db.redis import get_redis_client
@@ -83,9 +83,8 @@ class GroupPersonaCommandFilter(Filter):
         if not await is_chat_active(r, message.chat.id, session_factory=session_factory):
             return False
         target_username = (match.group(1) or "").lower()
-        bot_info = await bot.get_me()
-        bot_username = (bot_info.username or "").lower()
         if target_username:
+            _, bot_username = await resolve_bot_identity(bot)
             return bool(bot_username and target_username == bot_username)
         if not bot_manager.is_bot_active(bot.id):
             return False

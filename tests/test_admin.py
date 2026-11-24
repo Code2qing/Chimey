@@ -761,7 +761,7 @@ async def test_proxy_chat_fsm_flow(mock_bot, monkeypatch):
         "custom_prompt": "极简技术导师",
     }
 
-    mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
+    mock_bot.me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
 
     query_msg = MagicMock()
     query_msg.bot = mock_bot
@@ -835,7 +835,7 @@ async def test_proxy_chat_with_image(mock_bot, monkeypatch):
         "custom_prompt": None,
     }
 
-    mock_bot.get_me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
+    mock_bot.me.return_value = MagicMock(full_name="测试Bot", username="test_bot")
 
     query_msg = MagicMock()
     query_msg.bot = mock_bot
@@ -1110,7 +1110,7 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
         "custom_prompt": None,
     }
     mock_bot = AsyncMock()
-    mock_bot.get_me.return_value = MagicMock(full_name="Bot", username="test_bot")
+    mock_bot.me.return_value = MagicMock(full_name="Bot", username="test_bot")
     query_msg = MagicMock(
         bot=mock_bot,
         chat=MagicMock(id=888),

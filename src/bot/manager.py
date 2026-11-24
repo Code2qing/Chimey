@@ -28,6 +28,17 @@ def extract_bot_id_from_token(token: str) -> int | None:
     return int(parts[0]) if parts[0].isdigit() else None
 
 
+async def resolve_bot_identity(bot: Bot) -> tuple[int, str]:
+    """解析 `(bot_id, username_lower)`，优先命中 `bot_manager` 内存注册表，未命中则走 `bot.me()` 缓存。"""
+    raw_id = getattr(bot, "id", None)
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        username = bot_manager.get_bot_username(raw_id)
+        if username:
+            return raw_id, username
+    me = await bot.me()
+    return me.id, (me.username or "").lower()
+
+
 class BotManager:
     """管理系统内所有 Telegram Bot 实例的生命周期、注册与反查中心"""
 
@@ -64,6 +75,14 @@ class BotManager:
     def get_active_bot_ids(self) -> list[int]:
         """获取所有在线活跃 Bot 的 ID 列表"""
         return [bid for bid in self._bots if bid not in self._inactive_bot_ids]
+
+    def get_active_bot_usernames(self) -> list[str]:
+        """获取所有在线活跃机器人的小写用户名列表（过滤空值）"""
+        return [
+            self._identities[bid]
+            for bid in self._bots
+            if bid not in self._inactive_bot_ids and self._identities.get(bid)
+        ]
 
     def set_bot_active(self, bot_id: int, is_active: bool) -> None:
         """动态更新机器人的内存激活调度状态"""
@@ -127,7 +146,7 @@ class BotManager:
             try:
                 token = decrypt_api_key(acc.token_enc)
                 bot = self.create_bot(token)
-                me = await bot.get_me()
+                me = await bot.me()
                 self.register_bot_instance(bot, me.id, me.username or "", acc.is_default)
             except Exception as e:
                 if bot is not None:
@@ -141,7 +160,7 @@ class BotManager:
         """校验并注册单个环境变量回退 Token，必要时同步至数据库"""
         bot = self.create_bot(token)
         try:
-            me = await bot.get_me()
+            me = await bot.me()
             if me.id in self._bots:
                 await bot.session.close()
                 return
@@ -214,7 +233,7 @@ class BotManager:
         """验活新 Bot Token 并拦截重复添加"""
         bot = self.create_bot(token)
         try:
-            me = await bot.get_me()
+            me = await bot.me()
         except Exception:
             await self._safe_close_bot(bot)
             raise
