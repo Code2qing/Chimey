@@ -28,30 +28,14 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
         self.redis = redis_client
         self.stream_key = stream_key
         self.session_factory = session_factory
-        # bot 身份缓存字典：映射 bot_id -> (bot_id, username_lower)，避免单例冲突与重复网络调用
-        self._bot_identities: dict[int, tuple[int, str]] = {}
-
-    async def _bot_identity(self, bot: Bot) -> tuple[int, str]:
-        raw_id = getattr(bot, "id", None)
-        has_int_id = isinstance(raw_id, int) and not isinstance(raw_id, bool)
-        if has_int_id:
-            username = bot_manager.get_bot_username(raw_id)
-            if username:
-                return raw_id, username
-            if raw_id in self._bot_identities:
-                return self._bot_identities[raw_id]
-        me = await bot.me()
-        identity = (me.id, (me.username or "").lower())
-        if has_int_id:
-            self._bot_identities[raw_id] = identity
-        return identity
 
     async def _is_invocation(self, event: Message, bot: Bot | None) -> bool:
         """检查消息是否显式呼叫了当前机器人或系统内其他在线纳管机器人"""
         if bot is None:
             return False
-        bot_id, bot_username = await self._bot_identity(bot)
-        bot_ids = {bot_id, *bot_manager.get_active_bot_ids()}
+        me = await bot.me()
+        bot_username = (me.username or "").lower()
+        bot_ids = {me.id, *bot_manager.get_active_bot_ids()}
         bot_usernames = {u for u in (bot_username, *bot_manager.get_active_bot_usernames()) if u}
         return is_any_bot_invoked(event, bot_ids=bot_ids, bot_usernames=bot_usernames)
 

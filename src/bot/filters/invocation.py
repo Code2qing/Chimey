@@ -3,7 +3,7 @@ from aiogram import Bot
 from aiogram.filters import Filter
 from aiogram.types import Message
 
-from src.bot.manager import bot_manager, resolve_bot_identity
+from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import (
     get_or_elect_chat_bot,
     is_chat_active,
@@ -53,9 +53,10 @@ async def _is_target_bot_invoked(
     if not _is_group_human_message(message):
         return False
 
-    bot_id, bot_username = await resolve_bot_identity(bot)
+    me = await bot.me()
+    bot_username = (me.username or "").lower()
 
-    if is_explicitly_invoked(message, bot_id, bot_username):
+    if is_explicitly_invoked(message, me.id, bot_username):
         return True
 
     if not is_bare_ask_command(message):

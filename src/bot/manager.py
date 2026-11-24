@@ -28,17 +28,6 @@ def extract_bot_id_from_token(token: str) -> int | None:
     return int(parts[0]) if parts[0].isdigit() else None
 
 
-async def resolve_bot_identity(bot: Bot) -> tuple[int, str]:
-    """解析 `(bot_id, username_lower)`，优先命中 `bot_manager` 内存注册表，未命中则走 `bot.me()` 缓存。"""
-    raw_id = getattr(bot, "id", None)
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        username = bot_manager.get_bot_username(raw_id)
-        if username:
-            return raw_id, username
-    me = await bot.me()
-    return me.id, (me.username or "").lower()
-
-
 class BotManager:
     """管理系统内所有 Telegram Bot 实例的生命周期、注册与反查中心"""
 

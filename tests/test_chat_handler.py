@@ -313,9 +313,17 @@ def test_clean_query_text():
     assert clean_query_text("/ask@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert clean_query_text("/ASK 帮我总结一下", bot_username) == "帮我总结一下"
 
-    # 2. 混合 @mention 提问
+    # 2. 混合 @mention 提问（含前缀相似用户名与 URL 路径防误删）
     assert clean_query_text("@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert clean_query_text("/ask @memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
+    assert (
+        clean_query_text("@memoflow_bot 评价一下 @memoflow_bot_2 的回答", bot_username)
+        == "评价一下 @memoflow_bot_2 的回答"
+    )
+    assert (
+        clean_query_text("@memoflow_bot 总结 https://medium.com/@memoflow_bot/post", bot_username)
+        == "总结 https://medium.com/@memoflow_bot/post"
+    )
 
     # 3. 仅发送 /ask
     assert clean_query_text("/ask", bot_username) == ""

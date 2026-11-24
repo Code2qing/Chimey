@@ -372,6 +372,11 @@ async def test_filter_username_prefix_boundary_and_forum_topic_guard(fake_redis)
     assert await filt(msg, bot_short, redis_client=fake_redis) is False
     assert await filt(msg, bot_long, redis_client=fake_redis) is True
 
+    # URL 路径里的 /@memo_bot 不应被误判为艾特机器人
+    msg_url = _make_invoke_msg(chat_id)
+    msg_url.text = "这篇文章不错 https://medium.com/@memo_bot/post"
+    assert await filt(msg_url, bot_short, redis_client=fake_redis) is False
+
     # 2. ForumTopicCreated 服务消息（话题创建者为 Bot）不应误触发回复唤醒
     msg_topic = _make_invoke_msg(chat_id)
     msg_topic.text = "请问今天天气怎么样"
@@ -384,10 +389,8 @@ async def test_filter_username_prefix_boundary_and_forum_topic_guard(fake_redis)
 
 @pytest.mark.asyncio
 async def test_filter_and_cached_me_avoid_repeated_get_me_calls(fake_redis):
-    """验证真实 aiogram.Bot 在 bot_manager / bot.me() 缓存下零重复调用 get_me() API。"""
+    """验证真实 aiogram.Bot 多次经过过滤器仅触发一次底层的 get_me() 请求。"""
     from aiogram import Bot
-
-    from src.bot.manager import resolve_bot_identity
 
     chat_id = -100556000
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
@@ -397,7 +400,7 @@ async def test_filter_and_cached_me_avoid_repeated_get_me_calls(fake_redis):
     user_me = MagicMock(id=1001, username="real_memo_bot", full_name="Real Memo")
     try:
         with patch.object(Bot, "get_me", new=AsyncMock(return_value=user_me)) as mock_get_me:
-            # 1. 未注册到 bot_manager 时，多次调用也仅发起 1 次 get_me()
+            # 1. 多次调用过滤器也仅首次触发 1 次 get_me()
             msg = _make_invoke_msg(chat_id)
             msg.text = "普通群聊消息"
             assert await filt(msg, real_bot, redis_client=fake_redis) is False
@@ -405,7 +408,7 @@ async def test_filter_and_cached_me_avoid_repeated_get_me_calls(fake_redis):
             assert await real_bot.me() is user_me
             assert mock_get_me.await_count == 1
 
-            # 2. 经由 bot.me() 验活并注册到 bot_manager 的新 Bot，后续全流程 0 次 get_me()
+            # 2. 经由 bot.me() 验活的新 Bot，后续经过过滤器 0 次 get_me()
             bot2 = Bot(token="1002:AAECAwQFBgcICQoLDA0ODw")
             try:
                 me2 = MagicMock(id=1002, username="bot_two", full_name="Bot Two")
@@ -413,13 +416,11 @@ async def test_filter_and_cached_me_avoid_repeated_get_me_calls(fake_redis):
                 mock_get_me.reset_mock()
                 assert await bot2.me() is me2
                 assert mock_get_me.await_count == 1
-                bot_manager.register_bot_instance(bot2, 1002, "bot_two")
 
                 mock_get_me.reset_mock()
                 msg2 = _make_invoke_msg(chat_id)
                 msg2.text = "@bot_two 你好"
                 assert await filt(msg2, bot2, redis_client=fake_redis) is True
-                assert await resolve_bot_identity(bot2) == (1002, "bot_two")
                 assert await bot2.me() is me2
                 mock_get_me.assert_not_awaited()
             finally:

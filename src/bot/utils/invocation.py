@@ -10,8 +10,6 @@ from collections.abc import Iterable
 from aiogram import Bot
 from aiogram.types import ForumTopicCreated, Message
 
-from src.bot.manager import resolve_bot_identity
-
 
 def _is_group_human_message(message: Message) -> bool:
     if not message or not message.from_user or message.from_user.is_bot:
@@ -45,7 +43,7 @@ def _contains_username_mention(raw_text: str, clean_username: str) -> bool:
     return bool(
         clean_username
         and re.search(
-            rf"(?<![A-Za-z0-9_])@{re.escape(clean_username)}(?![A-Za-z0-9_])",
+            rf"(?<![A-Za-z0-9_/])@{re.escape(clean_username)}(?![A-Za-z0-9_])",
             raw_text,
             flags=re.IGNORECASE,
         )
@@ -74,13 +72,12 @@ def is_explicitly_invoked_for_any(
 
     raw_text = (message.text or message.caption or "").strip()
 
-    # 2. 显式带有 @bot_username 的 /ask 命令
-    if any(_matches_ask_target(raw_text, uname) for uname in target_usernames):
-        return True
-
-    # 3. 文本或实体中包含 @bot_username（严格用户名边界，避免 @bot 误匹配 @bot_2）
-    if any(_contains_username_mention(raw_text, uname) for uname in target_usernames):
-        return True
+    # 2~3. 仅当消息含 '@' 时才扫描 /ask@bot 与 @mention 正则，绝大多数普通消息 O(1) 跳过
+    if "@" in raw_text and target_usernames:
+        if any(_matches_ask_target(raw_text, uname) for uname in target_usernames):
+            return True
+        if any(_contains_username_mention(raw_text, uname) for uname in target_usernames):
+            return True
 
     for entity in message.entities or message.caption_entities or []:
         if entity.type == "text_mention" and entity.user and entity.user.id in target_ids:
@@ -134,7 +131,8 @@ def is_bot_invoked_by_identity(
 
 async def is_bot_invoked(message: Message, bot: Bot, is_assigned_bot: bool = True) -> bool:
     """判断消息是否在呼叫机器人（与群组激活状态无关）。"""
-    bot_id, bot_username = await resolve_bot_identity(bot)
+    me = await bot.me()
+    bot_username = (me.username or "").lower()
     return is_bot_invoked_by_identity(
-        message, bot_id, bot_username, is_assigned_bot=is_assigned_bot
+        message, me.id, bot_username, is_assigned_bot=is_assigned_bot
     )

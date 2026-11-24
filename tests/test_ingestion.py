@@ -297,7 +297,7 @@ async def test_middleware_tags_invocation_without_running_proactive_radar(fake_r
 
 
 @pytest.mark.asyncio
-async def test_middleware_handles_get_me_failure_gracefully(fake_redis):
+async def test_middleware_handles_bot_me_failure_gracefully(fake_redis):
     chat_id = -100999888777
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
     await fake_redis.set(f"tg:chat:{chat_id}:primary_bot", "42")
