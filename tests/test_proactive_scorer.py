@@ -266,3 +266,29 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     )
     assert "【待评估的目标消息】" in msgs_with_target[1]["content"]
     assert "- 目标消息 ID：2" in msgs_with_target[1]["content"]
+
+
+def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
+    from src.services.proactive.scorer import _build_scorer_messages
+
+    msgs = _build_scorer_messages(
+        chat_title="General Group",
+        timezone_str="Asia/Shanghai",
+        current_time_str="2026-09-23 20:00:00",
+        recent_context="[message_id: 501] [2026-09-23 19:59:00] UserA: 大家之前有没有推荐过好用的本地笔记工具？",
+        candidate_track="utility",
+        sub_type="utility",
+        target_speaker="UserA",
+        target_text="大家之前有没有推荐过好用的本地笔记工具？",
+        target_message_id=501,
+        historical_hint=None,
+    )
+    system_prompt = msgs[0]["content"]
+    user_prompt = msgs[1]["content"]
+
+    assert "门控决策器" in system_prompt
+    assert "群聊历史检索与搜索能力的主 Agent" in system_prompt
+    assert "【决策角色与下游能力边界】" in user_prompt
+    assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in user_prompt
+    assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in user_prompt
+    assert "切勿因【最近群聊上下文】缺乏现成答案线索而误判为 NONE" in user_prompt
