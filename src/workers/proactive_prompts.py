@@ -193,9 +193,14 @@ _CONTEXT_LINE_RE = re.compile(
     r"^\[message_id:\s*(\d+)\]"
     r"(?:\s*\[reply_to:\s*(\d+)\])?"
     r"(?:\s*\[\d{4}-\d{2}-\d{2}[^\]]*\])?"
-    r"\s*([^\n]+?)(?::\s+(.*)|:\s*)$",
+    r"\s*(?:"
+    r"([^\n]+?\s+(?:\(本助手\)|\[外部Bot\]))(?::\s+(.*)|:\s*$)"
+    r"|"
+    r"([^\n]+?)(?::\s+(.*)|:\s*$)"
+    r")",
     re.DOTALL,
 )
+_UNTRUSTED_TAG_RE = re.compile(r"<(/?untrusted_chat_history)>", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -208,6 +213,7 @@ class ContextMessageItem:
     text: str
     role: str
     is_bot: bool = False
+    is_self: bool = False
 
 
 @dataclass(slots=True)
@@ -220,14 +226,18 @@ class ProactiveTargetResolution:
     target_parent_id: int | None
 
 
-def _parse_speaker_and_bot_flag(raw_speaker: str, role: str) -> tuple[str, bool]:
+def _parse_speaker_and_bot_flag(raw_speaker: str, role: str) -> tuple[str, bool, bool]:
     speaker = raw_speaker.strip()
-    is_bot = role == "assistant"
-    for suffix in (" (本助手)", " [外部Bot]"):
-        if speaker.endswith(suffix):
-            speaker = speaker[: -len(suffix)].strip()
-            is_bot = True
-    return (speaker or "群友"), is_bot
+    is_self = role == "assistant"
+    is_bot = is_self
+    if speaker.endswith(" (本助手)"):
+        speaker = speaker[: -len(" (本助手)")].strip()
+        is_self = True
+        is_bot = True
+    elif speaker.endswith(" [外部Bot]"):
+        speaker = speaker[: -len(" [外部Bot]")].strip()
+        is_bot = True
+    return (speaker or "群友"), is_bot, is_self
 
 
 def parse_working_memory_index(
@@ -243,8 +253,10 @@ def parse_working_memory_index(
         msg_id = int(m.group(1))
         reply_id = int(m.group(2)) if m.group(2) else None
         role = msg.get("role", "user")
-        speaker, is_bot = _parse_speaker_and_bot_flag(m.group(3), role)
-        text = (m.group(4) or "").strip()
+        raw_speaker = m.group(3) if m.group(3) is not None else m.group(5)
+        raw_text = m.group(4) if m.group(3) is not None else m.group(6)
+        speaker, is_bot, is_self = _parse_speaker_and_bot_flag(raw_speaker or "", role)
+        text = (raw_text or "").strip()
         index[msg_id] = ContextMessageItem(
             message_id=msg_id,
             reply_to_message_id=reply_id,
@@ -252,8 +264,34 @@ def parse_working_memory_index(
             text=text,
             role=role,
             is_bot=is_bot,
+            is_self=is_self,
         )
     return index
+
+
+def build_working_memory_index(
+    recent_context_msgs: list[dict[str, str]],
+) -> dict[int, ContextMessageItem]:
+    """优先使用 WorkingMemoryMessages 携带的结构化元数据构建索引，纯文本 Mock 场景回退正则解析。"""
+    items_by_id = getattr(recent_context_msgs, "items_by_id", None)
+    if isinstance(items_by_id, dict):
+        index: dict[int, ContextMessageItem] = {}
+        for mid, item in items_by_id.items():
+            msg_id = int(item.get("message_id", mid))
+            reply_id = item.get("reply_to_message_id")
+            is_self = bool(item.get("is_self"))
+            is_bot = bool(item.get("is_bot") or is_self)
+            index[msg_id] = ContextMessageItem(
+                message_id=msg_id,
+                reply_to_message_id=int(reply_id) if reply_id is not None else None,
+                speaker=(str(item.get("speaker") or "群友").strip() or "群友"),
+                text=str(item.get("text") or "").strip(),
+                role=str(item.get("role") or ("assistant" if is_self else "user")),
+                is_bot=is_bot,
+                is_self=is_self,
+            )
+        return index
+    return parse_working_memory_index(recent_context_msgs)
 
 
 def resolve_proactive_target(
@@ -318,6 +356,18 @@ def resolve_proactive_target(
     )
 
 
+def _wrap_untrusted_chat_block(content: str) -> str:
+    safe_content = _UNTRUSTED_TAG_RE.sub(r"&lt;\1&gt;", content)
+    return f"<untrusted_chat_history>\n{safe_content}\n</untrusted_chat_history>"
+
+
+def _sanitize_reason(reason: str | None) -> str:
+    collapsed = " ".join((reason or "").split()).strip()
+    if not collapsed:
+        return ""
+    return _UNTRUSTED_TAG_RE.sub(r"&lt;\1&gt;", collapsed).replace("【", "[").replace("】", "]")
+
+
 def _format_target_context_block(
     target_reply_id: int,
     speaker: str | None,
@@ -325,18 +375,28 @@ def _format_target_context_block(
     parent_id: int | None = None,
     parent_speaker: str | None = None,
     parent_text: str | None = None,
+    parent_is_bot: bool = False,
+    parent_is_self: bool = False,
 ) -> str:
     target_speaker = (speaker or "群友").strip() or "群友"
-    target_line = f"【待回复的目标消息】message_id={target_reply_id}，发言人：{target_speaker}"
+    target_payload_lines = [f"发言人：{target_speaker}"]
     if text:
-        target_line += f"，原文：{text}"
-    lines = [target_line]
-    if parent_id:
+        target_payload_lines.append(f"原文：{text}")
+    lines = [
+        f"【待回复的目标消息】message_id={target_reply_id}",
+        _wrap_untrusted_chat_block("\n".join(target_payload_lines)),
+    ]
+    if parent_id and (parent_speaker is not None or parent_text is not None):
         p_speaker = (parent_speaker or "群友").strip() or "群友"
-        parent_line = f"【该目标消息回复的前文】message_id={parent_id}，发言人：{p_speaker}"
+        if parent_is_self:
+            p_speaker = f"{p_speaker} (本助手)"
+        elif parent_is_bot:
+            p_speaker = f"{p_speaker} [外部Bot]"
+        parent_payload_lines = [f"发言人：{p_speaker}"]
         if parent_text:
-            parent_line += f"，原文：{parent_text}"
-        lines.append(parent_line)
+            parent_payload_lines.append(f"原文：{parent_text}")
+        lines.append(f"【该目标消息回复的前文】message_id={parent_id}")
+        lines.append(_wrap_untrusted_chat_block("\n".join(parent_payload_lines)))
     return "\n".join(lines)
 
 
@@ -349,9 +409,11 @@ def _build_banter_user_prompt(
     parent_id: int | None = None,
     parent_speaker: str | None = None,
     parent_text: str | None = None,
+    parent_is_bot: bool = False,
+    parent_is_self: bool = False,
 ) -> str:
     """按热聊触发模式生成幽默搭子模式的用户提示词。"""
-    clean_reason = (decision_reason or "").strip()
+    clean_reason = _sanitize_reason(decision_reason)
     reason_line = f"\n【切入角度参考】{clean_reason}" if clean_reason else ""
 
     if target_reply_id:
@@ -362,6 +424,8 @@ def _build_banter_user_prompt(
             parent_id=parent_id,
             parent_speaker=parent_speaker,
             parent_text=parent_text,
+            parent_is_bot=parent_is_bot,
+            parent_is_self=parent_is_self,
         )
         return (
             "【系统触发】决策评估决定直接回复该条群聊消息（你的回复将以 Telegram Reply 形式挂在它下方）。\n"
@@ -375,8 +439,9 @@ def _build_banter_user_prompt(
             f"【系统触发】群内多位群友正在高频热烈交流，决策评估决定直接在群内发言（不回复特定单条消息）。{reason_line}\n"
             "请结合当前群聊气氛与整体上下文，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
         )
+    fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker or '群友'}\n原文：{text or ''}")
     return (
-        f'【系统触发】群内多位群友正在高频热烈交流（触发发言来自【{speaker or "群友"}】："{text or ""}"）。{reason_line}\n'
+        f"【系统触发】群内多位群友正在高频热烈交流。\n{fallback_block}{reason_line}\n"
         "请结合当前群聊气氛与话题，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
     )
 
@@ -392,9 +457,11 @@ def build_proactive_generation_prompts(
     parent_id: int | None = None,
     parent_speaker: str | None = None,
     parent_text: str | None = None,
+    parent_is_bot: bool = False,
+    parent_is_self: bool = False,
 ) -> tuple[str | None, str] | None:
     """根据决策模式构造 `(custom_system_prompt, user_prompt)`。"""
-    clean_reason = (decision_reason or "").strip()
+    clean_reason = _sanitize_reason(decision_reason)
     reason_line = f"\n【介入评估原因】{clean_reason}" if clean_reason else ""
 
     if decision_type == "UTILITY":
@@ -407,15 +474,21 @@ def build_proactive_generation_prompts(
                 parent_id=parent_id,
                 parent_speaker=parent_speaker,
                 parent_text=parent_text,
+                parent_is_bot=parent_is_bot,
+                parent_is_self=parent_is_self,
             )
             return (
                 base_prompt,
                 "【系统触发】你的回复将直接作为 Telegram Reply 挂在目标消息下方，请紧扣该目标消息解答，切勿答非所问。\n"
                 f"{target_block}{reason_line}\n"
-                f"必要时可调用历史检索或搜索工具核实，简明扼要地给出准确解答（若消息中使用第一人称“我”，即指代【{target_speaker}】）。",
+                "必要时可调用历史检索或搜索工具核实，简明扼要地给出准确解答（若上述目标消息中使用第一人称“我”，即指代该目标消息的发言人）。",
             )
         if speaker and text:
-            return base_prompt, f"请针对群友【{speaker}】的提问或讨论简明扼要地解答：{text}{reason_line}"
+            fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker}\n原文：{text}")
+            return (
+                base_prompt,
+                f"【系统触发】请针对以下群友提问或讨论简明扼要地解答：\n{fallback_block}{reason_line}",
+            )
         return (
             base_prompt,
             f"【系统触发】群内正在讨论需要解答的问题。{reason_line}\n"
@@ -432,6 +505,8 @@ def build_proactive_generation_prompts(
             parent_id=parent_id,
             parent_speaker=parent_speaker,
             parent_text=parent_text,
+            parent_is_bot=parent_is_bot,
+            parent_is_self=parent_is_self,
         )
         return sys_prompt, user_prompt
     return None

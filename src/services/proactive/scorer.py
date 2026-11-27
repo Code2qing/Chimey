@@ -231,14 +231,14 @@ def _parse_scorer_decision(raw_content: str, usage: LLMCallUsage | None) -> Scor
     data = _extract_json_from_llm(raw_content)
     raw_reply_id = data.get("reply_to_message_id")
     reply_to_id: int | None = None
-    if raw_reply_id is not None:
+    if raw_reply_id is not None and not isinstance(raw_reply_id, bool):
         try:
             parsed_id = int(raw_reply_id)
             reply_to_id = parsed_id if parsed_id > 0 else None
         except (ValueError, TypeError):
             reply_to_id = None
     return ScorerDecision(
-        decision=str(data.get("decision", "NONE")).upper(),
+        decision=str(data.get("decision") or "NONE").strip().upper(),
         confidence=float(data.get("confidence", 0.0)),
         reason=str(data.get("reason", "")),
         reply_to_message_id=reply_to_id,

@@ -201,6 +201,70 @@ async def test_message_repository_get_surrounding_messages_success():
 
 
 @pytest.mark.asyncio
+async def test_message_repository_get_surrounding_messages_missing_target_and_clamping():
+    """测试目标未入库时仍能取回前后邻居，且支持 0 限制与 MAX_CONTEXT_LIMIT 钳制"""
+    repo = MessageRepository()
+    mock_session = AsyncMock()
+
+    before_msg = MagicMock(
+        id=1,
+        message_id=199,
+        user_id=11,
+        full_name="Alice",
+        username="alice",
+        text="before 1",
+        created_at=datetime(2026, 9, 18, 11, 59, tzinfo=UTC),
+        reply_to_message_id=None,
+        is_bot=False,
+        is_self=False,
+    )
+    after_msg = MagicMock(
+        id=3,
+        message_id=201,
+        user_id=33,
+        full_name="Charlie",
+        username="charlie",
+        text="after 1",
+        created_at=datetime(2026, 9, 18, 12, 1, tzinfo=UTC),
+        reply_to_message_id=200,
+        is_bot=False,
+        is_self=False,
+    )
+
+    mock_session.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[before_msg])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[after_msg])))),
+    ]
+    res = await repo.get_surrounding_messages(
+        session=mock_session,
+        chat_id=123,
+        target_message_id=200,
+        before_limit=999,
+        after_limit=999,
+    )
+    assert [item["message_id"] for item in res] == [199, 201]
+    # 校验 LIMIT 被钳制到 MAX_CONTEXT_LIMIT (50)
+    before_stmt = mock_session.execute.call_args_list[1].args[0]
+    after_stmt = mock_session.execute.call_args_list[2].args[0]
+    assert before_stmt._limit_clause.value == MessageRepository.MAX_CONTEXT_LIMIT
+    assert after_stmt._limit_clause.value == MessageRepository.MAX_CONTEXT_LIMIT
+
+    # before_limit=0, after_limit=0 且 target 缺失时仅查 1 次并返回空
+    mock_session2 = AsyncMock()
+    mock_session2.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    res_zero = await repo.get_surrounding_messages(
+        session=mock_session2,
+        chat_id=123,
+        target_message_id=200,
+        before_limit=0,
+        after_limit=0,
+    )
+    assert res_zero == []
+    assert mock_session2.execute.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_message_repository_get_message_context_zero_limits():
     """测试 before_limit 与 after_limit 为 0 时仅返回目标消息本身"""
     repo = MessageRepository()

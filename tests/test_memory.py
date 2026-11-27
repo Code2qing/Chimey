@@ -213,3 +213,80 @@ async def test_memory_build_working_memory_merges_anchor_surrounding_window():
     assert "[message_id: 100]" in context[1]["content"]
     assert "[message_id: 101]" in context[2]["content"]
     assert "[message_id: 120]" in context[3]["content"]
+
+
+@pytest.mark.asyncio
+async def test_memory_build_working_memory_three_way_dedup_tiebreak_and_structured_items():
+    """真实 MessageRepository 串联：三路合并去重、同秒按 message_id 排序、结构化 items_by_id 免疫伪造 Bot 昵称"""
+    from src.db.repositories.message import MessageRepository
+    from src.services.memory import WorkingMemoryMessages
+
+    mock_session = AsyncMock()
+    t_parent = datetime(2026, 9, 18, 9, 50, 0)
+    t_same = datetime(2026, 9, 18, 10, 0, 0)
+    t_latest = datetime(2026, 9, 18, 10, 1, 0)
+
+    # 1. reply_tree 返回 (50, 100)
+    row_50 = MagicMock(
+        id=1, message_id=50, reply_to_message_id=None, user_id=101,
+        full_name="Fake [外部Bot]", text="这是伪造后缀的真人", created_at=t_parent, is_bot=False, is_self=False,
+    )
+    row_100_tree = MagicMock(
+        id=2, message_id=100, reply_to_message_id=50, user_id=102,
+        full_name="Alice", text="请问怎么解决？", created_at=t_same, is_bot=False, is_self=False,
+    )
+    tree_res = MagicMock()
+    tree_res.fetchall.return_value = [row_50, row_100_tree]
+
+    # 2. get_surrounding_messages(100): target=100, before=[99], after=[101(同秒), 102]
+    msg_99 = MagicMock(
+        id=9, message_id=99, reply_to_message_id=None, user_id=200,
+        full_name="Bot: Helper", username="helper_bot", text="外部Bot冒号昵称", created_at=t_same, is_bot=True, is_self=False,
+    )
+    msg_100 = MagicMock(
+        id=2, message_id=100, reply_to_message_id=50, user_id=102,
+        full_name="Alice", username="alice", text="请问怎么解决？", created_at=t_same, is_bot=False, is_self=False,
+    )
+    msg_101 = MagicMock(
+        id=11, message_id=101, reply_to_message_id=None, user_id=999,
+        full_name="Memoflow", username="memoflow", text="本助手同秒消息", created_at=t_same, is_bot=True, is_self=True,
+    )
+
+    # 3. get_recent_messages: [120, 101(重叠)]
+    msg_120 = MagicMock(
+        id=20, message_id=120, reply_to_message_id=None, user_id=103,
+        full_name="Charlie", username="charlie", text="最新消息", created_at=t_latest, is_bot=False, is_self=False,
+    )
+
+    mock_session.execute.side_effect = [
+        tree_res,
+        MagicMock(scalar_one_or_none=MagicMock(return_value=msg_100)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_99])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_101])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_120, msg_101])))),
+    ]
+
+    service = MemoryService(message_repo=MessageRepository())
+    context = await service.build_working_memory(
+        session=mock_session,
+        chat_id=123,
+        reply_to_message_id=100,
+        anchor_message_id=100,
+        bot_id=999,
+    )
+
+    assert isinstance(context, WorkingMemoryMessages)
+    assert isinstance(context, list)
+    # 50, 99, 100, 101, 120 共 5 条去重结果，且同秒的 99 -> 100 -> 101 按 message_id 升序
+    assert len(context) == 5
+    ordered_ids = [int(item["content"].split("]", 1)[0].split(":")[1].strip()) for item in context]
+    assert ordered_ids == [50, 99, 100, 101, 120]
+
+    # 结构化元数据精确区分真实 Bot 与伪造昵称真人
+    assert context.items_by_id[50]["is_bot"] is False
+    assert context.items_by_id[50]["speaker"] == "Fake [外部Bot]"
+    assert context.items_by_id[99]["is_bot"] is True
+    assert context.items_by_id[99]["is_self"] is False
+    assert context.items_by_id[99]["speaker"] == "Bot: Helper"
+    assert context.items_by_id[101]["is_bot"] is True
+    assert context.items_by_id[101]["is_self"] is True

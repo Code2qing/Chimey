@@ -11,15 +11,30 @@ from src.db.repositories import (
 from src.utils.timezone import format_datetime_for_chat
 
 
+class WorkingMemoryMessages(list[dict[str, str]]):
+    """兼容 list[dict[str, str]] 的工作记忆列表，同时附带按 message_id 索引的结构化元数据。"""
+
+    items_by_id: dict[int, dict[str, Any]]
+
+    def __init__(
+        self,
+        messages: list[dict[str, str]],
+        items_by_id: dict[int, dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(messages)
+        self.items_by_id = dict(items_by_id or {})
+
+
 def _format_working_memory_items(
     sorted_items: list[dict[str, Any]], timezone_str: str, bot_id: int | None
-) -> list[dict[str, str]]:
-    """将按时间排序的消息条目格式化为 OpenAI messages 上下文列表。"""
+) -> WorkingMemoryMessages:
+    """将按时间排序的消息条目格式化为 OpenAI messages 上下文列表，并保留结构化元数据。"""
     context_messages: list[dict[str, str]] = []
+    items_by_id: dict[int, dict[str, Any]] = {}
     for item in sorted_items:
         timestamp_str = format_datetime_for_chat(item["created_at"], timezone_str)
         speaker = item["speaker"]
-        msg_id = item["message_id"]
+        msg_id = int(item["message_id"])
         reply_to_id = item.get("reply_to_message_id")
         reply_prefix = f" [reply_to: {reply_to_id}]" if reply_to_id else ""
 
@@ -27,20 +42,30 @@ def _format_working_memory_items(
             item.get("is_self")
             or (bot_id is not None and item.get("user_id") == bot_id)
         )
-        is_bot = bool(item.get("is_bot") or item.get("is_bot_reply"))
+        is_external_bot = bool(item.get("is_bot") or item.get("is_bot_reply"))
+        text = str(item.get("text") or "")
 
         if is_self:
             role = "assistant"
-            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} (本助手): {item['text']}"
-        elif is_bot:
+            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} (本助手): {text}"
+        elif is_external_bot:
             role = "user"
-            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} [外部Bot]: {item['text']}"
+            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} [外部Bot]: {text}"
         else:
             role = "user"
-            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker}: {item['text']}"
+            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker}: {text}"
 
         context_messages.append({"role": role, "content": content})
-    return context_messages
+        items_by_id[msg_id] = {
+            "message_id": msg_id,
+            "reply_to_message_id": int(reply_to_id) if reply_to_id is not None else None,
+            "speaker": str(speaker or "群友"),
+            "text": text,
+            "role": role,
+            "is_bot": is_self or is_external_bot,
+            "is_self": is_self,
+        }
+    return WorkingMemoryMessages(context_messages, items_by_id=items_by_id)
 
 
 class MemoryService:
@@ -135,4 +160,4 @@ class MemoryService:
 
 memory_service = MemoryService()
 
-__all__ = ["MemoryService", "memory_service"]
+__all__ = ["MemoryService", "WorkingMemoryMessages", "memory_service"]

@@ -42,9 +42,9 @@ from src.workers.proactive_prompts import (
     build_chat_config_if_eligible,
     build_proactive_generation_prompts,
     build_scorer_kwargs,
+    build_working_memory_index,
     check_already_answered_in_db,
     parse_task_meta,
-    parse_working_memory_index,
     persist_proactive_usage,
     resolve_proactive_target,
 )
@@ -217,7 +217,7 @@ class ProactiveWorker:
             )
         stage1_src = parsed.stage1_source or "unknown"
         stage1_prob = f"{parsed.stage1_prob:.3f}" if parsed.stage1_prob is not None else "n/a"
-        track_matched = decision.decision.lower() == parsed.track
+        track_matched = decision.decision.strip().lower() == parsed.track.strip().lower()
         if decision.should_intervene and track_matched:
             logger.info(
                 "🎯 群组 %s 主动交互决策通过: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
@@ -315,8 +315,8 @@ class ProactiveWorker:
         target_parent_id: int | None,
         context_index: dict[int, Any],
     ) -> list[dict[str, str]]:
-        """热聊模式下若打分器选中的目标消息引用了窗口外父消息，补拉其引用链与前后文。"""
-        if not parsed.is_hot_velocity or target_reply_id is None or target_parent_id is None:
+        """若最终选定的目标消息引用了窗口外父消息，补拉其引用链与前后文。"""
+        if target_reply_id is None or target_parent_id is None:
             return recent_context_msgs
         if target_parent_id in context_index:
             return recent_context_msgs
@@ -428,7 +428,7 @@ class ProactiveWorker:
         bot_id: int | None = None,
     ) -> bool:
         """解析回复目标、构造强锚定提示词、调用 Agent、落账并发送主动回复。"""
-        context_index = parse_working_memory_index(recent_context_msgs)
+        context_index = build_working_memory_index(recent_context_msgs)
         resolution = resolve_proactive_target(parsed, decision, context_index)
         effective_context_msgs = await self._enrich_context_for_target(
             parsed,
@@ -442,7 +442,7 @@ class ProactiveWorker:
         effective_index = (
             context_index
             if effective_context_msgs is recent_context_msgs
-            else parse_working_memory_index(effective_context_msgs)
+            else build_working_memory_index(effective_context_msgs)
         )
         parent_item = (
             effective_index.get(resolution.target_parent_id)
@@ -457,9 +457,11 @@ class ProactiveWorker:
             parsed.sub_type,
             resolution.target_reply_id,
             decision_reason=getattr(decision, "reason", None),
-            parent_id=resolution.target_parent_id,
-            parent_speaker=parent_item.speaker if parent_item else None,
-            parent_text=parent_item.text if parent_item else None,
+            parent_id=parent_item.message_id if parent_item is not None else None,
+            parent_speaker=parent_item.speaker if parent_item is not None else None,
+            parent_text=parent_item.text if parent_item is not None else None,
+            parent_is_bot=parent_item.is_bot if parent_item is not None else False,
+            parent_is_self=parent_item.is_self if parent_item is not None else False,
         )
         if prompts is None:
             return False

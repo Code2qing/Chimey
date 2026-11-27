@@ -92,7 +92,7 @@ class MessageRepository(BaseRepository[Message]):
         stmt = (
             select(Message)
             .where(Message.chat_id == chat_id)
-            .order_by(Message.created_at.desc())
+            .order_by(Message.created_at.desc(), Message.message_id.desc())
             .limit(limit)
         )
         result = await session.execute(stmt)
@@ -442,8 +442,6 @@ class MessageRepository(BaseRepository[Message]):
             Message.chat_id == chat_id, Message.message_id == target_message_id
         )
         target = (await session.execute(stmt_target)).scalar_one_or_none()
-        if not target:
-            return []
 
         actual_before = min(max(0, before_limit), self.MAX_CONTEXT_LIMIT)
         actual_after = min(max(0, after_limit), self.MAX_CONTEXT_LIMIT)
@@ -454,7 +452,7 @@ class MessageRepository(BaseRepository[Message]):
             session, chat_id, target_message_id, actual_after
         )
 
-        ordered = [*before_msgs, target, *after_msgs]
+        ordered = [*before_msgs, *([target] if target is not None else []), *after_msgs]
         return [
             {
                 "id": m.id,

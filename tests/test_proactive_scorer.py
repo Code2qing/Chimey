@@ -301,3 +301,14 @@ def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
     assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in user_prompt
     assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in user_prompt
     assert "切勿因【最近群聊上下文】缺乏现成答案线索而误判为 NONE" in user_prompt
+
+
+def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():
+    from src.services.proactive.scorer import _parse_scorer_decision
+
+    decision = _parse_scorer_decision(
+        '{"decision": " banter ", "confidence": 0.9, "reply_to_message_id": true, "reason": "ok"}',
+        usage=None,
+    )
+    assert decision.decision == "BANTER"
+    assert decision.reply_to_message_id is None
