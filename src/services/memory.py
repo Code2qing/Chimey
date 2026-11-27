@@ -92,8 +92,11 @@ class MemoryService:
         current_message_id: int | None = None,
         timezone_str: str = "Asia/Shanghai",
         bot_id: int | None = None,
+        anchor_message_id: int | None = None,
+        anchor_before_limit: int = 5,
+        anchor_after_limit: int = 5,
     ) -> list[dict[str, str]]:
-        """整合 Reply 引用链树与最近对话流水，合并去重后组装为 LLM 对话上下文（时区感知本地化）"""
+        """整合 Reply 引用链树、锚点前后文与最近对话流水，合并去重后组装为 LLM 对话上下文（时区感知本地化）"""
         msg_map: dict[int, dict[str, Any]] = {}
 
         if reply_to_message_id:
@@ -103,6 +106,17 @@ class MemoryService:
                 target_message_id=reply_to_message_id,
             )
             for item in reply_chain:
+                msg_map[item["message_id"]] = item
+
+        if anchor_message_id:
+            surrounding_msgs = await self.message_repo.get_surrounding_messages(
+                session=session,
+                chat_id=chat_id,
+                target_message_id=anchor_message_id,
+                before_limit=anchor_before_limit,
+                after_limit=anchor_after_limit,
+            )
+            for item in surrounding_msgs:
                 msg_map[item["message_id"]] = item
 
         recent_msgs = await self.get_recent_messages(
@@ -115,7 +129,7 @@ class MemoryService:
         if current_message_id:
             msg_map.pop(current_message_id, None)
 
-        sorted_items = sorted(msg_map.values(), key=lambda x: x["created_at"])
+        sorted_items = sorted(msg_map.values(), key=lambda x: (x["created_at"], x["message_id"]))
         return _format_working_memory_items(sorted_items, timezone_str, bot_id)
 
 

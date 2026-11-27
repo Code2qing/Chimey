@@ -130,3 +130,86 @@ async def test_memory_filters_current_message_id():
     assert "历史问题" in context[0]["content"]
     assert "历史回答" in context[1]["content"]
     assert not any("当前最新提问" in item["content"] for item in context)
+
+
+@pytest.mark.asyncio
+async def test_memory_build_working_memory_merges_anchor_surrounding_window():
+    """延迟触发期间即使超过 15 条新消息，传入 anchor_message_id 仍保留触发消息及前后上下文"""
+    mock_session = AsyncMock()
+    t_before = datetime(2026, 9, 18, 10, 0, 0)
+    t_anchor = datetime(2026, 9, 18, 10, 0, 5)
+    t_after = datetime(2026, 9, 18, 10, 0, 10)
+    t_latest = datetime(2026, 9, 18, 10, 1, 0)
+
+    mock_repo = AsyncMock()
+    mock_repo.get_surrounding_messages.return_value = [
+        {
+            "id": 1,
+            "message_id": 99,
+            "reply_to_message_id": None,
+            "user_id": 101,
+            "speaker": "Alice",
+            "text": "我刚装好环境",
+            "created_at": t_before,
+            "is_bot": False,
+            "is_self": False,
+        },
+        {
+            "id": 2,
+            "message_id": 100,
+            "reply_to_message_id": None,
+            "user_id": 101,
+            "speaker": "Alice",
+            "text": "请问这个报错怎么解？",
+            "created_at": t_anchor,
+            "is_bot": False,
+            "is_self": False,
+        },
+        {
+            "id": 3,
+            "message_id": 101,
+            "reply_to_message_id": None,
+            "user_id": 102,
+            "speaker": "Bob",
+            "text": "试试升级依赖",
+            "created_at": t_after,
+            "is_bot": False,
+            "is_self": False,
+        },
+    ]
+    mock_repo.get_recent_messages.return_value = [
+        {
+            "id": 20,
+            "message_id": 120,
+            "reply_to_message_id": None,
+            "user_id": 103,
+            "speaker": "Charlie",
+            "text": "晚上吃啥",
+            "created_at": t_latest,
+            "is_bot": False,
+            "is_self": False,
+        }
+    ]
+
+    service = MemoryService(message_repo=mock_repo)
+    context = await service.build_working_memory(
+        session=mock_session,
+        chat_id=123,
+        reply_to_message_id=None,
+        anchor_message_id=100,
+        anchor_before_limit=5,
+        anchor_after_limit=5,
+    )
+
+    mock_repo.get_surrounding_messages.assert_awaited_once_with(
+        session=mock_session,
+        chat_id=123,
+        target_message_id=100,
+        before_limit=5,
+        after_limit=5,
+    )
+    assert len(context) == 4
+    assert "[message_id: 99]" in context[0]["content"]
+    assert "[message_id: 100]" in context[1]["content"]
+    assert "[message_id: 101]" in context[2]["content"]
+    assert "[message_id: 120]" in context[3]["content"]

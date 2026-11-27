@@ -138,6 +138,69 @@ async def test_message_repository_get_message_context_not_found():
 
 
 @pytest.mark.asyncio
+async def test_message_repository_get_surrounding_messages_success():
+    """测试 MessageRepository.get_surrounding_messages 返回工作记忆原始字段格式且按时序排列"""
+    repo = MessageRepository()
+    mock_session = AsyncMock()
+
+    target_msg = MagicMock(
+        id=2,
+        message_id=200,
+        user_id=22,
+        full_name="Bob",
+        username="bob",
+        text="target message",
+        created_at=datetime(2026, 9, 18, 12, 0, tzinfo=UTC),
+        reply_to_message_id=None,
+        is_bot=False,
+        is_self=False,
+    )
+    before_msg = MagicMock(
+        id=1,
+        message_id=199,
+        user_id=11,
+        full_name="Alice",
+        username="alice",
+        text="before 1",
+        created_at=datetime(2026, 9, 18, 11, 59, tzinfo=UTC),
+        reply_to_message_id=None,
+        is_bot=False,
+        is_self=False,
+    )
+    after_msg = MagicMock(
+        id=3,
+        message_id=201,
+        user_id=33,
+        full_name="Charlie",
+        username="charlie",
+        text="after 1",
+        created_at=datetime(2026, 9, 18, 12, 1, tzinfo=UTC),
+        reply_to_message_id=200,
+        is_bot=False,
+        is_self=False,
+    )
+
+    mock_session.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=target_msg)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[before_msg])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[after_msg])))),
+    ]
+
+    res = await repo.get_surrounding_messages(
+        session=mock_session,
+        chat_id=123,
+        target_message_id=200,
+        before_limit=5,
+        after_limit=5,
+    )
+
+    assert [item["message_id"] for item in res] == [199, 200, 201]
+    assert res[1]["speaker"] == "Bob"
+    assert res[1]["user_id"] == 22
+    assert res[2]["reply_to_message_id"] == 200
+
+
+@pytest.mark.asyncio
 async def test_message_repository_get_message_context_zero_limits():
     """测试 before_limit 与 after_limit 为 0 时仅返回目标消息本身"""
     repo = MessageRepository()

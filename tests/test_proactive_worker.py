@@ -307,7 +307,7 @@ async def test_worker_process_task_utility_success(mock_bot):
             ),
             memory=[{"role": "user", "content": "[message_id: 60] Alice: 请问这个问题怎么解决？"}],
             reply="建议使用 async with 管理连接。",
-        ) as (mock_eval, _mock_mem, mock_agent),
+        ) as (mock_eval, mock_mem, mock_agent),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
         patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock) as mock_answered,
         patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
@@ -318,14 +318,18 @@ async def test_worker_process_task_utility_success(mock_bot):
 
         assert success is True
         state_mock.clear_utility_pending.assert_awaited_once_with(100)
+        assert mock_mem.call_args[1].get("anchor_message_id") == 60
         # 校验 proactive_scorer.evaluate 被传入了目标消息相关元数据
         assert mock_eval.called
         scorer_kwargs = mock_eval.call_args[1]
         assert scorer_kwargs.get("target_speaker") == "Alice"
         assert scorer_kwargs.get("target_text") == "请问这个问题怎么解决？"
         assert scorer_kwargs.get("target_message_id") == 60
-        # 校验调用 agent_service.chat 时，target_reply_info 必须为 None
+        # 校验主动发言不借用 target_reply_info（保持其代表“用户引用父消息”的本义），而是在 user_query 中明确目标消息
         assert mock_agent.call_args[1].get("target_reply_info") is None
+        user_query = mock_agent.call_args[1].get("user_query")
+        assert "【待回复的目标消息】message_id=60，发言人：Alice，原文：请问这个问题怎么解决？" in user_query
+        assert "群友求助无人应答" in user_query
         # 校验发送消息时回复给 Alice 的 60 号消息，且不再附加“路过补充一下”前缀
         assert mock_send.call_args[1].get("reply_to_message_id") == 60
         assert mock_send.call_args[1].get("text") == "建议使用 async with 管理连接。"
@@ -444,7 +448,7 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
                 {"role": "user", "content": "[message_id: 88] Charlie: 随便聊聊"},
             ],
             reply="通宵伤身，发量警告！",
-        ) as (mock_eval, _mock_mem, _mock_agent),
+        ) as (mock_eval, _mock_mem, mock_agent),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
         patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
     ):
@@ -457,6 +461,12 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
         assert scorer_kwargs.get("target_speaker") is None
         assert scorer_kwargs.get("target_text") is None
         assert scorer_kwargs.get("target_message_id") is None
+
+        # 校验主 Agent 收到清晰的【待回复的目标消息】与打分原因，且 target_reply_info 保持 None
+        assert mock_agent.call_args[1].get("target_reply_info") is None
+        user_query = mock_agent.call_args[1].get("user_query")
+        assert "【待回复的目标消息】message_id=77，发言人：Dave，原文：我今天通宵了" in user_query
+        assert "针对77号消息神吐槽" in user_query
 
         # 校验发送消息时回复给决策模型评估出的 77 号消息（而不是触发消息 88）
         assert mock_send.call_args[1].get("reply_to_message_id") == 77
@@ -855,3 +865,379 @@ async def test_worker_routes_distinct_per_chat_llm_and_scorer_configs(mock_bot):
     assert mock_agent.call_args_list[0].kwargs["llm_config"].model == "openai/deepseek-chat"
     assert mock_agent.call_args_list[1].kwargs["llm_config"].model == "openai/deepseek-reasoner"
     assert mock_agent.call_args_list[1].kwargs["llm_config"].reasoning_effort == "medium"
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_cross_track_scorer_decisions(mock_bot):
+    """禁止跨轨道决策：banter 返回 UTILITY 或 utility 返回 BANTER 均直接拦截并触发退避。"""
+    chat_repo_mock = _make_chat_repo(
+        Chat(
+            chat_id=100,
+            title="Test Group",
+            is_active=True,
+            proactive_enabled=True,
+            proactive_mode="all",
+            proactive_cooldown_banter=7200,
+            proactive_cooldown_utility=1800,
+            proactive_quiet_hours=None,
+            timezone="Asia/Shanghai",
+        )
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        chat_repo=chat_repo_mock,
+    )
+
+    banter_task = {
+        "chat_id": 100,
+        "message_id": 88,
+        "user_id": 30,
+        "speaker": "Charlie",
+        "text": "哈哈哈哈对对对",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "hot_velocity",
+        "trigger_time": time.time(),
+    }
+    with (
+        _patch_proactive_llm(
+            decision=ScorerDecision(
+                decision="UTILITY",
+                confidence=0.95,
+                reply_to_message_id=77,
+                reason="跨轨判为实用解答",
+            ),
+            memory=[
+                {"role": "user", "content": "[message_id: 77] [2026-09-23 19:59:00] Dave: 请问报错怎么解？"},
+                {"role": "user", "content": "[message_id: 88] [2026-09-23 19:59:30] Charlie: 哈哈哈哈对对对"},
+            ],
+        ) as (_mock_eval, _mock_mem, mock_agent),
+        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+    ):
+        assert await worker.process_task(banter_task) is False
+        assert not mock_agent.called
+        assert not mock_send.called
+
+    state_mock.set_rejection_cooldown.assert_awaited_once_with(
+        chat_id=100, track="banter", cooldown_seconds=300
+    )
+
+    state_mock.reset_mock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    utility_task = {
+        "chat_id": 100,
+        "message_id": 60,
+        "user_id": 20,
+        "speaker": "Alice",
+        "text": "请问这个问题怎么解决？",
+        "reply_to_parent_id": None,
+        "track": "utility",
+        "sub_type": "utility",
+        "trigger_time": time.time(),
+    }
+    with (
+        _patch_proactive_llm(
+            decision=ScorerDecision(
+                decision="BANTER",
+                confidence=0.95,
+                reply_to_message_id=60,
+                reason="跨轨判为幽默插话",
+            ),
+            memory=[
+                {"role": "user", "content": "[message_id: 60] [2026-09-23 19:59:00] Alice: 请问这个问题怎么解决？"},
+            ],
+        ) as (_mock_eval, _mock_mem, mock_agent),
+        patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock, return_value=False),
+        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+    ):
+        assert await worker.process_task(utility_task) is False
+        assert not mock_agent.called
+        assert not mock_send.called
+
+    state_mock.set_rejection_cooldown.assert_awaited_once_with(
+        chat_id=100, track="utility", cooldown_seconds=300
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_hot_velocity_bot_reply_target_falls_back_to_direct_speaking(mock_bot):
+    """上下文保留 Bot 消息，但 hot_velocity 打分器误选自身/外部 Bot 消息时回退为不回复单条消息。"""
+    chat_repo_mock = _make_chat_repo(
+        Chat(
+            chat_id=100,
+            title="Test Group",
+            is_active=True,
+            proactive_enabled=True,
+            proactive_mode="all",
+            proactive_cooldown_banter=7200,
+            proactive_cooldown_utility=1800,
+            proactive_quiet_hours=None,
+            timezone="Asia/Shanghai",
+        )
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        chat_repo=chat_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 88,
+        "user_id": 30,
+        "speaker": "Charlie",
+        "text": "哈哈哈哈",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "hot_velocity",
+        "trigger_time": time.time(),
+    }
+    memory_with_bots = [
+        {"role": "assistant", "content": "[message_id: 75] [2026-09-23 19:58:00] Memoflow (本助手): 刚才查过记录了"},
+        {"role": "user", "content": "[message_id: 76] [2026-09-23 19:58:30] GroupBot [外部Bot]: 欢迎新人"},
+        {"role": "user", "content": "[message_id: 88] [2026-09-23 19:59:30] Charlie: 哈哈哈哈"},
+    ]
+
+    for bot_msg_id in (75, 76):
+        sent_msg = MagicMock(message_id=1010 + bot_msg_id)
+        with (
+            _patch_proactive_llm(
+                decision=ScorerDecision(
+                    decision="BANTER",
+                    confidence=0.90,
+                    reply_to_message_id=bot_msg_id,
+                    reason="误选了机器人消息",
+                ),
+                memory=memory_with_bots,
+                reply="大家聊得真欢。",
+            ) as (_mock_eval, _mock_mem, mock_agent),
+            patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+            patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+        ):
+            mock_send.return_value = [sent_msg]
+            assert await worker.process_task(task_payload) is True
+            assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
+            assert mock_send.call_args.kwargs["reply_to_message_id"] is None
+
+
+def test_parse_working_memory_index_handles_colon_speaker_and_bot_flags():
+    from src.workers.proactive_prompts import parse_working_memory_index
+
+    idx = parse_working_memory_index(
+        [
+            {"role": "user", "content": "[message_id: 10] [2026-09-23 19:50:00] Alice:Bob: hello: world"},
+            {"role": "assistant", "content": "[message_id: 11] [2026-09-23 19:51:00] Memoflow (本助手): hi"},
+            {"role": "user", "content": "[message_id: 12] [2026-09-23 19:52:00] Helper [外部Bot]:"},
+        ]
+    )
+    assert idx[10].speaker == "Alice:Bob"
+    assert idx[10].text == "hello: world"
+    assert idx[10].is_bot is False
+    assert idx[11].speaker == "Memoflow"
+    assert idx[11].is_bot is True
+    assert idx[12].speaker == "Helper"
+    assert idx[12].text == ""
+    assert idx[12].is_bot is True
+
+
+@pytest.mark.asyncio
+async def test_worker_hot_velocity_invalid_reply_id_falls_back_to_direct_speaking(mock_bot):
+    """hot_velocity 打分器返回不在工作记忆中的 reply_to_message_id 时，应回退为直接发言。"""
+    chat_repo_mock = _make_chat_repo(
+        Chat(
+            chat_id=100,
+            title="Test Group",
+            is_active=True,
+            proactive_enabled=True,
+            proactive_mode="all",
+            proactive_cooldown_banter=7200,
+            proactive_cooldown_utility=1800,
+            proactive_quiet_hours=None,
+            timezone="Asia/Shanghai",
+        )
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        chat_repo=chat_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 88,
+        "user_id": 30,
+        "speaker": "Charlie",
+        "text": "随便聊聊",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "hot_velocity",
+        "trigger_time": time.time(),
+    }
+    sent_msg = MagicMock(message_id=1004)
+    with (
+        _patch_proactive_llm(
+            decision=ScorerDecision(
+                decision="BANTER",
+                confidence=0.89,
+                reply_to_message_id=99999,
+                reason="误选了窗口外ID",
+            ),
+            memory=[
+                {"role": "user", "content": "[message_id: 88] [reply_to: 42] [2026-09-23 19:59:30] Charlie: 随便聊聊"},
+            ],
+            reply="看你们聊得挺热闹。",
+        ) as (_mock_eval, _mock_mem, mock_agent),
+        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+    ):
+        mock_send.return_value = [sent_msg]
+        assert await worker.process_task(task_payload) is True
+
+    assert mock_agent.call_args.kwargs["target_reply_info"] is None
+    assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
+    assert mock_send.call_args.kwargs["reply_to_message_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_worker_hot_velocity_enriches_missing_reply_parent(mock_bot):
+    """hot_velocity 选中的消息若回复了窗口外的父消息，应补拉父消息引用链给主 Agent。"""
+    chat_repo_mock = _make_chat_repo(
+        Chat(
+            chat_id=100,
+            title="Test Group",
+            is_active=True,
+            proactive_enabled=True,
+            proactive_mode="all",
+            proactive_cooldown_banter=7200,
+            proactive_cooldown_utility=1800,
+            proactive_quiet_hours=None,
+            timezone="Asia/Shanghai",
+        )
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        chat_repo=chat_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 88,
+        "user_id": 30,
+        "speaker": "Charlie",
+        "text": "哈哈哈哈",
+        "reply_to_parent_id": None,
+        "track": "banter",
+        "sub_type": "hot_velocity",
+        "trigger_time": time.time(),
+    }
+    initial_memory = [
+        {"role": "user", "content": "[message_id: 77] [reply_to: 42] [2026-09-23 19:59:00] Dave: 我也觉得不太行"},
+        {"role": "user", "content": "[message_id: 88] [2026-09-23 19:59:30] Charlie: 哈哈哈哈"},
+    ]
+    enriched_memory = [
+        {"role": "user", "content": "[message_id: 42] [2026-09-23 19:40:00] Alice: 这个新框架怎么样"},
+        *initial_memory,
+    ]
+    sent_msg = MagicMock(message_id=1005)
+    with (
+        _patch_proactive_llm(
+            decision=ScorerDecision(
+                decision="BANTER",
+                confidence=0.90,
+                reply_to_message_id=77,
+                reason="77号吐槽反差感强",
+            ),
+            reply="原来是在说42号那个框架。",
+        ) as (_mock_eval, mock_mem, mock_agent),
+        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+    ):
+        mock_mem.side_effect = [initial_memory, enriched_memory]
+        mock_send.return_value = [sent_msg]
+        assert await worker.process_task(task_payload) is True
+
+    assert mock_mem.await_count == 2
+    assert mock_mem.call_args_list[1].kwargs["reply_to_message_id"] == 42
+    assert mock_mem.call_args_list[1].kwargs["anchor_message_id"] == 77
+    assert mock_agent.call_args.kwargs["recent_context"] == enriched_memory
+    assert "【待回复的目标消息】message_id=77，发言人：Dave，原文：我也觉得不太行" in mock_agent.call_args.kwargs["user_query"]
+    assert "【该目标消息回复的前文】message_id=42，发言人：Alice，原文：这个新框架怎么样" in mock_agent.call_args.kwargs["user_query"]
+
+
+@pytest.mark.asyncio
+async def test_worker_utility_ignores_scorer_override_of_reply_id(mock_bot):
+    """utility 轨道严格锚定触发消息，忽略打分器返回的其它 reply_to_message_id。"""
+    chat_repo_mock = _make_chat_repo(
+        Chat(
+            chat_id=100,
+            title="Test Group",
+            is_active=True,
+            proactive_enabled=True,
+            proactive_mode="all",
+            proactive_cooldown_banter=7200,
+            proactive_cooldown_utility=1800,
+            proactive_quiet_hours=None,
+            timezone="Asia/Shanghai",
+        )
+    )
+    state_mock = AsyncMock()
+    state_mock.check_cooldown_and_gate.return_value = True
+    worker = ProactiveWorker(
+        bot=mock_bot,
+        session_factory=FakeSessionFactory(),
+        redis_client=AsyncMock(),
+        state_manager=state_mock,
+        chat_repo=chat_repo_mock,
+    )
+    task_payload = {
+        "chat_id": 100,
+        "message_id": 60,
+        "user_id": 20,
+        "speaker": "Alice",
+        "text": "请问这个问题怎么解决？",
+        "reply_to_parent_id": None,
+        "track": "utility",
+        "sub_type": "utility",
+        "trigger_time": time.time(),
+    }
+    sent_msg = MagicMock(message_id=1006)
+    with (
+        _patch_proactive_llm(
+            decision=ScorerDecision(
+                decision="UTILITY",
+                confidence=0.92,
+                reply_to_message_id=999,
+                reason="群友求助无人应答",
+            ),
+            memory=[
+                {"role": "user", "content": "[message_id: 60] Alice: 请问这个问题怎么解决？"},
+                {"role": "user", "content": "[message_id: 999] Bob: 顺便问一句"},
+            ],
+            reply="直接用 async with 即可。",
+        ) as (_mock_eval, _mock_mem, mock_agent),
+        patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock, return_value=False),
+        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
+        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+    ):
+        mock_send.return_value = [sent_msg]
+        assert await worker.process_task(task_payload) is True
+
+    assert mock_agent.call_args.kwargs["target_reply_info"] is None
+    assert "【待回复的目标消息】message_id=60" in mock_agent.call_args.kwargs["user_query"]
+    assert "message_id=999" not in mock_agent.call_args.kwargs["user_query"]
+    assert mock_send.call_args.kwargs["reply_to_message_id"] == 60
