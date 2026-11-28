@@ -114,7 +114,7 @@ async def resolve_user_query_and_image(
     bot: Bot,
     message: Message,
     bot_username: str | None,
-    target_reply_info: dict[str, Any] | None,
+    replied_message_info: dict[str, Any] | None,
 ) -> tuple[str, str | None]:
     """提取经过清理的用户提问文本，并按需提取图片 Base64 Data URL"""
     raw_text = message.text or message.caption or ""
@@ -123,7 +123,7 @@ async def resolve_user_query_and_image(
     if not query:
         if image_data_url:
             query = "请帮我查看并分析这张图片。"
-        elif target_reply_info:
+        elif replied_message_info:
             query = "你怎么看这条消息？请简要评价或解答。"
     return query, image_data_url
 
@@ -216,7 +216,7 @@ async def _run_agent_chat_turn(
     message: Message,
     ctx: ChatAgentContext,
     user_query: str,
-    target_reply_info: dict[str, Any] | None,
+    replied_message_info: dict[str, Any] | None,
     bot_name: str,
     image_data_url: str | None,
 ) -> Any | None:
@@ -236,7 +236,7 @@ async def _run_agent_chat_turn(
             custom_system_prompt=ctx.custom_system_prompt,
             sender_name=sender_name,
             current_message_id=message.message_id,
-            target_reply_info=target_reply_info,
+            replied_message_info=replied_message_info,
             bot_name=bot_name,
             image_data_url=image_data_url,
         )
@@ -283,18 +283,18 @@ async def _invoke_and_reply_agent(
     l_repo: LLMRepository,
     r: aioredis.Redis,
     user_query: str,
-    target_reply_info: dict[str, Any] | None,
+    replied_message_info: dict[str, Any] | None,
     bot_info: Any,
     image_data_url: str | None,
 ) -> None:
     """短读加载上下文后启动 typing 并完成 Agent 调用、记账与回复发送。"""
-    target_reply_id = target_reply_info["message_id"] if target_reply_info else None
+    replied_message_id = replied_message_info["message_id"] if replied_message_info else None
     ctx, err_text = await load_chat_agent_context(
         session_factory,
         c_repo,
         message.chat.id,
         message.message_id,
-        target_reply_id,
+        replied_message_id,
         bot_info.id,
     )
     if ctx is None:
@@ -306,7 +306,7 @@ async def _invoke_and_reply_agent(
     try:
         reply_content = await _run_agent_chat_turn(
             session_factory, l_repo, bot, message, ctx,
-            user_query, target_reply_info, bot_name, image_data_url,
+            user_query, replied_message_info, bot_name, image_data_url,
         )
         if reply_content is not None:
             await _send_and_stream_reply(bot, message, session_factory, l_repo, r, ctx, reply_content)
@@ -329,9 +329,9 @@ async def handle_agent_chat(
         return
     bot: Bot = message.bot  # type: ignore
     bot_info = await bot.me()
-    target_reply_info = extract_reply_info(message)
+    replied_message_info = extract_reply_info(message)
     user_query, image_data_url = await resolve_user_query_and_image(
-        bot, message, bot_info.username, target_reply_info
+        bot, message, bot_info.username, replied_message_info
     )
     if extract_target_photo(message) is not None and not image_data_url:
         await safe_send_message(
@@ -347,7 +347,7 @@ async def handle_agent_chat(
         return
     await _invoke_and_reply_agent(
         bot, message, session_factory, chat_repo, llm_repo, redis_client,
-        user_query, target_reply_info, bot_info, image_data_url,
+        user_query, replied_message_info, bot_info, image_data_url,
     )
 
 

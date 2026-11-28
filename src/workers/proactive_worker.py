@@ -56,7 +56,7 @@ logger = logging.getLogger("memoflow.proactive.worker")
 def _build_proactive_media_meta(
     parsed: ProactiveTaskMeta,
     decision_label: str,
-    target_reply_id: int | None,
+    reply_to_message_id: int | None,
 ) -> dict[str, Any]:
     """构造持久化到 `messages.media_meta` 的主动发言溯源标签（无需变更数据库表结构）。"""
     meta: dict[str, Any] = {
@@ -70,8 +70,8 @@ def _build_proactive_media_meta(
         meta["proactive_trigger"] = parsed.stage1_source
     if parsed.stage1_prob is not None:
         meta["proactive_stage1_prob"] = round(parsed.stage1_prob, 4)
-    if target_reply_id is not None:
-        meta["proactive_reply_to_message_id"] = target_reply_id
+    if reply_to_message_id is not None:
+        meta["proactive_reply_to_message_id"] = reply_to_message_id
     return meta
 
 
@@ -293,7 +293,7 @@ class ProactiveWorker:
                 recent_context=recent_context_msgs,
                 llm_config=llm_cfg,
                 custom_system_prompt=custom_prompt,
-                target_reply_info=None,
+                replied_message_info=None,
                 bot_name=bot_name,
             )
         except Exception as exc:
@@ -311,23 +311,23 @@ class ProactiveWorker:
         cfg: PreparedChatConfig,
         bot_id: int | None,
         recent_context_msgs: list[dict[str, str]],
-        target_reply_id: int | None,
-        target_parent_id: int | None,
+        reply_to_message_id: int | None,
+        parent_message_id: int | None,
         context_index: dict[int, Any],
     ) -> list[dict[str, str]]:
         """若最终选定的目标消息引用了窗口外父消息，补拉其引用链与前后文。"""
-        if target_reply_id is None or target_parent_id is None:
+        if reply_to_message_id is None or parent_message_id is None:
             return recent_context_msgs
-        if target_parent_id in context_index:
+        if parent_message_id in context_index:
             return recent_context_msgs
         async with self.session_factory() as session:
             enriched = await memory_service.build_working_memory(
                 session=session,
                 chat_id=parsed.chat_id,
-                reply_to_message_id=target_parent_id,
+                reply_to_message_id=parent_message_id,
                 timezone_str=cfg.timezone_str,
                 bot_id=bot_id,
-                anchor_message_id=target_reply_id,
+                anchor_message_id=reply_to_message_id,
             )
         return enriched or recent_context_msgs
 
@@ -338,7 +338,7 @@ class ProactiveWorker:
         cfg: PreparedChatConfig,
         reply_content: str,
         decision_label: str,
-        target_reply_id: int | None,
+        reply_to_message_id: int | None,
     ) -> bool:
         """解析跳转链接、发往 Telegram、先占成功介入冷却、再回推 Stream（回推失败仅记日志）。"""
         resolved_text = resolve_telegram_message_links(text=reply_content, chat_id=parsed.chat_id, chat_username=None)
@@ -346,7 +346,7 @@ class ProactiveWorker:
             bot=sender_bot,
             chat_id=parsed.chat_id,
             text=resolved_text,
-            reply_to_message_id=target_reply_id,
+            reply_to_message_id=reply_to_message_id,
             parse_mode="HTML",
         )
         if not sent_messages:
@@ -355,7 +355,7 @@ class ProactiveWorker:
         await self.state.set_intervention_cooldown(
             chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=cfg.cooldown_sec, timezone_str=cfg.timezone_str
         )
-        proactive_meta = _build_proactive_media_meta(parsed, decision_label, target_reply_id)
+        proactive_meta = _build_proactive_media_meta(parsed, decision_label, reply_to_message_id)
         source_chunks = split_message_text(resolved_text)
         for idx, s_msg in enumerate(sent_messages[: len(source_chunks)]):
             try:
@@ -363,7 +363,7 @@ class ProactiveWorker:
                     redis_client=self.redis_client,
                     message=s_msg,
                     is_self=True,
-                    reply_to_message_id=target_reply_id if idx == 0 else None,
+                    reply_to_message_id=reply_to_message_id if idx == 0 else None,
                     text_override=source_chunks[idx],
                     bot_id=sender_bot.id,
                     media_meta_extra=proactive_meta,
@@ -375,7 +375,7 @@ class ProactiveWorker:
                     "群组 %s 主动回复回推 Redis Stream 失败 (message_id=%s): %s",
                     parsed.chat_id, getattr(s_msg, "message_id", None), exc,
                 )
-        logger.info("✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s", parsed.chat_id, decision_label, target_reply_id, [m.message_id for m in sent_messages])
+        logger.info("✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s", parsed.chat_id, decision_label, reply_to_message_id, [m.message_id for m in sent_messages])
         return True
 
     async def process_task(self, task: dict[str, Any]) -> bool:
@@ -435,8 +435,8 @@ class ProactiveWorker:
             cfg,
             bot_id,
             recent_context_msgs,
-            resolution.target_reply_id,
-            resolution.target_parent_id,
+            resolution.reply_to_message_id,
+            resolution.parent_message_id,
             context_index,
         )
         effective_index = (
@@ -445,8 +445,8 @@ class ProactiveWorker:
             else build_working_memory_index(effective_context_msgs)
         )
         parent_item = (
-            effective_index.get(resolution.target_parent_id)
-            if resolution.target_parent_id is not None
+            effective_index.get(resolution.parent_message_id)
+            if resolution.parent_message_id is not None
             else None
         )
         prompts = build_proactive_generation_prompts(
@@ -455,7 +455,7 @@ class ProactiveWorker:
             resolution.target_speaker,
             resolution.target_text,
             parsed.sub_type,
-            resolution.target_reply_id,
+            resolution.reply_to_message_id,
             decision_reason=getattr(decision, "reason", None),
             parent_id=parent_item.message_id if parent_item is not None else None,
             parent_speaker=parent_item.speaker if parent_item is not None else None,
@@ -481,7 +481,7 @@ class ProactiveWorker:
         if chat_records:
             await self._log_proactive_usage(parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_chat", chat_records)
         return await self._deliver_proactive_reply(
-            sender_bot, parsed, cfg, reply_content, decision.decision, resolution.target_reply_id
+            sender_bot, parsed, cfg, reply_content, decision.decision, resolution.reply_to_message_id
         )
 
     async def run_once(self) -> int:

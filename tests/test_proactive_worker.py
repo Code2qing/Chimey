@@ -325,8 +325,8 @@ async def test_worker_process_task_utility_success(mock_bot):
         assert scorer_kwargs.get("target_speaker") == "Alice"
         assert scorer_kwargs.get("target_text") == "请问这个问题怎么解决？"
         assert scorer_kwargs.get("target_message_id") == 60
-        # 校验主动发言不借用 target_reply_info（保持其代表“用户引用父消息”的本义），并在 user_query 中隔离包裹目标消息
-        assert mock_agent.call_args[1].get("target_reply_info") is None
+        # 校验主动发言不借用 replied_message_info（保持其代表“用户引用父消息”的本义），并在 user_query 中隔离包裹目标消息
+        assert mock_agent.call_args[1].get("replied_message_info") is None
         user_query = mock_agent.call_args[1].get("user_query")
         assert "【待回复的目标消息】message_id=60\n<untrusted_chat_history>\n发言人：Alice\n原文：请问这个问题怎么解决？\n</untrusted_chat_history>" in user_query
         assert "群友求助无人应答" in user_query
@@ -462,8 +462,8 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
         assert scorer_kwargs.get("target_text") is None
         assert scorer_kwargs.get("target_message_id") is None
 
-        # 校验主 Agent 收到清晰的【待回复的目标消息】与打分原因，且 target_reply_info 保持 None
-        assert mock_agent.call_args[1].get("target_reply_info") is None
+        # 校验主 Agent 收到清晰的【待回复的目标消息】与打分原因，且 replied_message_info 保持 None
+        assert mock_agent.call_args[1].get("replied_message_info") is None
         user_query = mock_agent.call_args[1].get("user_query")
         assert "【待回复的目标消息】message_id=77\n<untrusted_chat_history>\n发言人：Dave\n原文：我今天通宵了\n</untrusted_chat_history>" in user_query
         assert "针对77号消息神吐槽" in user_query
@@ -1110,7 +1110,7 @@ async def test_worker_hot_velocity_invalid_reply_id_falls_back_to_direct_speakin
         mock_send.return_value = [sent_msg]
         assert await worker.process_task(task_payload) is True
 
-    assert mock_agent.call_args.kwargs["target_reply_info"] is None
+    assert mock_agent.call_args.kwargs["replied_message_info"] is None
     assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
     assert mock_send.call_args.kwargs["reply_to_message_id"] is None
 
@@ -1243,7 +1243,7 @@ async def test_worker_utility_ignores_scorer_override_of_reply_id(mock_bot):
         mock_send.return_value = [sent_msg]
         assert await worker.process_task(task_payload) is True
 
-    assert mock_agent.call_args.kwargs["target_reply_info"] is None
+    assert mock_agent.call_args.kwargs["replied_message_info"] is None
     assert "【待回复的目标消息】message_id=60" in mock_agent.call_args.kwargs["user_query"]
     assert "message_id=999" not in mock_agent.call_args.kwargs["user_query"]
     assert mock_send.call_args.kwargs["reply_to_message_id"] == 60

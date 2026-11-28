@@ -265,7 +265,7 @@ async def load_chat_agent_context(
     c_repo: ChatRepository,
     chat_id: int,
     message_id: int,
-    target_reply_id: int | None,
+    replied_message_id: int | None,
     bot_id: int,
 ) -> tuple[ChatAgentContext | None, str | None]:
     """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆。"""
@@ -284,7 +284,7 @@ async def load_chat_agent_context(
         recent_context = await memory_service.build_working_memory(
             session=session,
             chat_id=chat_id,
-            reply_to_message_id=target_reply_id,
+            reply_to_message_id=replied_message_id,
             current_message_id=message_id,
             timezone_str=timezone_str,
             bot_id=bot_id,

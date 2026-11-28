@@ -104,7 +104,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
         # 验证发送成功
         mock_send.assert_called_once()
 
-        # 验证透传了 current_message_id=1001 与 target_reply_info 给 agent_service.chat
+        # 验证透传了 current_message_id=1001 与 replied_message_info 给 agent_service.chat
         mock_run_agent.assert_called_once_with(
             session_factory=fake_factory,
             chat_id=-100123456789,
@@ -116,7 +116,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
             custom_system_prompt=None,
             sender_name="Alice",
             current_message_id=1001,
-            target_reply_info=None,
+            replied_message_info=None,
             bot_name="Test Bot",
             image_data_url=None,
         )
@@ -394,7 +394,7 @@ async def test_handle_agent_chat_with_ask_command(fake_redis):
 
 @pytest.mark.asyncio
 async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
-    """测试回复消息并携带 quote 时，正确解析 target_reply_info 并传给 agent_service"""
+    """测试回复消息并携带 quote 时，正确解析 replied_message_info 并传给 agent_service"""
     replied_user = MagicMock(id=50, full_name="Charlie", username="charlie", is_bot=False)
     replied_message = MagicMock(
         message_id=8888,
@@ -448,7 +448,7 @@ async def test_handle_agent_chat_with_reply_and_quote(fake_redis):
         mock_run_agent.assert_called_once()
         call_kwargs = mock_run_agent.call_args.kwargs
         assert call_kwargs["current_message_id"] == 9999
-        assert call_kwargs["target_reply_info"] == {
+        assert call_kwargs["replied_message_info"] == {
             "message_id": 8888,
             "speaker": "Charlie",
             "quote_text": "这家咖啡馆",
@@ -695,7 +695,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
             custom_system_prompt=None,
             sender_name="Bob",
             current_message_id=2001,
-            target_reply_info=None,
+            replied_message_info=None,
             bot_name="Test Bot",
             image_data_url="data:image/jpeg;base64,mockb64",
         )

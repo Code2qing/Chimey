@@ -111,7 +111,7 @@ async def test_agent_message_id_and_reply_pointer():
             llm_config=_llm_cfg(),
             sender_name="Dave",
             current_message_id=9099,
-            target_reply_info={
+            replied_message_info={
                 "message_id": 9050,
                 "speaker": "Bob",
                 "quote_text": "日料店",

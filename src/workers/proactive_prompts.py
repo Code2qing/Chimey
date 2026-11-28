@@ -220,10 +220,10 @@ class ContextMessageItem:
 class ProactiveTargetResolution:
     """Stage 3 -> Stage 4 解析并校验后的最终回复目标。"""
 
-    target_reply_id: int | None
+    reply_to_message_id: int | None
     target_speaker: str | None
     target_text: str | None
-    target_parent_id: int | None
+    parent_message_id: int | None
 
 
 def _parse_speaker_and_bot_flag(raw_speaker: str, role: str) -> tuple[str, bool, bool]:
@@ -306,19 +306,19 @@ def resolve_proactive_target(
         text = ctx_item.text if (ctx_item and ctx_item.text) else parsed.text
         parent_id = ctx_item.reply_to_message_id if ctx_item else parsed.reply_to_parent_id
         return ProactiveTargetResolution(
-            target_reply_id=parsed.message_id,
+            reply_to_message_id=parsed.message_id,
             target_speaker=speaker,
             target_text=text,
-            target_parent_id=parent_id,
+            parent_message_id=parent_id,
         )
 
     raw_reply_id = getattr(decision, "reply_to_message_id", None)
     if not raw_reply_id:
         return ProactiveTargetResolution(
-            target_reply_id=None,
+            reply_to_message_id=None,
             target_speaker=None,
             target_text=None,
-            target_parent_id=None,
+            parent_message_id=None,
         )
 
     ctx_item = context_index.get(raw_reply_id)
@@ -329,10 +329,10 @@ def resolve_proactive_target(
             raw_reply_id,
         )
         return ProactiveTargetResolution(
-            target_reply_id=None,
+            reply_to_message_id=None,
             target_speaker=None,
             target_text=None,
-            target_parent_id=None,
+            parent_message_id=None,
         )
 
     if ctx_item.is_bot:
@@ -342,17 +342,17 @@ def resolve_proactive_target(
             raw_reply_id,
         )
         return ProactiveTargetResolution(
-            target_reply_id=None,
+            reply_to_message_id=None,
             target_speaker=None,
             target_text=None,
-            target_parent_id=None,
+            parent_message_id=None,
         )
 
     return ProactiveTargetResolution(
-        target_reply_id=ctx_item.message_id,
+        reply_to_message_id=ctx_item.message_id,
         target_speaker=ctx_item.speaker,
         target_text=ctx_item.text,
-        target_parent_id=ctx_item.reply_to_message_id,
+        parent_message_id=ctx_item.reply_to_message_id,
     )
 
 
@@ -369,7 +369,7 @@ def _sanitize_reason(reason: str | None) -> str:
 
 
 def _format_target_context_block(
-    target_reply_id: int,
+    reply_to_message_id: int,
     speaker: str | None,
     text: str | None,
     parent_id: int | None = None,
@@ -383,7 +383,7 @@ def _format_target_context_block(
     if text:
         target_payload_lines.append(f"原文：{text}")
     lines = [
-        f"【待回复的目标消息】message_id={target_reply_id}",
+        f"【待回复的目标消息】message_id={reply_to_message_id}",
         _wrap_untrusted_chat_block("\n".join(target_payload_lines)),
     ]
     if parent_id and (parent_speaker is not None or parent_text is not None):
@@ -404,7 +404,7 @@ def _build_banter_user_prompt(
     speaker: str | None,
     text: str | None,
     sub_type: str,
-    target_reply_id: int | None,
+    reply_to_message_id: int | None,
     decision_reason: str | None = None,
     parent_id: int | None = None,
     parent_speaker: str | None = None,
@@ -416,9 +416,9 @@ def _build_banter_user_prompt(
     clean_reason = _sanitize_reason(decision_reason)
     reason_line = f"\n【切入角度参考】{clean_reason}" if clean_reason else ""
 
-    if target_reply_id:
+    if reply_to_message_id:
         target_block = _format_target_context_block(
-            target_reply_id,
+            reply_to_message_id,
             speaker,
             text,
             parent_id=parent_id,
@@ -452,7 +452,7 @@ def build_proactive_generation_prompts(
     speaker: str | None,
     text: str | None,
     sub_type: str,
-    target_reply_id: int | None,
+    reply_to_message_id: int | None,
     decision_reason: str | None = None,
     parent_id: int | None = None,
     parent_speaker: str | None = None,
@@ -465,10 +465,10 @@ def build_proactive_generation_prompts(
     reason_line = f"\n【介入评估原因】{clean_reason}" if clean_reason else ""
 
     if decision_type == "UTILITY":
-        if target_reply_id:
+        if reply_to_message_id:
             target_speaker = (speaker or "群友").strip() or "群友"
             target_block = _format_target_context_block(
-                target_reply_id,
+                reply_to_message_id,
                 target_speaker,
                 text,
                 parent_id=parent_id,
@@ -500,7 +500,7 @@ def build_proactive_generation_prompts(
             speaker,
             text,
             sub_type,
-            target_reply_id,
+            reply_to_message_id,
             decision_reason=decision_reason,
             parent_id=parent_id,
             parent_speaker=parent_speaker,
