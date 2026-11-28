@@ -101,7 +101,7 @@ class AgentService:
         custom_system_prompt: str | None,
         sender_name: str | None,
         current_message_id: int | None,
-        replied_message_info: dict[str, Any] | None,
+        quoted_message_info: dict[str, Any] | None,
         bot_name: str,
         image_data_url: str | None,
     ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
@@ -117,7 +117,7 @@ class AgentService:
             current_time_str=current_time_str,
             sender_name=sender_name,
             current_message_id=current_message_id,
-            replied_message_info=replied_message_info,
+            quoted_message_info=quoted_message_info,
         )
         user_message, vision_usage = await self.prepare_user_message(
             formatted_query=formatted_query,
@@ -351,7 +351,7 @@ class AgentService:
         custom_system_prompt: str | None = None,
         sender_name: str | None = None,
         current_message_id: int | None = None,
-        replied_message_info: dict[str, Any] | None = None,
+        quoted_message_info: dict[str, Any] | None = None,
         bot_name: str = "Memoflow",
         image_data_url: str | None = None,
     ) -> AgentChatResponse:
@@ -367,7 +367,7 @@ class AgentService:
             custom_system_prompt,
             sender_name,
             current_message_id,
-            replied_message_info,
+            quoted_message_info,
             bot_name,
             image_data_url,
         )

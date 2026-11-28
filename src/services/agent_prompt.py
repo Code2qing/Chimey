@@ -102,16 +102,16 @@ def format_user_query_message(
     current_time_str: str,
     sender_name: str | None = None,
     current_message_id: int | None = None,
-    replied_message_info: dict[str, Any] | None = None,
+    quoted_message_info: dict[str, Any] | None = None,
 ) -> str:
     """按全局消息规范组装当前提问：[message_id: ID] [时间] 发言人: [reply_to: ...] 问题"""
     msg_id_prefix = f"[message_id: {current_message_id}] " if current_message_id is not None else ""
 
     reply_pointer = ""
-    if replied_message_info:
-        r_id = replied_message_info.get("message_id")
-        r_name = replied_message_info.get("speaker") or "群友"
-        q_txt = replied_message_info.get("quote_text")
+    if quoted_message_info:
+        r_id = quoted_message_info.get("message_id")
+        r_name = quoted_message_info.get("speaker") or "群友"
+        q_txt = quoted_message_info.get("quote_text")
         if q_txt:
             reply_pointer = f'[reply_to: {r_id} ({r_name}): "{q_txt}"] '
         else:

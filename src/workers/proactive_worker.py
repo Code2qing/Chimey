@@ -293,7 +293,7 @@ class ProactiveWorker:
                 recent_context=recent_context_msgs,
                 llm_config=llm_cfg,
                 custom_system_prompt=custom_prompt,
-                replied_message_info=None,
+                quoted_message_info=None,
                 bot_name=bot_name,
             )
         except Exception as exc:
