@@ -89,6 +89,7 @@ class ProactiveRadar:
         velocity_msg_threshold: int = settings.PROACTIVE_VELOCITY_MSG_THRESHOLD,
         velocity_user_threshold: int = settings.PROACTIVE_VELOCITY_USER_THRESHOLD,
         utility_keywords_regex: str | None = settings.PROACTIVE_UTILITY_KEYWORDS_REGEX,
+        max_text_length: int | None = None,
     ):
         self.state = state_manager
         self.system_one_client = (
@@ -102,6 +103,11 @@ class ProactiveRadar:
         self.utility_pattern = _compile_regex(
             utility_keywords_regex, DEFAULT_UTILITY_KEYWORDS_REGEX
         )
+        self.max_text_length = (
+            settings.PROACTIVE_STAGE1_MAX_TEXT_LENGTH
+            if max_text_length is None
+            else int(max_text_length)
+        )
 
     def is_eligible_message(
         self,
@@ -109,11 +115,13 @@ class ProactiveRadar:
         is_bot: bool,
         is_invocation: bool = False,
     ) -> bool:
-        """基础消息过滤：过滤短文本、命令、Bot 消息及已被主动艾特调用的消息"""
+        """基础消息过滤：过滤短文本、超长文本、命令、Bot 消息及已被主动艾特调用的消息"""
         if is_bot or not text or is_invocation:
             return False
         cleaned = text.strip()
         if cleaned.startswith("/") or len(cleaned) < 4:
+            return False
+        if self.max_text_length > 0 and len(cleaned) > self.max_text_length:
             return False
         return True
 

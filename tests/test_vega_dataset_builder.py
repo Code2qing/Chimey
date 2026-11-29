@@ -73,6 +73,16 @@ def test_is_eligible_training_row_filters_noise_and_invocations():
     assert is_eligible_training_row(
         _make_record(text="再帮我查一下", reply_to=99), bots, bot_msg_ids
     ) is False
+    assert is_eligible_training_row(_make_record(text="测" * 100), bots, bot_msg_ids) is True
+    assert is_eligible_training_row(_make_record(text="测" * 101), bots, bot_msg_ids) is False
+    assert (
+        is_eligible_training_row(_make_record(text="测" * 300), bots, bot_msg_ids, max_text_length=0)
+        is True
+    )
+    assert (
+        is_eligible_training_row(_make_record(text="测" * 300), bots, bot_msg_ids, max_text_length=-5)
+        is True
+    )
 
 
 def test_classify_sample_bucket_and_quotas():

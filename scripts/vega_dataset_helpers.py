@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.config import settings
 from src.services.proactive.radar import (
     DEFAULT_UTILITY_KEYWORDS_REGEX,
     is_synthetic_media_placeholder,
@@ -118,6 +119,7 @@ def is_eligible_training_row(
     row: MessageRecord,
     bot_usernames: set[str] | None = None,
     bot_replied_ids: set[int] | None = None,
+    max_text_length: int | None = None,
 ) -> bool:
     """对齐 Stage 1 过滤口径并额外排除显式 @Bot 与回复 Bot 的消息，避免主动训练集污染。"""
     if row.is_bot or row.is_self:
@@ -128,6 +130,13 @@ def is_eligible_training_row(
         return False
     cleaned = (row.text or "").strip()
     if len(cleaned) < 4 or cleaned.startswith("/"):
+        return False
+    limit = (
+        settings.PROACTIVE_STAGE1_MAX_TEXT_LENGTH
+        if max_text_length is None
+        else int(max_text_length)
+    )
+    if limit > 0 and len(cleaned) > limit:
         return False
     if is_synthetic_media_placeholder(row.media_type, cleaned):
         return False

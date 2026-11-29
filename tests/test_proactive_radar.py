@@ -33,8 +33,17 @@ async def test_radar_message_eligibility(mock_state):
     # 4. 过滤显式艾特调用的消息
     assert not radar.is_eligible_message("请问这个怎么解决？", is_bot=False, is_invocation=True)
 
-    # 5. 合格消息放行
+    # 5. 合格消息放行（含刚好 100 字边界及前后空白剥离）
     assert radar.is_eligible_message("请问这个怎么解决？", is_bot=False, is_invocation=False)
+    assert radar.is_eligible_message("测" * 100, is_bot=False)
+    assert radar.is_eligible_message("  " + "测" * 100 + "  ", is_bot=False)
+
+    # 6. 过滤超长文本（默认上限 100）
+    assert not radar.is_eligible_message("测" * 101, is_bot=False)
+
+    # 7. max_text_length <= 0 时关闭长度限制
+    assert ProactiveRadar(mock_state, max_text_length=0).is_eligible_message("测" * 500, is_bot=False)
+    assert ProactiveRadar(mock_state, max_text_length=-1).is_eligible_message("测" * 500, is_bot=False)
 
 
 def test_radar_stream_message_eligibility(mock_state):
