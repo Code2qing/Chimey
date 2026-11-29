@@ -9,9 +9,59 @@ from cryptography.fernet import Fernet
 from src.config import settings
 from src.db.models import Chat, ChatLLMConfig, LLMModel, LLMProvider, Message
 from src.services.llm_config import encrypt_api_key
+from src.services.memory import WorkingMemoryMessages
 from src.services.proactive.scorer import ScorerDecision
 from src.workers.proactive_worker import ProactiveWorker
 from tests.conftest import FakeSessionFactory
+
+
+def _wm(*items: tuple[int, str, str] | dict[str, object]) -> WorkingMemoryMessages:
+    """构造带结构化 items_by_id 元数据的工作记忆测试对象。"""
+    messages: list[dict[str, str]] = []
+    items_by_id: dict[int, dict[str, object]] = {}
+    for entry in items:
+        if isinstance(entry, tuple):
+            msg_id, speaker, text = entry
+            item: dict[str, object] = {
+                "message_id": msg_id,
+                "reply_to_message_id": None,
+                "speaker": speaker,
+                "text": text,
+                "is_bot": False,
+                "is_self": False,
+            }
+        else:
+            item = dict(entry)
+            msg_id = int(item["message_id"])  # type: ignore[arg-type]
+            speaker = str(item.get("speaker") or "群友")
+            text = str(item.get("text") or "")
+        reply_id = item.get("reply_to_message_id")
+        is_self = bool(item.get("is_self"))
+        is_bot = bool(item.get("is_bot") or is_self)
+        role = str(item.get("role") or ("assistant" if is_self else "user"))
+        reply_prefix = f" [reply_to: {reply_id}]" if reply_id else ""
+        if is_self:
+            label = f"{speaker} (本助手)"
+        elif is_bot:
+            label = f"{speaker} [外部Bot]"
+        else:
+            label = speaker
+        messages.append(
+            {
+                "role": role,
+                "content": f"[message_id: {msg_id}]{reply_prefix} [2026-09-23 19:59:00] {label}: {text}",
+            }
+        )
+        items_by_id[msg_id] = {
+            "message_id": msg_id,
+            "reply_to_message_id": int(reply_id) if reply_id is not None else None,  # type: ignore[arg-type]
+            "speaker": speaker,
+            "text": text,
+            "role": role,
+            "is_bot": is_bot,
+            "is_self": is_self,
+        }
+    return WorkingMemoryMessages(messages, items_by_id=items_by_id)
 
 
 @contextmanager
@@ -443,10 +493,10 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
                 reply_to_message_id=77,
                 reason="针对77号消息神吐槽",
             ),
-            memory=[
-                {"role": "user", "content": "[message_id: 77] Dave: 我今天通宵了"},
-                {"role": "user", "content": "[message_id: 88] Charlie: 随便聊聊"},
-            ],
+            memory=_wm(
+                (77, "Dave", "我今天通宵了"),
+                (88, "Charlie", "随便聊聊"),
+            ),
             reply="通宵伤身，发量警告！",
         ) as (mock_eval, _mock_mem, mock_agent),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
@@ -1000,11 +1050,11 @@ async def test_worker_hot_velocity_bot_reply_target_falls_back_to_direct_speakin
         "sub_type": "hot_velocity",
         "trigger_time": time.time(),
     }
-    memory_with_bots = [
-        {"role": "assistant", "content": "[message_id: 75] [2026-09-23 19:58:00] Memoflow (本助手): 刚才查过记录了"},
-        {"role": "user", "content": "[message_id: 76] [2026-09-23 19:58:30] GroupBot [外部Bot]: 欢迎新人"},
-        {"role": "user", "content": "[message_id: 88] [2026-09-23 19:59:30] Charlie: 哈哈哈哈"},
-    ]
+    memory_with_bots = _wm(
+        {"message_id": 75, "speaker": "Memoflow", "text": "刚才查过记录了", "is_bot": True, "is_self": True},
+        {"message_id": 76, "speaker": "GroupBot", "text": "欢迎新人", "is_bot": True, "is_self": False},
+        (88, "Charlie", "哈哈哈哈"),
+    )
 
     for bot_msg_id in (75, 76):
         sent_msg = MagicMock(message_id=1010 + bot_msg_id)
@@ -1028,17 +1078,16 @@ async def test_worker_hot_velocity_bot_reply_target_falls_back_to_direct_speakin
             assert mock_send.call_args.kwargs["reply_to_message_id"] is None
 
 
-def test_parse_working_memory_index_handles_colon_speaker_and_bot_flags():
-    from src.workers.proactive_prompts import parse_working_memory_index
+def test_build_working_memory_index_uses_structured_metadata_and_ignores_plain_lists():
+    from src.workers.proactive_prompts import build_working_memory_index
 
-    idx = parse_working_memory_index(
-        [
-            {"role": "user", "content": "[message_id: 10] [2026-09-23 19:50:00] Alice:Bob: hello: world"},
-            {"role": "assistant", "content": "[message_id: 11] [2026-09-23 19:51:00] Memoflow (本助手): hi"},
-            {"role": "user", "content": "[message_id: 12] [2026-09-23 19:52:00] Helper [外部Bot]:"},
-            {"role": "user", "content": "[message_id: 13] [2026-09-23 19:53:00] Bot: Helper [外部Bot]: welcome"},
-        ]
+    structured = _wm(
+        (10, "Alice:Bob", "hello: world"),
+        {"message_id": 11, "speaker": "Memoflow", "text": "hi", "is_bot": True, "is_self": True},
+        {"message_id": 12, "speaker": "Helper", "text": "", "is_bot": True, "is_self": False},
+        {"message_id": 13, "speaker": "Bot: Helper", "text": "welcome", "is_bot": True, "is_self": False},
     )
+    idx = build_working_memory_index(structured)
     assert idx[10].speaker == "Alice:Bob"
     assert idx[10].text == "hello: world"
     assert idx[10].is_bot is False
@@ -1052,6 +1101,9 @@ def test_parse_working_memory_index_handles_colon_speaker_and_bot_flags():
     assert idx[13].speaker == "Bot: Helper"
     assert idx[13].text == "welcome"
     assert idx[13].is_bot is True
+
+    # 纯文本 list 不应再用正则解析
+    assert build_working_memory_index([{"role": "user", "content": "[message_id: 10] Alice: hello"}]) == {}
 
 
 @pytest.mark.asyncio
@@ -1099,9 +1151,7 @@ async def test_worker_hot_velocity_invalid_reply_id_falls_back_to_direct_speakin
                 reply_to_message_id=99999,
                 reason="误选了窗口外ID",
             ),
-            memory=[
-                {"role": "user", "content": "[message_id: 88] [reply_to: 42] [2026-09-23 19:59:30] Charlie: 随便聊聊"},
-            ],
+            memory=_wm({"message_id": 88, "reply_to_message_id": 42, "speaker": "Charlie", "text": "随便聊聊"}),
             reply="看你们聊得挺热闹。",
         ) as (_mock_eval, _mock_mem, mock_agent),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
@@ -1151,14 +1201,15 @@ async def test_worker_hot_velocity_enriches_missing_reply_parent(mock_bot):
         "sub_type": "hot_velocity",
         "trigger_time": time.time(),
     }
-    initial_memory = [
-        {"role": "user", "content": "[message_id: 77] [reply_to: 42] [2026-09-23 19:59:00] Dave: 我也觉得不太行"},
-        {"role": "user", "content": "[message_id: 88] [2026-09-23 19:59:30] Charlie: 哈哈哈哈"},
-    ]
-    enriched_memory = [
-        {"role": "user", "content": "[message_id: 42] [2026-09-23 19:40:00] Alice: 这个新框架怎么样"},
-        *initial_memory,
-    ]
+    initial_memory = _wm(
+        {"message_id": 77, "reply_to_message_id": 42, "speaker": "Dave", "text": "我也觉得不太行"},
+        (88, "Charlie", "哈哈哈哈"),
+    )
+    enriched_memory = _wm(
+        (42, "Alice", "这个新框架怎么样"),
+        {"message_id": 77, "reply_to_message_id": 42, "speaker": "Dave", "text": "我也觉得不太行"},
+        (88, "Charlie", "哈哈哈哈"),
+    )
     sent_msg = MagicMock(message_id=1005)
     with (
         _patch_proactive_llm(
@@ -1383,9 +1434,9 @@ async def test_worker_prompt_isolates_untrusted_injection_and_omits_missing_pare
         "sub_type": "utility",
         "trigger_time": time.time(),
     }
-    memory_without_parent = [
-        {"role": "user", "content": f"[message_id: 60] [reply_to: 42] Alice: {injected_text}"},
-    ]
+    memory_without_parent = _wm(
+        {"message_id": 60, "reply_to_message_id": 42, "speaker": "Alice", "text": injected_text},
+    )
     sent_msg = MagicMock(message_id=1025)
     with (
         _patch_proactive_llm(
@@ -1448,10 +1499,10 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
         "sub_type": "utility",
         "trigger_time": time.time(),
     }
-    mem = [
-        {"role": "user", "content": "[message_id: 42] [2026-09-23 19:50:00] Bob: 先看下部署文档"},
-        {"role": "user", "content": "[message_id: 60] [reply_to: 42] [2026-09-23 19:55:00] Alice: 我上次说的那个配置放哪了？"},
-    ]
+    mem = _wm(
+        (42, "Bob", "先看下部署文档"),
+        {"message_id": 60, "reply_to_message_id": 42, "speaker": "Alice", "text": "我上次说的那个配置放哪了？"},
+    )
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
     choice_mock.message.content = "配置放在 .env 里。"

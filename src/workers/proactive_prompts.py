@@ -189,17 +189,6 @@ async def check_already_answered_in_db(
     return False
 
 
-_CONTEXT_LINE_RE = re.compile(
-    r"^\[message_id:\s*(\d+)\]"
-    r"(?:\s*\[reply_to:\s*(\d+)\])?"
-    r"(?:\s*\[\d{4}-\d{2}-\d{2}[^\]]*\])?"
-    r"\s*(?:"
-    r"([^\n]+?\s+(?:\(本助手\)|\[外部Bot\]))(?::\s+(.*)|:\s*$)"
-    r"|"
-    r"([^\n]+?)(?::\s+(.*)|:\s*$)"
-    r")",
-    re.DOTALL,
-)
 _UNTRUSTED_TAG_RE = re.compile(r"<(/?untrusted_chat_history)>", re.IGNORECASE)
 
 
@@ -226,72 +215,29 @@ class ProactiveTargetResolution:
     parent_message_id: int | None
 
 
-def _parse_speaker_and_bot_flag(raw_speaker: str, role: str) -> tuple[str, bool, bool]:
-    speaker = raw_speaker.strip()
-    is_self = role == "assistant"
-    is_bot = is_self
-    if speaker.endswith(" (本助手)"):
-        speaker = speaker[: -len(" (本助手)")].strip()
-        is_self = True
-        is_bot = True
-    elif speaker.endswith(" [外部Bot]"):
-        speaker = speaker[: -len(" [外部Bot]")].strip()
-        is_bot = True
-    return (speaker or "群友"), is_bot, is_self
-
-
-def parse_working_memory_index(
+def build_working_memory_index(
     recent_context_msgs: list[dict[str, str]],
 ) -> dict[int, ContextMessageItem]:
-    """将工作记忆消息列表解析为以 message_id 为键的索引表。"""
+    """仅基于 WorkingMemoryMessages 携带的结构化元数据构建 message_id 索引表。"""
+    items_by_id = getattr(recent_context_msgs, "items_by_id", None)
+    if not isinstance(items_by_id, dict):
+        return {}
     index: dict[int, ContextMessageItem] = {}
-    for msg in recent_context_msgs:
-        content = msg.get("content") or ""
-        m = _CONTEXT_LINE_RE.match(content.strip())
-        if not m:
-            continue
-        msg_id = int(m.group(1))
-        reply_id = int(m.group(2)) if m.group(2) else None
-        role = msg.get("role", "user")
-        raw_speaker = m.group(3) if m.group(3) is not None else m.group(5)
-        raw_text = m.group(4) if m.group(3) is not None else m.group(6)
-        speaker, is_bot, is_self = _parse_speaker_and_bot_flag(raw_speaker or "", role)
-        text = (raw_text or "").strip()
+    for mid, item in items_by_id.items():
+        msg_id = int(item.get("message_id", mid))
+        reply_id = item.get("reply_to_message_id")
+        is_self = bool(item.get("is_self"))
+        is_bot = bool(item.get("is_bot") or is_self)
         index[msg_id] = ContextMessageItem(
             message_id=msg_id,
-            reply_to_message_id=reply_id,
-            speaker=speaker,
-            text=text,
-            role=role,
+            reply_to_message_id=int(reply_id) if reply_id is not None else None,
+            speaker=(str(item.get("speaker") or "群友").strip() or "群友"),
+            text=str(item.get("text") or "").strip(),
+            role=str(item.get("role") or ("assistant" if is_self else "user")),
             is_bot=is_bot,
             is_self=is_self,
         )
     return index
-
-
-def build_working_memory_index(
-    recent_context_msgs: list[dict[str, str]],
-) -> dict[int, ContextMessageItem]:
-    """优先使用 WorkingMemoryMessages 携带的结构化元数据构建索引，纯文本 Mock 场景回退正则解析。"""
-    items_by_id = getattr(recent_context_msgs, "items_by_id", None)
-    if isinstance(items_by_id, dict):
-        index: dict[int, ContextMessageItem] = {}
-        for mid, item in items_by_id.items():
-            msg_id = int(item.get("message_id", mid))
-            reply_id = item.get("reply_to_message_id")
-            is_self = bool(item.get("is_self"))
-            is_bot = bool(item.get("is_bot") or is_self)
-            index[msg_id] = ContextMessageItem(
-                message_id=msg_id,
-                reply_to_message_id=int(reply_id) if reply_id is not None else None,
-                speaker=(str(item.get("speaker") or "群友").strip() or "群友"),
-                text=str(item.get("text") or "").strip(),
-                role=str(item.get("role") or ("assistant" if is_self else "user")),
-                is_bot=is_bot,
-                is_self=is_self,
-            )
-        return index
-    return parse_working_memory_index(recent_context_msgs)
 
 
 def resolve_proactive_target(
