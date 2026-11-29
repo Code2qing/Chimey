@@ -270,3 +270,37 @@ async def test_stream_evaluator_stage0_filters_and_utility_debounce(fake_redis):
         ) is False
         assert sys_one.evaluate_utility.await_count == 2
         assert await fake_redis.zcard(ProactiveStateManager.DELAYED_QUEUE_KEY) == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_evaluator_skips_long_messages_from_stage1_and_context(fake_redis):
+    """超过 PROACTIVE_STAGE1_MAX_TEXT_LENGTH（默认 100）的长消息跳过正则与 System-One 且不进入上文缓冲。"""
+    from unittest.mock import patch
+
+    chat_id = -100998
+    chat = _make_chat(chat_id=chat_id, proactive_min_message_gap=1)
+    await fake_redis.set(f"tg:proactive:msg_counter:{chat_id}", "10")
+
+    sys_one = AsyncMock()
+    sys_one.is_configured = True
+    sys_one.evaluate_utility.return_value = SystemOneDecision(
+        matched=True, choice="utility", utility_prob=0.95
+    )
+    evaluator, state = _make_evaluator(fake_redis, chat, sys_one=sys_one)
+
+    long_text = "请问这个报错怎么解决？" + ("这是一段很长的日志内容" * 10)
+    assert len(long_text) > 100
+
+    with patch(
+        "src.bot.utils.chat_status.default_chat_repo.get_chat",
+        new_callable=AsyncMock,
+        return_value=chat,
+    ):
+        assert await evaluator.evaluate_message(
+            _stream_msg(chat_id=chat_id, message_id=50, user_id=30, text=long_text)
+        ) is False
+
+    sys_one.evaluate_utility.assert_not_awaited()
+    assert await fake_redis.zcard(ProactiveStateManager.DELAYED_QUEUE_KEY) == 0
+    assert await state.get_recent_context_messages(chat_id) == []
+
