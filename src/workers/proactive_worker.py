@@ -42,9 +42,11 @@ from src.workers.proactive_prompts import (
     build_chat_config_if_eligible,
     build_proactive_generation_prompts,
     build_scorer_kwargs,
+    build_working_memory_index,
     check_already_answered_in_db,
     parse_task_meta,
     persist_proactive_usage,
+    resolve_proactive_target,
 )
 from src.workers.proactive_stream import ProactiveStreamEvaluator
 
@@ -54,7 +56,7 @@ logger = logging.getLogger("memoflow.proactive.worker")
 def _build_proactive_media_meta(
     parsed: ProactiveTaskMeta,
     decision_label: str,
-    target_reply_id: int | None,
+    reply_to_message_id: int | None,
 ) -> dict[str, Any]:
     """构造持久化到 `messages.media_meta` 的主动发言溯源标签（无需变更数据库表结构）。"""
     meta: dict[str, Any] = {
@@ -68,8 +70,8 @@ def _build_proactive_media_meta(
         meta["proactive_trigger"] = parsed.stage1_source
     if parsed.stage1_prob is not None:
         meta["proactive_stage1_prob"] = round(parsed.stage1_prob, 4)
-    if target_reply_id is not None:
-        meta["proactive_reply_to_message_id"] = target_reply_id
+    if reply_to_message_id is not None:
+        meta["proactive_reply_to_message_id"] = reply_to_message_id
     return meta
 
 
@@ -178,6 +180,7 @@ class ProactiveWorker:
                 reply_to_message_id=parsed.reply_to_parent_id,
                 timezone_str=cfg.timezone_str,
                 bot_id=bot_id,
+                anchor_message_id=None if parsed.is_hot_velocity else parsed.message_id,
             )
             llm_cfg = await self._safe_resolve_llm_cfg(session, parsed.chat_id)
             if llm_cfg is None:
@@ -214,7 +217,8 @@ class ProactiveWorker:
             )
         stage1_src = parsed.stage1_source or "unknown"
         stage1_prob = f"{parsed.stage1_prob:.3f}" if parsed.stage1_prob is not None else "n/a"
-        if decision.should_intervene:
+        track_matched = decision.decision.strip().lower() == parsed.track.strip().lower()
+        if decision.should_intervene and track_matched:
             logger.info(
                 "🎯 群组 %s 主动交互决策通过: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
                 parsed.chat_id,
@@ -226,16 +230,29 @@ class ProactiveWorker:
                 parsed.message_id,
             )
             return decision
-        logger.info(
-            "群组 %s 主动交互决策未达介入阈值: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
-            parsed.chat_id,
-            decision.decision,
-            decision.confidence,
-            stage1_src,
-            stage1_prob,
-            decision.reason,
-            parsed.message_id,
-        )
+        if decision.should_intervene and not track_matched:
+            logger.info(
+                "群组 %s 主动交互跨轨决策被拦截: 触发轨道=%s, 打分返回=%s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
+                parsed.chat_id,
+                parsed.track,
+                decision.decision,
+                decision.confidence,
+                stage1_src,
+                stage1_prob,
+                decision.reason,
+                parsed.message_id,
+            )
+        else:
+            logger.info(
+                "群组 %s 主动交互决策未达介入阈值: %s (置信度: %.2f, Stage1来源: %s, p1=%s, 原因: %s) message_id=%s",
+                parsed.chat_id,
+                decision.decision,
+                decision.confidence,
+                stage1_src,
+                stage1_prob,
+                decision.reason,
+                parsed.message_id,
+            )
         rejection_cd = getattr(settings, "PROACTIVE_REJECTION_COOLDOWN_SECONDS", 300)
         await self.state.set_rejection_cooldown(chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=rejection_cd)
         return None
@@ -276,7 +293,7 @@ class ProactiveWorker:
                 recent_context=recent_context_msgs,
                 llm_config=llm_cfg,
                 custom_system_prompt=custom_prompt,
-                target_reply_info=None,
+                quoted_message_info=None,
                 bot_name=bot_name,
             )
         except Exception as exc:
@@ -288,6 +305,32 @@ class ProactiveWorker:
         )
         return reply_content
 
+    async def _enrich_context_for_target(
+        self,
+        parsed: ProactiveTaskMeta,
+        cfg: PreparedChatConfig,
+        bot_id: int | None,
+        recent_context_msgs: list[dict[str, str]],
+        reply_to_message_id: int | None,
+        parent_message_id: int | None,
+        context_index: dict[int, Any],
+    ) -> list[dict[str, str]]:
+        """若最终选定的目标消息引用了窗口外父消息，补拉其引用链与前后文。"""
+        if reply_to_message_id is None or parent_message_id is None:
+            return recent_context_msgs
+        if parent_message_id in context_index:
+            return recent_context_msgs
+        async with self.session_factory() as session:
+            enriched = await memory_service.build_working_memory(
+                session=session,
+                chat_id=parsed.chat_id,
+                reply_to_message_id=parent_message_id,
+                timezone_str=cfg.timezone_str,
+                bot_id=bot_id,
+                anchor_message_id=reply_to_message_id,
+            )
+        return enriched or recent_context_msgs
+
     async def _deliver_proactive_reply(
         self,
         sender_bot: Bot,
@@ -295,7 +338,7 @@ class ProactiveWorker:
         cfg: PreparedChatConfig,
         reply_content: str,
         decision_label: str,
-        target_reply_id: int | None,
+        reply_to_message_id: int | None,
     ) -> bool:
         """解析跳转链接、发往 Telegram、先占成功介入冷却、再回推 Stream（回推失败仅记日志）。"""
         resolved_text = resolve_telegram_message_links(text=reply_content, chat_id=parsed.chat_id, chat_username=None)
@@ -303,7 +346,7 @@ class ProactiveWorker:
             bot=sender_bot,
             chat_id=parsed.chat_id,
             text=resolved_text,
-            reply_to_message_id=target_reply_id,
+            reply_to_message_id=reply_to_message_id,
             parse_mode="HTML",
         )
         if not sent_messages:
@@ -312,7 +355,7 @@ class ProactiveWorker:
         await self.state.set_intervention_cooldown(
             chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=cfg.cooldown_sec, timezone_str=cfg.timezone_str
         )
-        proactive_meta = _build_proactive_media_meta(parsed, decision_label, target_reply_id)
+        proactive_meta = _build_proactive_media_meta(parsed, decision_label, reply_to_message_id)
         source_chunks = split_message_text(resolved_text)
         for idx, s_msg in enumerate(sent_messages[: len(source_chunks)]):
             try:
@@ -320,7 +363,7 @@ class ProactiveWorker:
                     redis_client=self.redis_client,
                     message=s_msg,
                     is_self=True,
-                    reply_to_message_id=target_reply_id if idx == 0 else None,
+                    reply_to_message_id=reply_to_message_id if idx == 0 else None,
                     text_override=source_chunks[idx],
                     bot_id=sender_bot.id,
                     media_meta_extra=proactive_meta,
@@ -332,7 +375,7 @@ class ProactiveWorker:
                     "群组 %s 主动回复回推 Redis Stream 失败 (message_id=%s): %s",
                     parsed.chat_id, getattr(s_msg, "message_id", None), exc,
                 )
-        logger.info("✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s", parsed.chat_id, decision_label, target_reply_id, [m.message_id for m in sent_messages])
+        logger.info("✅ 群组 %s 成功完成主动介入 (%s), 回复目标消息 %s, 发出 Bot 消息: %s", parsed.chat_id, decision_label, reply_to_message_id, [m.message_id for m in sent_messages])
         return True
 
     async def process_task(self, task: dict[str, Any]) -> bool:
@@ -362,7 +405,16 @@ class ProactiveWorker:
         decision = await self._evaluate_candidate(parsed, cfg, recent_context_msgs, llm_cfg)
         if decision is None:
             return False
-        return await self._execute_and_send(sender_bot, bot_info.full_name or "Memoflow", parsed, cfg, recent_context_msgs, llm_cfg, decision)
+        return await self._execute_and_send(
+            sender_bot,
+            bot_info.full_name or "Memoflow",
+            parsed,
+            cfg,
+            recent_context_msgs,
+            llm_cfg,
+            decision,
+            bot_id=bot_info.id,
+        )
 
     async def _execute_and_send(
         self,
@@ -373,16 +425,54 @@ class ProactiveWorker:
         recent_context_msgs: list[dict[str, str]],
         llm_cfg: ResolvedLLMConfig,
         decision: Any,
+        bot_id: int | None = None,
     ) -> bool:
-        """构造提示词、调用 Agent、落账并发送主动回复。"""
-        target_reply_id = decision.reply_to_message_id if parsed.is_hot_velocity else parsed.message_id
+        """解析回复目标、构造强锚定提示词、调用 Agent、落账并发送主动回复。"""
+        context_index = build_working_memory_index(recent_context_msgs)
+        resolution = resolve_proactive_target(parsed, decision, context_index)
+        effective_context_msgs = await self._enrich_context_for_target(
+            parsed,
+            cfg,
+            bot_id,
+            recent_context_msgs,
+            resolution.reply_to_message_id,
+            resolution.parent_message_id,
+            context_index,
+        )
+        effective_index = (
+            context_index
+            if effective_context_msgs is recent_context_msgs
+            else build_working_memory_index(effective_context_msgs)
+        )
+        parent_item = (
+            effective_index.get(resolution.parent_message_id)
+            if resolution.parent_message_id is not None
+            else None
+        )
         prompts = build_proactive_generation_prompts(
-            decision.decision, cfg.custom_system_prompt, parsed.speaker, parsed.text, parsed.sub_type, target_reply_id
+            decision.decision,
+            cfg.custom_system_prompt,
+            resolution.target_speaker,
+            resolution.target_text,
+            parsed.sub_type,
+            resolution.reply_to_message_id,
+            decision_reason=getattr(decision, "reason", None),
+            parent_id=parent_item.message_id if parent_item is not None else None,
+            parent_speaker=parent_item.speaker if parent_item is not None else None,
+            parent_text=parent_item.text if parent_item is not None else None,
+            parent_is_bot=parent_item.is_bot if parent_item is not None else False,
+            parent_is_self=parent_item.is_self if parent_item is not None else False,
         )
         if prompts is None:
             return False
         reply_content = await self._generate_reply(
-            parsed, cfg, recent_context_msgs, llm_cfg, bot_name, prompts, decision.decision
+            parsed,
+            cfg,
+            effective_context_msgs,
+            llm_cfg,
+            bot_name,
+            prompts,
+            decision.decision,
         )
         if not reply_content:
             logger.info("群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", parsed.chat_id, parsed.message_id)
@@ -391,7 +481,7 @@ class ProactiveWorker:
         if chat_records:
             await self._log_proactive_usage(parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_chat", chat_records)
         return await self._deliver_proactive_reply(
-            sender_bot, parsed, cfg, reply_content, decision.decision, target_reply_id
+            sender_bot, parsed, cfg, reply_content, decision.decision, resolution.reply_to_message_id
         )
 
     async def run_once(self) -> int:

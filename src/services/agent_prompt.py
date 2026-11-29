@@ -75,6 +75,7 @@ def build_agent_system_prompt(
      1. 必须将该 ID 对应的发言作为第一核心讨论上下文与代词指代对象；
      2. 严禁混淆被回复的消息与群内其他无关联讨论；
      3. 若该消息缺乏上下文无法完全理解其含义，可调用 get_message_context 工具以该 ID 为中心拉取前后对话记录；
+   - 若系统触发指令中指定了 `【待回复的目标消息】`（包含 `message_id` 与发言人），同样适用上述 1~3 条规则：必须以该目标消息作为第一核心回应对象；若目标消息中使用第一人称（“我”），即指代该目标消息的发言人；若指令中附带 `【该目标消息回复的前文】`，需一并作为其直接语境。
    - 【ID 内部化与自然表达】：`message_id` 仅作为你内部精准定位与因果对齐的依据，严禁在最终回答中向用户输出 `[message_id: ...]` 或诸如 `#1042` 等内部数字 ID；涉及发言溯源与事实引用时，应采用自然语言表述（如：“根据 Bob 昨天 10:01 提到的...” 或 “正如 Bob 所说的‘...’”）；
    - 【消息直达跳转链接规范】：当用户询问具体事实出处、某人某时说过什么或求证原话时，可在自然回答中为对应发言附带消息直达链接，格式统一使用 `[查看原文](msg:消息ID)` 或 `[原消息](msg:消息ID)`（例如：“Bob 昨天提到过这个方案（[查看原文](msg:1042)）”），系统将自动将其解析为 Telegram 客户端可点击的原生高亮跳转链接；切勿凭空编造不存在的消息 ID。
 """
@@ -101,16 +102,16 @@ def format_user_query_message(
     current_time_str: str,
     sender_name: str | None = None,
     current_message_id: int | None = None,
-    target_reply_info: dict[str, Any] | None = None,
+    quoted_message_info: dict[str, Any] | None = None,
 ) -> str:
     """按全局消息规范组装当前提问：[message_id: ID] [时间] 发言人: [reply_to: ...] 问题"""
     msg_id_prefix = f"[message_id: {current_message_id}] " if current_message_id is not None else ""
 
     reply_pointer = ""
-    if target_reply_info:
-        r_id = target_reply_info.get("message_id")
-        r_name = target_reply_info.get("speaker") or "群友"
-        q_txt = target_reply_info.get("quote_text")
+    if quoted_message_info:
+        r_id = quoted_message_info.get("message_id")
+        r_name = quoted_message_info.get("speaker") or "群友"
+        q_txt = quoted_message_info.get("quote_text")
         if q_txt:
             reply_pointer = f'[reply_to: {r_id} ({r_name}): "{q_txt}"] '
         else:

@@ -251,6 +251,10 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     assert "系统初筛认为该条发言可能值得 AI 介入" not in user_prompt
     assert "触发特征释义：群聊特征分类: banter - unknown_sub" in user_prompt
     assert "（如群聊热度突增 hot_velocity），请直接全面评估整体上下文" in user_prompt
+    assert "严禁选择标记为 (本助手) 或 [外部Bot] 的机器人消息" in user_prompt
+    assert "严禁误填 [reply_to: X]" in user_prompt
+    assert '"decision": "BANTER" | "NONE"' in user_prompt
+    assert '严禁跨轨道输出 "UTILITY"' in user_prompt
 
     msgs_with_target = _build_scorer_messages(
         chat_title="General",
@@ -264,8 +268,13 @@ def test_build_scorer_messages_target_section_and_track_fallback():
         target_message_id=2,
         historical_hint=None,
     )
-    assert "【待评估的目标消息】" in msgs_with_target[1]["content"]
-    assert "- 目标消息 ID：2" in msgs_with_target[1]["content"]
+    target_user_prompt = msgs_with_target[1]["content"]
+    assert "【待评估的目标消息】" in target_user_prompt
+    assert "- 目标消息 ID：2" in target_user_prompt
+    assert "已锁定【待评估的目标消息】(ID=2)" in target_user_prompt
+    assert "决定介入时固定填 2" in target_user_prompt
+    assert '"decision": "UTILITY" | "NONE"' in target_user_prompt
+    assert '严禁跨轨道输出 "BANTER"' in target_user_prompt
 
 
 def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
@@ -292,3 +301,14 @@ def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
     assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in user_prompt
     assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in user_prompt
     assert "切勿因【最近群聊上下文】缺乏现成答案线索而误判为 NONE" in user_prompt
+
+
+def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():
+    from src.services.proactive.scorer import _parse_scorer_decision
+
+    decision = _parse_scorer_decision(
+        '{"decision": " banter ", "confidence": 0.9, "reply_to_message_id": true, "reason": "ok"}',
+        usage=None,
+    )
+    assert decision.decision == "BANTER"
+    assert decision.reply_to_message_id is None

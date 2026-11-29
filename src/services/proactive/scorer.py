@@ -52,7 +52,8 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 
 【决策指导原则】
 - 若提供了【待评估的目标消息】，请以该目标消息为主要决策对象，重点观察该消息发出前后群友的反应（是否已解决、是否话题已转移、是否有幽默互动切入点）。
-- 若未提供【待评估的目标消息】（如群聊热度突增 hot_velocity），请直接全面评估整体上下文与最近对话氛围。若决定介入，请进一步决策是回复具体哪一条消息（从上下文中寻找并指出对应的整数 message_id），还是不回复任何具体消息直接在群内发言（此情况下 reply_to_message_id 设为 null）。
+{track_lock_guidance}
+{reply_target_guidance}
 - 若初筛特征为 UTILITY，且目标消息属于面向群聊的真实提问、求助或群史线索询问，只要未触犯红线、尚未被其他群友解答且话题未彻底转移，应当积极判定为 UTILITY 并给出充分置信度（>=0.85），交由主 Agent 检索历史记忆或外部资料处理；切勿因【最近群聊上下文】缺乏现成答案线索而误判为 NONE。
 - 仅当目标消息属于以下情况时，UTILITY 才应判定为 NONE：已有其他群友给出解答或提问者已表示解决；群聊已彻底转移到完全无关的新话题；仅针对特定个人的一对一私事/线下约见招呼（如“@某人 你到楼下了吗”）；不是在进行提问、求助或纯属无实际信息诉求的情绪感叹。
 - 若初筛特征为 BANTER（如 hot_velocity），只要未触犯红线，且当前讨论具备轻松风趣、善意调侃或幽默接梗契机，应当积极判定为 BANTER 并给出充分置信度（>=0.80）。
@@ -62,9 +63,9 @@ PROACTIVE_DECISION_PROMPT = """你是一个 Telegram 群聊的智能交互决策
 【输出格式】
 必须严格输出合法的 JSON 格式，包含以下字段，不包含任何 Markdown 代码块外的杂音：
 {{
-  "decision": "UTILITY" | "BANTER" | "NONE",
+  "decision": {allowed_decisions_desc},
   "confidence": 0.0 到 1.0 之间的浮点数,
-  "reply_to_message_id": 整数消息ID或null（若决定回复上下文中的具体某条消息则填入对应的 message_id 整数，若不针对特定消息直接在群内发言或判定为保持沉默 NONE 则填 null）,
+  "reply_to_message_id": {reply_to_field_desc},
   "reason": "简明决策原因"
 }}
 """
@@ -140,6 +141,42 @@ def _build_scorer_messages(
         (candidate_track, sub_type),
         f"群聊特征分类: {candidate_track} - {sub_type}",
     )
+    norm_track = (candidate_track or "").strip().lower()
+    if norm_track == "utility":
+        track_lock_guidance = (
+            "- 【严格单轨限制】本次触发轨道为 utility，decision 只允许输出 \"UTILITY\" 或 \"NONE\"，"
+            "严禁跨轨道输出 \"BANTER\"。"
+        )
+        allowed_decisions_desc = '"UTILITY" | "NONE"'
+    elif norm_track == "banter":
+        track_lock_guidance = (
+            "- 【严格单轨限制】本次触发轨道为 banter，decision 只允许输出 \"BANTER\" 或 \"NONE\"，"
+            "严禁跨轨道输出 \"UTILITY\"。"
+        )
+        allowed_decisions_desc = '"BANTER" | "NONE"'
+    else:
+        track_lock_guidance = ""
+        allowed_decisions_desc = '"UTILITY" | "BANTER" | "NONE"'
+
+    if target_message_id:
+        reply_target_guidance = (
+            f"- 由于已锁定【待评估的目标消息】(ID={target_message_id})，"
+            "若决定介入，请直接针对该目标消息决策，不要改选其他消息作为回复对象。"
+        )
+        reply_to_field_desc = (
+            f"整数 {target_message_id} 或 null（已锁定目标消息，决定介入时固定填 {target_message_id}，判定保持沉默 NONE 则填 null）"
+        )
+    else:
+        reply_target_guidance = (
+            "- 若未提供【待评估的目标消息】（如群聊热度突增 hot_velocity），请直接全面评估整体上下文与最近对话氛围。"
+            "若决定介入，请进一步决策是回复具体哪一条消息（只能从下方【最近群聊上下文】中真人群友消息行开头的 [message_id: X] 中挑选对应的整数 ID，"
+            "严禁选择标记为 (本助手) 或 [外部Bot] 的机器人消息，严禁误填 [reply_to: X] 或编造上下文中不存在的 ID），"
+            "还是不回复任何具体消息直接在群内发言（此情况下 reply_to_message_id 设为 null）。"
+        )
+        reply_to_field_desc = (
+            "整数消息ID或null（若决定回复上下文中的具体某条真人消息则填入对应的 [message_id: X] 整数，"
+            "若不针对特定消息直接在群内发言或判定为保持沉默 NONE 则填 null）"
+        )
     prompt = PROACTIVE_DECISION_PROMPT.format(
         current_time=current_time_str,
         timezone=timezone_str,
@@ -150,6 +187,10 @@ def _build_scorer_messages(
         target_message_section=target_section,
         recent_context=recent_context,
         historical_hint_section=hint_section,
+        track_lock_guidance=track_lock_guidance,
+        allowed_decisions_desc=allowed_decisions_desc,
+        reply_target_guidance=reply_target_guidance,
+        reply_to_field_desc=reply_to_field_desc,
     )
     return [
         {
@@ -190,14 +231,14 @@ def _parse_scorer_decision(raw_content: str, usage: LLMCallUsage | None) -> Scor
     data = _extract_json_from_llm(raw_content)
     raw_reply_id = data.get("reply_to_message_id")
     reply_to_id: int | None = None
-    if raw_reply_id is not None:
+    if raw_reply_id is not None and not isinstance(raw_reply_id, bool):
         try:
             parsed_id = int(raw_reply_id)
             reply_to_id = parsed_id if parsed_id > 0 else None
         except (ValueError, TypeError):
             reply_to_id = None
     return ScorerDecision(
-        decision=str(data.get("decision", "NONE")).upper(),
+        decision=str(data.get("decision") or "NONE").strip().upper(),
         confidence=float(data.get("confidence", 0.0)),
         reason=str(data.get("reason", "")),
         reply_to_message_id=reply_to_id,
