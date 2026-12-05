@@ -226,7 +226,7 @@ async def _reply_prompt_updated(
         f"✅ 群组 <code>{chat_id}</code> 的人设已更新。",
         is_html=True,
     )
-    chat, menu_text, llm_model = await _get_chat_menu_bundle(
+    chat, menu_text, llm_model, tts_enabled = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client
     )
     if chat:
@@ -234,7 +234,9 @@ async def _reply_prompt_updated(
             bot,
             reply_chat_id,
             menu_text,
-            reply_markup=_build_chat_menu_keyboard(chat, llm_model=llm_model),
+            reply_markup=_build_chat_menu_keyboard(
+                chat, llm_model=llm_model, tts_enabled=tts_enabled
+            ),
             is_html=True,
         )
 

@@ -24,6 +24,11 @@ from src.bot.utils.typing import (
 from src.bot.utils.typing import (
     stop_typing_task as _stop_typing_task,
 )
+from src.bot.utils.voice_delivery import (
+    append_tts_notice,
+    deliver_voice_or_text,
+    prepare_and_synthesize_tts,
+)
 from src.db.repositories import ChatRepository, LLMRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import llm_repo as default_llm_repo
@@ -34,6 +39,8 @@ from src.services.billing import LLMCallUsage
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
 from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
+from src.services.tts.config import resolve_chat_tts_config
+from src.services.tts.types import ResolvedTTSConfig
 
 from .keyboards import _build_proxy_chat_keyboard
 from .utils import _edit_panel
@@ -55,12 +62,17 @@ async def _safe_log_proxy_usage(
     try:
         async with session_factory.begin() as session:
             for rec in records:
+                effective_scene = (
+                    rec.scene
+                    if rec.scene and rec.scene.startswith("admin_proxy")
+                    else "admin_proxy"
+                )
                 await llm_repo.record_usage(
                     session=session,
                     chat_id=target_chat_id,
                     user_id=user_id,
                     message_id=message_id,
-                    scene="admin_proxy",
+                    scene=effective_scene,
                     counts_toward_quota=False,
                     provider_name=rec.provider_name,
                     model_key=rec.model_key,
@@ -181,8 +193,16 @@ async def _load_proxy_context(
     fallback_title: str,
     fallback_prompt: str | None,
     chat_repo: ChatRepository = default_chat_repo,
-) -> tuple[ResolvedLLMConfig | None, list[dict[str, str]], str, str, str | None, str | None]:
-    """短只读事务：实时读取最新群配置（时区、标题、生效人设）、解析按群 LLM 配置并构建工作记忆。"""
+) -> tuple[
+    ResolvedLLMConfig | None,
+    list[dict[str, str]],
+    str,
+    str,
+    str | None,
+    ResolvedTTSConfig | None,
+    str | None,
+]:
+    """短只读事务：实时读取最新群配置（时区、标题、生效人设）、解析按群 LLM/TTS 配置并构建工作记忆。"""
     live_tz = fallback_timezone
     live_title = fallback_title
     live_prompt = fallback_prompt
@@ -199,11 +219,12 @@ async def _load_proxy_context(
         try:
             llm_cfg = await resolve_chat_llm_config(session, target_chat_id, chat_repo)
         except LLMConfigError as exc:
-            return None, [], live_tz, live_title, live_prompt, f"⚠️ {exc}"
+            return None, [], live_tz, live_title, live_prompt, None, f"⚠️ {exc}"
+        tts_cfg = await resolve_chat_tts_config(session, target_chat_id, chat_record=chat_rec)
         recent_context = await memory_service.build_working_memory(
             session=session, chat_id=target_chat_id, timezone_str=live_tz
         )
-    return llm_cfg, recent_context, live_tz, live_title, live_prompt, None
+    return llm_cfg, recent_context, live_tz, live_title, live_prompt, tts_cfg, None
 
 
 async def _handle_proxy_turn_error(
@@ -242,15 +263,33 @@ async def _send_proxy_success_reply(
     bot: Any,
     reply_content: Any,
     llm_repo: LLMRepository,
+    tts_cfg: ResolvedTTSConfig | None = None,
 ) -> None:
-    """记录成功调用流水并将转换后的回复消息发回管理员私聊。"""
+    """记录成功调用流水，并按需合成语音后将回复消息发回管理员私聊。"""
+    delivery = await prepare_and_synthesize_tts(
+        bot=bot,
+        action_chat_id=message.chat.id,
+        raw_reply=str(reply_content),
+        tts_config=tts_cfg,
+        scene="admin_proxy_tts",
+        source_chat_id=target_chat_id,
+    )
     records = list(getattr(reply_content, "usage_records", None) or [])
+    if delivery.usage is not None:
+        records.append(delivery.usage)
     await _safe_log_proxy_usage(
         session_factory, target_chat_id, sender_id, message.message_id, records, llm_repo=llm_repo
     )
-    resolved = resolve_telegram_message_links(text=str(reply_content), chat_id=target_chat_id)
-    await safe_send_message(
-        bot=bot, chat_id=message.chat.id, text=resolved, reply_to_message_id=message.message_id, parse_mode="HTML"
+    resolved = resolve_telegram_message_links(text=delivery.clean_text, chat_id=target_chat_id)
+    display = append_tts_notice(resolved, delivery.notice)
+    await deliver_voice_or_text(
+        bot=bot,
+        chat_id=message.chat.id,
+        display_text=display,
+        delivery=delivery,
+        reply_to_message_id=message.message_id,
+        parse_mode="HTML",
+        fallback_sender=safe_send_message,
     )
 
 
@@ -267,6 +306,8 @@ async def _execute_proxy_turn(
     image_data_url: str | None,
     recent_context: list[dict[str, str]],
     llm_repo: LLMRepository = default_llm_repo,
+    tts_cfg: ResolvedTTSConfig | None = None,
+    typing_task: asyncio.Task[Any] | None = None,
 ) -> None:
     """在无长事务状态下执行代理 Agent 对话、记录流水并返回给管理员私聊。"""
     sender = message.from_user
@@ -274,21 +315,32 @@ async def _execute_proxy_turn(
     sender_id = sender.id if sender else None
     bot_info = await bot.me()
     try:
-        reply_content = await agent_service.chat(
-            session_factory=session_factory, chat_id=target_chat_id, chat_title=target_chat_title,
-            timezone_str=timezone_str, user_query=user_query, recent_context=recent_context,
-            llm_config=llm_cfg,
-            custom_system_prompt=custom_system_prompt, sender_name=sender_name,
-            bot_name=bot_info.full_name or bot_info.username or "Memoflow", image_data_url=image_data_url,
-        )
+        chat_kwargs: dict[str, Any] = {
+            "session_factory": session_factory,
+            "chat_id": target_chat_id,
+            "chat_title": target_chat_title,
+            "timezone_str": timezone_str,
+            "user_query": user_query,
+            "recent_context": recent_context,
+            "llm_config": llm_cfg,
+            "custom_system_prompt": custom_system_prompt,
+            "sender_name": sender_name,
+            "bot_name": bot_info.full_name or bot_info.username or "Memoflow",
+            "image_data_url": image_data_url,
+        }
+        if tts_cfg is not None:
+            chat_kwargs["tts_config"] = tts_cfg
+        reply_content = await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_proxy_turn_error(
             exc, session_factory, target_chat_id, sender_id,
             message, bot, llm_cfg.is_custom, llm_repo=llm_repo,
         )
         return
+    if typing_task is not None:
+        await _stop_typing_task(typing_task)
     await _send_proxy_success_reply(
-        session_factory, target_chat_id, sender_id, message, bot, reply_content, llm_repo
+        session_factory, target_chat_id, sender_id, message, bot, reply_content, llm_repo, tts_cfg=tts_cfg
     )
 
 
@@ -337,6 +389,7 @@ async def handle_proxy_chat_message(
         live_tz,
         live_title,
         live_prompt,
+        tts_cfg,
         err_text,
     ) = await _load_proxy_context(
         session_factory,
@@ -356,6 +409,7 @@ async def handle_proxy_chat_message(
             message, bot, session_factory, llm_cfg, target_chat_id,
             live_title, live_tz, live_prompt,
             user_query, image_data_url, recent_context, llm_repo=llm_repo,
+            tts_cfg=tts_cfg, typing_task=typing_task,
         )
     finally:
         await _stop_typing_task(typing_task)

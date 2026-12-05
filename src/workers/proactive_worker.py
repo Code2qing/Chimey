@@ -15,6 +15,11 @@ from src.bot.utils.sender import (
     safe_send_message,
     split_message_text,
 )
+from src.bot.utils.voice_delivery import (
+    append_tts_notice,
+    deliver_voice_or_text,
+    prepare_and_synthesize_tts,
+)
 from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository
@@ -34,6 +39,8 @@ from src.services.memory import memory_service
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.scorer import proactive_scorer
 from src.services.proactive.state import ProactiveStateManager
+from src.services.tts.config import resolve_chat_tts_config
+from src.services.tts.types import ResolvedTTSConfig
 from src.utils import format_duration
 from src.utils.timezone import format_datetime_for_chat
 from src.workers.proactive_prompts import (
@@ -163,8 +170,8 @@ class ProactiveWorker:
 
     async def _load_execution_context(
         self, parsed: ProactiveTaskMeta, cfg: PreparedChatConfig, bot_id: int
-    ) -> tuple[list[dict[str, str]], ResolvedLLMConfig] | None:
-        """短只读事务：迟滞防抢复检、工作记忆构建与按群 LLM 配置解析。"""
+    ) -> tuple[list[dict[str, str]], ResolvedLLMConfig, ResolvedTTSConfig | None] | None:
+        """短只读事务：迟滞防抢复检、工作记忆构建、按群 LLM 与 TTS 配置解析。"""
         async with self.session_factory() as session:
             if parsed.track == "utility" and await self._check_if_already_answered(
                 session=session,
@@ -185,7 +192,9 @@ class ProactiveWorker:
             llm_cfg = await self._safe_resolve_llm_cfg(session, parsed.chat_id)
             if llm_cfg is None:
                 return None
-            return recent_context, llm_cfg
+            chat_rec = await self.chat_repo.get_chat(session, parsed.chat_id)
+            tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
+            return recent_context, llm_cfg, tts_cfg
 
     async def _safe_resolve_llm_cfg(
         self, session: AsyncSession, chat_id: int
@@ -279,23 +288,27 @@ class ProactiveWorker:
         bot_name: str,
         prompts: tuple[str | None, str],
         decision_type: str,
+        tts_cfg: ResolvedTTSConfig | None = None,
     ) -> str | None:
         """Stage 4 生成回复（透传 session_factory，工具按需短连接）。"""
         custom_prompt, user_prompt = prompts
         start_t = time.perf_counter()
         try:
-            reply_content = await agent_service.chat(
-                session_factory=self.session_factory,
-                chat_id=parsed.chat_id,
-                chat_title=cfg.chat_title,
-                timezone_str=cfg.timezone_str,
-                user_query=user_prompt,
-                recent_context=recent_context_msgs,
-                llm_config=llm_cfg,
-                custom_system_prompt=custom_prompt,
-                quoted_message_info=None,
-                bot_name=bot_name,
-            )
+            chat_kwargs: dict[str, Any] = {
+                "session_factory": self.session_factory,
+                "chat_id": parsed.chat_id,
+                "chat_title": cfg.chat_title,
+                "timezone_str": cfg.timezone_str,
+                "user_query": user_prompt,
+                "recent_context": recent_context_msgs,
+                "llm_config": llm_cfg,
+                "custom_system_prompt": custom_prompt,
+                "quoted_message_info": None,
+                "bot_name": bot_name,
+            }
+            if tts_cfg is not None:
+                chat_kwargs["tts_config"] = tts_cfg
+            reply_content = await agent_service.chat(**chat_kwargs)
         except Exception as exc:
             await self._handle_generation_error(exc, parsed, decision_type)
             return None
@@ -339,15 +352,33 @@ class ProactiveWorker:
         reply_content: str,
         decision_label: str,
         reply_to_message_id: int | None,
+        tts_cfg: ResolvedTTSConfig | None = None,
     ) -> bool:
-        """解析跳转链接、发往 Telegram、先占成功介入冷却、再回推 Stream（回推失败仅记日志）。"""
-        resolved_text = resolve_telegram_message_links(text=reply_content, chat_id=parsed.chat_id, chat_username=None)
-        sent_messages = await safe_send_message(
+        """按需合成语音、解析跳转链接、发往 Telegram、先占成功介入冷却、再回推 Stream。"""
+        delivery = await prepare_and_synthesize_tts(
+            bot=sender_bot,
+            action_chat_id=parsed.chat_id,
+            raw_reply=str(reply_content),
+            tts_config=tts_cfg,
+            scene="proactive_tts",
+            source_chat_id=parsed.chat_id,
+        )
+        if delivery.usage is not None:
+            await self._log_proactive_usage(
+                parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_tts", [delivery.usage]
+            )
+        resolved_text = resolve_telegram_message_links(
+            text=delivery.clean_text, chat_id=parsed.chat_id, chat_username=None
+        )
+        display_text = append_tts_notice(resolved_text, delivery.notice)
+        sent_messages = await deliver_voice_or_text(
             bot=sender_bot,
             chat_id=parsed.chat_id,
-            text=resolved_text,
+            display_text=display_text,
+            delivery=delivery,
             reply_to_message_id=reply_to_message_id,
             parse_mode="HTML",
+            fallback_sender=safe_send_message,
         )
         if not sent_messages:
             return False
@@ -401,7 +432,7 @@ class ProactiveWorker:
         loaded = await self._load_execution_context(parsed, cfg, bot_info.id)
         if loaded is None:
             return False
-        recent_context_msgs, llm_cfg = loaded
+        recent_context_msgs, llm_cfg, tts_cfg = loaded
         decision = await self._evaluate_candidate(parsed, cfg, recent_context_msgs, llm_cfg)
         if decision is None:
             return False
@@ -414,6 +445,7 @@ class ProactiveWorker:
             llm_cfg,
             decision,
             bot_id=bot_info.id,
+            tts_cfg=tts_cfg,
         )
 
     async def _execute_and_send(
@@ -426,6 +458,7 @@ class ProactiveWorker:
         llm_cfg: ResolvedLLMConfig,
         decision: Any,
         bot_id: int | None = None,
+        tts_cfg: ResolvedTTSConfig | None = None,
     ) -> bool:
         """解析回复目标、构造强锚定提示词、调用 Agent、落账并发送主动回复。"""
         context_index = build_working_memory_index(recent_context_msgs)
@@ -473,6 +506,7 @@ class ProactiveWorker:
             bot_name,
             prompts,
             decision.decision,
+            tts_cfg=tts_cfg,
         )
         if not reply_content:
             logger.info("群组 %s Agent 生成内容为空，放弃主动交互 (message_id=%s)", parsed.chat_id, parsed.message_id)
@@ -481,7 +515,13 @@ class ProactiveWorker:
         if chat_records:
             await self._log_proactive_usage(parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_chat", chat_records)
         return await self._deliver_proactive_reply(
-            sender_bot, parsed, cfg, reply_content, decision.decision, resolution.reply_to_message_id
+            sender_bot,
+            parsed,
+            cfg,
+            reply_content,
+            decision.decision,
+            resolution.reply_to_message_id,
+            tts_cfg=tts_cfg,
         )
 
     async def run_once(self) -> int:

@@ -33,3 +33,9 @@ class AdminPersonaPresetState(StatesGroup):
     waiting_create_desc = State()
     waiting_create_prompt = State()
     waiting_edit_field = State()
+
+
+class AdminTTSInputState(StatesGroup):
+    """管理员 TTS 供应商、音色及双阈值配置的 FSM 文本输入状态"""
+
+    waiting_input = State()

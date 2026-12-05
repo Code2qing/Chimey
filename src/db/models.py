@@ -16,11 +16,10 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-
-class Base(DeclarativeBase):
-    pass
+from src.db.base import Base
+from src.db.tts_models import ChatTTSConfig, TTSProvider, TTSVoice  # noqa: F401
 
 
 class User(Base):
@@ -83,6 +82,9 @@ class PersonaPreset(Base):
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(String(256), nullable=True)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    tts_voice_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tts_voices.id", ondelete="SET NULL"), nullable=True
+    )  # 可选绑定的默认 TTS 音色 ID（优先级低于群级覆写、高于全局默认）
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -90,6 +92,7 @@ class PersonaPreset(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+    tts_voice: Mapped["TTSVoice | None"] = relationship(foreign_keys=[tts_voice_id])
     chats: Mapped[list["Chat"]] = relationship(
         back_populates="persona_preset", passive_deletes=True
     )
@@ -99,6 +102,7 @@ class PersonaPreset(Base):
             "length(trim(prompt)) > 0",
             name="ck_persona_presets_prompt_non_empty",
         ),
+        Index("idx_persona_presets_tts_voice_id", "tts_voice_id"),
     )
 
 

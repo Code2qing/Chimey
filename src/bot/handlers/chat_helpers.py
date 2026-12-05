@@ -23,6 +23,8 @@ from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_c
 from src.services.memory import memory_service
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import ProactiveStateManager
+from src.services.tts.config import resolve_chat_tts_config
+from src.services.tts.types import ResolvedTTSConfig
 
 logger = logging.getLogger("memoflow.chat")
 
@@ -56,6 +58,7 @@ class ChatAgentContext:
     daily_limit: float
     llm_cfg: ResolvedLLMConfig
     recent_context: list[dict[str, str]]
+    tts_cfg: ResolvedTTSConfig | None = None
 
 
 def _is_msg_like(obj: Any) -> bool:
@@ -281,6 +284,7 @@ async def load_chat_agent_context(
             llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
         except LLMConfigError as exc:
             return None, f"⚠️ {exc}"
+        tts_cfg = await resolve_chat_tts_config(session, chat_id, chat_record=chat_record)
         recent_context = await memory_service.build_working_memory(
             session=session,
             chat_id=chat_id,
@@ -295,6 +299,7 @@ async def load_chat_agent_context(
         daily_limit=daily_limit,
         llm_cfg=llm_cfg,
         recent_context=recent_context,
+        tts_cfg=tts_cfg,
     ), None
 
 
