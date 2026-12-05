@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message
+from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message, PersonaPreset, TTSVoice
 from src.db.repositories.base import BaseRepository
 from src.db.repositories.llm import _binding_load_options
 
@@ -17,10 +17,14 @@ class ChatRepository(BaseRepository[Chat]):
         super().__init__(Chat)
 
     async def get_chat(self, session: AsyncSession, chat_id: int) -> Chat | None:
-        """根据 chat_id 获取群组记录（预加载关联预设人设）"""
+        """根据 chat_id 获取群组记录（预加载关联预设人设及其默认 TTS 音色与供应商）"""
         stmt = (
             select(Chat)
-            .options(selectinload(Chat.persona_preset))
+            .options(
+                selectinload(Chat.persona_preset)
+                .selectinload(PersonaPreset.tts_voice)
+                .selectinload(TTSVoice.provider)
+            )
             .where(Chat.chat_id == chat_id)
             .execution_options(populate_existing=True)
         )

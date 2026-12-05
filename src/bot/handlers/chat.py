@@ -39,6 +39,12 @@ from src.bot.utils.typing import (
 from src.bot.utils.typing import (
     stop_typing_task as _stop_typing_task,
 )
+from src.bot.utils.voice_delivery import (
+    append_tts_notice,
+    attach_tts_usage,
+    deliver_voice_or_text,
+    prepare_and_synthesize_tts,
+)
 from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository, MessageRepository
@@ -225,21 +231,24 @@ async def _run_agent_chat_turn(
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Unknown") if sender else None
     try:
-        return await agent_service.chat(
-            session_factory=session_factory,
-            chat_id=message.chat.id,
-            chat_title=chat_title,
-            timezone_str=ctx.timezone_str,
-            user_query=user_query,
-            recent_context=ctx.recent_context,
-            llm_config=ctx.llm_cfg,
-            custom_system_prompt=ctx.custom_system_prompt,
-            sender_name=sender_name,
-            current_message_id=message.message_id,
-            quoted_message_info=quoted_message_info,
-            bot_name=bot_name,
-            image_data_url=image_data_url,
-        )
+        chat_kwargs: dict[str, Any] = {
+            "session_factory": session_factory,
+            "chat_id": message.chat.id,
+            "chat_title": chat_title,
+            "timezone_str": ctx.timezone_str,
+            "user_query": user_query,
+            "recent_context": ctx.recent_context,
+            "llm_config": ctx.llm_cfg,
+            "custom_system_prompt": ctx.custom_system_prompt,
+            "sender_name": sender_name,
+            "current_message_id": message.message_id,
+            "quoted_message_info": quoted_message_info,
+            "bot_name": bot_name,
+            "image_data_url": image_data_url,
+        }
+        if ctx.tts_cfg is not None:
+            chat_kwargs["tts_config"] = ctx.tts_cfg
+        return await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_agent_turn_exception(
             exc, session_factory, l_repo, bot, message, ctx.llm_cfg.is_custom
@@ -256,22 +265,38 @@ async def _send_and_stream_reply(
     ctx: ChatAgentContext,
     reply_content: Any,
 ) -> None:
-    """落账结算积分尾巴、发送群消息并将原文分段回推 Redis Stream。"""
+    """按需合成语音、落账结算积分尾巴、发送群消息并将干净原文分段回推 Redis Stream。"""
     chat_id = message.chat.id
     sender_id = message.from_user.id if message.from_user else None
-    clean_reply = resolve_telegram_message_links(
-        text=str(reply_content), chat_id=chat_id, chat_username=message.chat.username
+    delivery = await prepare_and_synthesize_tts(
+        bot=bot,
+        action_chat_id=chat_id,
+        raw_reply=str(reply_content),
+        tts_config=ctx.tts_cfg,
+        scene="tts",
+        source_chat_id=chat_id,
     )
+    attach_tts_usage(reply_content, delivery.usage)
+    clean_reply = resolve_telegram_message_links(
+        text=delivery.clean_text, chat_id=chat_id, chat_username=message.chat.username
+    )
+    visible_reply = append_tts_notice(clean_reply, delivery.notice)
     display_reply = await settle_usage_and_append_footer(
         session_factory, l_repo, chat_id, sender_id, message.message_id,
-        ctx.timezone_str, ctx.daily_limit, reply_content, clean_reply,
+        ctx.timezone_str, ctx.daily_limit, reply_content, visible_reply,
     )
-    sent_messages = await safe_send_message(
-        bot=bot, chat_id=chat_id, text=display_reply, reply_to_message_id=message.message_id, parse_mode="HTML"
+    text_messages = await deliver_voice_or_text(
+        bot=bot,
+        chat_id=chat_id,
+        display_text=display_reply,
+        delivery=delivery,
+        reply_to_message_id=message.message_id,
+        parse_mode="HTML",
+        fallback_sender=safe_send_message,
     )
-    if sent_messages:
+    if text_messages:
         await push_reply_chunks_to_stream(
-            r, message.message_id, sent_messages, split_message_text(clean_reply.rstrip())
+            r, message.message_id, text_messages, split_message_text(clean_reply.rstrip())
         )
 
 
@@ -308,10 +333,10 @@ async def _invoke_and_reply_agent(
             session_factory, l_repo, bot, message, ctx,
             user_query, quoted_message_info, bot_name, image_data_url,
         )
-        if reply_content is not None:
-            await _send_and_stream_reply(bot, message, session_factory, l_repo, r, ctx, reply_content)
     finally:
         await _stop_typing_task(typing_task)
+    if reply_content is not None:
+        await _send_and_stream_reply(bot, message, session_factory, l_repo, r, ctx, reply_content)
 
 
 @chat_router.message(BotInvocationFilter())

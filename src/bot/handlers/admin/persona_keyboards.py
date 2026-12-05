@@ -61,10 +61,17 @@ def _render_preset_detail_text(preset: Any, bound_count: int) -> str:
     safe_name = html.escape(preset.name or "")
     safe_desc = html.escape(preset.description) if preset.description else "（未设置）"
     safe_preview = html.escape(format_prompt_preview(preset.prompt or ""))
+    tts_voice = getattr(preset, "tts_voice", None)
+    voice_disp = (
+        f"<code>{html.escape(tts_voice.display_name)}</code>"
+        if tts_voice is not None and getattr(tts_voice, "display_name", None)
+        else "跟随全局默认"
+    )
     return (
         f"🎭 <b>预设人设详情</b>\n\n"
         f"- <b>名称</b>：{safe_name}\n"
         f"- <b>对外简介</b>：{safe_desc}\n"
+        f"- <b>默认音色</b>：{voice_disp}\n"
         f"- <b>绑定群数</b>：<code>{bound_count}</code> 个\n\n"
         f"<b>提示词正文</b>：\n<blockquote>{safe_preview}</blockquote>"
     )
@@ -87,10 +94,15 @@ def _build_preset_detail_keyboard(preset_id: int) -> InlineKeyboardMarkup:
                     text="📜 修改提示词", callback_data=f"adm:persona:edit:{preset_id}:prompt"
                 ),
                 InlineKeyboardButton(
-                    text="🗑️ 删除预设", callback_data=f"adm:persona:del:{preset_id}"
+                    text="🔊 绑定默认音色", callback_data=f"adm:persona:tts:{preset_id}"
                 ),
             ],
-            [InlineKeyboardButton(text="🔙 返回预设列表", callback_data="adm:personas:0")],
+            [
+                InlineKeyboardButton(
+                    text="🗑️ 删除预设", callback_data=f"adm:persona:del:{preset_id}"
+                ),
+                InlineKeyboardButton(text="🔙 返回预设列表", callback_data="adm:personas:0"),
+            ],
         ]
     )
 

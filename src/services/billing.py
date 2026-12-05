@@ -79,6 +79,15 @@ def calculate_credits(
     return max(0.0, float(cost))
 
 
+def calculate_tts_credits(input_bytes: int, price_per_m_bytes: float) -> float:
+    """按合成文本 UTF-8 字节数与单价（Credits / 1M UTF-8 字节）折算 TTS 积分消耗。"""
+    safe_bytes = max(0, int(input_bytes or 0))
+    safe_price = max(0.0, float(price_per_m_bytes or 0.0))
+    if safe_bytes == 0 or safe_price == 0.0:
+        return 0.0
+    return max(0.0, (safe_bytes * safe_price) / 1_000_000.0)
+
+
 def build_call_usage(
     response: Any,
     pricing: ModelPricing | None,

@@ -118,6 +118,11 @@ class Settings(BaseSettings):
     VISION_JPEG_QUALITY: int = 85  # JPEG 压缩质量
     VISION_TIMEOUT: float = 30.0  # 视觉模型单次调用超时上限 (秒)
 
+    # 语音生成 (TTS) 运行默认参数（供应商/音色/开关均由数据库与超管面板动态管理）
+    TTS_TIMEOUT: float = 25.0  # 单次语音合成 HTTP 超时上限 (秒)
+    TTS_DEFAULT_AUTO_MAX_CHARS: int = 80  # 短文本自动语音默认阈值 (字，0 表示关闭自动触发)
+    TTS_DEFAULT_EXPLICIT_MAX_CHARS: int = 300  # 用户主动请求语音默认上限 (字)
+
     # 会话切片分块配置 (Chunker Worker)
     # 可选仅切片处理最近 N 天内的消息；留空或 None 表示切片所有历史未分块消息
     CHUNKER_RECENT_DAYS: int | None = None

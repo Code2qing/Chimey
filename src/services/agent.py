@@ -16,6 +16,8 @@ from src.services.agent_types import AgentChatResponse, _UsageAccumulator
 from src.services.billing import LLMCallUsage
 from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.services.tools import dispatch_tool_call, get_tools_schema
+from src.services.tts.script import build_tts_prompt_section
+from src.services.tts.types import ResolvedTTSConfig
 from src.services.vision import resolve_effective_vision_mode, vision_service
 from src.utils import format_duration
 
@@ -104,13 +106,16 @@ class AgentService:
         quoted_message_info: dict[str, Any] | None,
         bot_name: str,
         image_data_url: str | None,
+        tts_config: ResolvedTTSConfig | None = None,
     ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
+        tts_section = build_tts_prompt_section(tts_config) if tts_config is not None else None
         system_prompt, current_time_str = build_agent_system_prompt(
             bot_name=bot_name,
             chat_title=chat_title,
             chat_id=chat_id,
             timezone_str=timezone_str,
             custom_system_prompt=custom_system_prompt,
+            tts_prompt_section=tts_section,
         )
         formatted_query = format_user_query_message(
             user_query=user_query,
@@ -354,6 +359,7 @@ class AgentService:
         quoted_message_info: dict[str, Any] | None = None,
         bot_name: str = "Memoflow",
         image_data_url: str | None = None,
+        tts_config: ResolvedTTSConfig | None = None,
     ) -> AgentChatResponse:
         """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
@@ -370,6 +376,7 @@ class AgentService:
             quoted_message_info,
             bot_name,
             image_data_url,
+            tts_config=tts_config,
         )
         tracker = _UsageAccumulator()
         if vision_usage is not None:

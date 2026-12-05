@@ -4,9 +4,14 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from src.db.models import Chat, PersonaPreset
+from src.db.models import Chat, PersonaPreset, TTSVoice
 from src.db.repositories.base import BaseRepository
+
+
+def _preset_load_options():
+    return (selectinload(PersonaPreset.tts_voice).selectinload(TTSVoice.provider),)
 
 
 class PersonaPresetRepository(BaseRepository[PersonaPreset]):
@@ -16,9 +21,10 @@ class PersonaPresetRepository(BaseRepository[PersonaPreset]):
         super().__init__(PersonaPreset)
 
     async def get_preset(self, session: AsyncSession, preset_id: int) -> PersonaPreset | None:
-        """按主键查询单个预设人设。"""
+        """按主键查询单个预设人设（预加载关联默认音色）。"""
         stmt = (
             select(PersonaPreset)
+            .options(*_preset_load_options())
             .where(PersonaPreset.id == preset_id)
             .execution_options(populate_existing=True)
         )
@@ -51,6 +57,7 @@ class PersonaPresetRepository(BaseRepository[PersonaPreset]):
         """查询全部预设人设及其当前绑定的群组数量。"""
         stmt = (
             select(PersonaPreset, func.count(Chat.chat_id).label("chat_count"))
+            .options(*_preset_load_options())
             .outerjoin(Chat, Chat.persona_preset_id == PersonaPreset.id)
             .group_by(PersonaPreset.id)
             .order_by(PersonaPreset.created_at.asc(), PersonaPreset.id.asc())
@@ -87,7 +94,7 @@ class PersonaPresetRepository(BaseRepository[PersonaPreset]):
         preset = await self.get_preset(session, preset_id)
         if preset is None:
             return None
-        allowed_fields = {"name", "description", "prompt"}
+        allowed_fields = {"name", "description", "prompt", "tts_voice_id"}
         for key, value in kwargs.items():
             if key in allowed_fields:
                 setattr(preset, key, value)

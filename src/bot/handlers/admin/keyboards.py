@@ -10,11 +10,12 @@ from src.bot.utils.throttler import (
     DEFAULT_MAX_CONCURRENCY,
     get_flow_control_stats,
 )
-from src.db.models import ChatLLMConfig
+from src.db.models import ChatLLMConfig, ChatTTSConfig
 from src.db.redis import get_redis_client
 from src.db.repositories import BotRepository, ChatRepository
 from src.db.repositories import bot_repo as default_bot_repo
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
 from src.services.billing import format_credit_amount, format_limit_amount
 from src.services.persona import (
@@ -23,6 +24,11 @@ from src.services.persona import (
     truncate_label,
 )
 
+from .bot_keyboards import (
+    _build_assign_bot_keyboard,
+    _build_bot_detail_keyboard,
+    _build_bots_keyboard,
+)
 from .consts import PROACTIVE_MODES
 from .group_keyboards import (
     _build_basic_settings_keyboard,
@@ -74,6 +80,7 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="🎭 预设人设", callback_data="adm:personas:0"),
+                InlineKeyboardButton(text="🔊 语音与 TTS", callback_data="adm:ttshub"),
             ],
         ]
     )
@@ -101,7 +108,8 @@ def _render_root_text(
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
         "🤖 <b>机器人管理</b>：多 Bot 实例状态与在线纳管\n"
         "🌐 <b>模型与供应商</b>：供应商密钥、模型单价与全局默认\n"
-        "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n\n"
+        "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n"
+        "🔊 <b>语音与 TTS</b>：管理语音供应商、音色试听、人设音色与群组开关\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 
@@ -193,6 +201,7 @@ def _render_chat_menu_text(
     mem_stats: dict | None = None,
     flow_stats: dict | None = None,
     llm_model: str | None = None,
+    tts_enabled: bool | None = None,
 ) -> str:
     """渲染群组设置面板正文摘要（受控 HTML，动态字段严格转义）。"""
     active_tag = "🟢 已启用" if chat.is_active else "🔴 未启用"
@@ -221,7 +230,7 @@ def _render_chat_menu_text(
         f"- 运行状态：{active_tag} ｜ 负责 Bot：<code>{bot_id_disp}</code>",
         f"- 基础环境：时区 <code>{safe_tz}</code> ｜ 导入源 <code>{safe_source}</code>",
         f"- 人设：{prompt_tag} ｜ LLM：{llm_tag}",
-        f"- 主动讨论：{proactive_tag}",
+        f"- 主动讨论：{proactive_tag} ｜ 语音回复：{'🟢 开启' if tts_enabled else '🔴 关闭'}",
     ]
     if mem_stats is not None:
         lines.append(
@@ -269,7 +278,7 @@ async def _get_chat_menu_bundle(
     async with session_factory() as session:
         chat = chat or await repo.get_chat(session, chat_id)
         if not chat:
-            return None, None, None
+            return None, None, None, False
         mem_stats = await repo.get_chat_message_counts(session, chat_id)
         llm_cfg = await repo.get_llm_config(session, chat_id)
         llm_model = (
@@ -277,6 +286,8 @@ async def _get_chat_menu_bundle(
             if isinstance(llm_cfg, ChatLLMConfig) and llm_cfg.main_model
             else None
         )
+        raw_tts_cfg = await default_tts_repo.get_chat_config(session, chat_id)
+        tts_enabled = bool(isinstance(raw_tts_cfg, ChatTTSConfig) and raw_tts_cfg.enabled)
     try:
         r = redis_client or get_redis_client()
         flow_stats = await get_flow_control_stats(
@@ -285,12 +296,14 @@ async def _get_chat_menu_bundle(
     except Exception:
         flow_stats = None
     text = _render_chat_menu_text(
-        chat, mem_stats=mem_stats, flow_stats=flow_stats, llm_model=llm_model
+        chat, mem_stats=mem_stats, flow_stats=flow_stats, llm_model=llm_model, tts_enabled=tts_enabled
     )
-    return chat, text, llm_model
+    return chat, text, llm_model, tts_enabled
 
 
-def _build_chat_menu_keyboard(chat, llm_model: str | None = None) -> InlineKeyboardMarkup:
+def _build_chat_menu_keyboard(
+    chat, llm_model: str | None = None, tts_enabled: bool = False
+) -> InlineKeyboardMarkup:
     """构建精简后的群组设置首页键盘（5 行、8 按钮，低频项下沉至二级子面板）。"""
     cid = chat.chat_id
     active_btn = "🟢 运行中（停用）" if chat.is_active else "🔴 已停用（启用）"
@@ -325,9 +338,10 @@ def _build_chat_menu_keyboard(chat, llm_model: str | None = None) -> InlineKeybo
             ],
             [
                 InlineKeyboardButton(
-                    text="⚙️ 基础设置（时区 · 导入源 · Bot）",
-                    callback_data=f"adm:basic:{cid}",
-                )
+                    text="🔊 语音：已开" if tts_enabled else "🔊 语音：已关",
+                    callback_data=f"adm:ttsmenu:{cid}",
+                ),
+                InlineKeyboardButton(text="⚙️ 基础设置", callback_data=f"adm:basic:{cid}"),
             ],
             [InlineKeyboardButton(text="🔙 返回群组列表", callback_data="adm:groups")],
         ]
@@ -342,14 +356,17 @@ async def _refresh_chat_menu(
     redis_client: aioredis.Redis | None = None,
 ) -> bool:
     """操作完成后原地刷新群组设置面板；群组不存在时已弹窗提示并返回 False。"""
-    chat, text, llm_model = await _get_chat_menu_bundle(
+    chat, text, llm_model, tts_enabled = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client
     )
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return False
     await _edit_panel(
-        callback, text, _build_chat_menu_keyboard(chat, llm_model=llm_model), is_html=True
+        callback,
+        text,
+        _build_chat_menu_keyboard(chat, llm_model=llm_model, tts_enabled=tts_enabled),
+        is_html=True,
     )
     return True
 
@@ -364,7 +381,7 @@ async def _load_basic_settings_parts(
     async with session_factory() as session:
         chat = await repo.get_chat(session, chat_id)
         if not chat:
-            return None, None, None
+            return None, None, None, False
         bot_label = None
         assigned_id = getattr(chat, "bot_id", None)
         if isinstance(assigned_id, int) and not isinstance(assigned_id, bool):
@@ -422,74 +439,3 @@ def _build_proxy_chat_keyboard(chats: list, page: int = 0) -> InlineKeyboardMark
         rows.append(nav_row)
     rows.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _build_bots_keyboard(bots: list) -> InlineKeyboardMarkup:
-    """构建机器人资产列表键盘"""
-    buttons = []
-    for b in bots:
-        icon = "🟢" if b.is_active else "🔴"
-        default_tag = " [主控]" if b.is_default else ""
-        btn_text = f"{icon} @{b.username}{default_tag} ({b.display_name})"
-        buttons.append(
-            [InlineKeyboardButton(text=btn_text, callback_data=f"adm:bot:view:{b.bot_id}")]
-        )
-    buttons.append(
-        [
-            InlineKeyboardButton(text="➕ 添加新机器人", callback_data="adm:bot:add"),
-            InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root"),
-        ]
-    )
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
-def _build_bot_detail_keyboard(
-    bot_id: int, is_active: bool, is_default: bool
-) -> InlineKeyboardMarkup:
-    """构建机器人详情操作键盘"""
-    rows = []
-    if not is_default:
-        toggle_text = "🔴 停用机器人" if is_active else "🟢 启用机器人"
-        rows.append(
-            [InlineKeyboardButton(text=toggle_text, callback_data=f"adm:bot:toggle:{bot_id}")]
-        )
-    else:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text="🔒 主控默认机器人（受保护）", callback_data=f"adm:bot:view:{bot_id}"
-                )
-            ]
-        )
-    if not is_default and is_active:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text="⭐ 设为主控默认", callback_data=f"adm:bot:setdefault:{bot_id}"
-                )
-            ]
-        )
-    rows.append([InlineKeyboardButton(text="🔙 返回机器人列表", callback_data="adm:bots")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _build_assign_bot_keyboard(
-    chat_id: int, bots: list, current_bot_id: int | None
-) -> InlineKeyboardMarkup:
-    """构建群组负责机器人切换键盘"""
-    buttons = []
-    for b in bots:
-        is_current = b.bot_id == current_bot_id
-        check_mark = "✅ " if is_current else ""
-        btn_text = f"{check_mark}@{b.username} ({b.display_name})"
-        buttons.append(
-            [
-                InlineKeyboardButton(
-                    text=btn_text, callback_data=f"adm:cbot_set:{chat_id}:{b.bot_id}"
-                )
-            ]
-        )
-    buttons.append(
-        [InlineKeyboardButton(text="🔙 返回基础设置", callback_data=f"adm:basic:{chat_id}")]
-    )
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
