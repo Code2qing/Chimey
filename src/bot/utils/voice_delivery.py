@@ -225,7 +225,21 @@ async def prepare_and_synthesize_tts(
 ) -> PreparedTTSDelivery:
     """解析 `<tts>` 指令并在需要时执行语音合成（含 record_voice 动画与异常降级）。"""
     clean_text, decision = parse_tts_directive(raw_reply, tts_config)
+    target_chat_id = source_chat_id if source_chat_id is not None else action_chat_id
     if tts_config is None or not decision.should_synthesize:
+        if tts_config is not None:
+            logger.info(
+                "🔇 [TTS Skipped] Chat: %s | Voice: %s (%s) | Mode: %s | "
+                "SpokenChars: %d (auto<=%d, explicit<=%d) | Reason: %s",
+                target_chat_id,
+                tts_config.voice_display_name,
+                tts_config.voice_source,
+                decision.mode,
+                decision.spoken_char_count,
+                tts_config.auto_max_chars,
+                tts_config.explicit_max_chars,
+                decision.skip_reason or "unknown",
+            )
         return PreparedTTSDelivery(
             clean_text=clean_text,
             notice=decision.notice,

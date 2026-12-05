@@ -71,6 +71,7 @@ def test_parse_explicit_tts_within_and_over_limit():
     assert display2 == "这是完整长文本。"
     assert dec2.should_synthesize is False
     assert dec2.mode == "explicit"
+    assert dec2.skip_reason == "explicit_over_limit"
     assert dec2.notice is not None and "50 字上限" in dec2.notice
 
 
