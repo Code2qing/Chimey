@@ -1,5 +1,6 @@
 """Telegram 语音+文本单气泡发送、降级逻辑与三入口 TTS 集成测试。"""
 
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -345,3 +346,25 @@ async def test_voice_delivery_edge_cases_record_action_error_utf16_and_empty_gua
     )
     assert "<tts" not in msgs_off[0]["content"]
     assert "<tts" in msgs_on[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_prepare_and_synthesize_tts_logs_skip_reason_when_over_limit(caplog):
+    bot = AsyncMock()
+    cfg = _make_tts_cfg()  # auto_max_chars=80, explicit_max_chars=300
+    long_auto = "哈" * 95
+    with caplog.at_level(logging.INFO, logger="memoflow.voice_delivery"):
+        res = await prepare_and_synthesize_tts(
+            bot,
+            -1001,
+            f'正文\n<tts mode="auto">[happy] {long_auto}</tts>',
+            cfg,
+        )
+    assert res.audio is None
+    assert res.clean_text == "正文"
+    assert any(
+        "[TTS Skipped]" in rec.message
+        and "auto_over_limit" in rec.message
+        and "SpokenChars: 95 (auto<=80, explicit<=300)" in rec.message
+        for rec in caplog.records
+    )

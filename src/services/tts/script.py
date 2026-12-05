@@ -145,14 +145,24 @@ def _build_auto_fallback_decision(
     display_text: str, auto_max_chars: int
 ) -> TTSTriggerDecision:
     """LLM 未输出 `<tts>` 块时的短文本自动语音兜底判定。"""
-    if auto_max_chars <= 0 or not display_text:
-        return TTSTriggerDecision(should_synthesize=False)
+    if auto_max_chars <= 0:
+        return TTSTriggerDecision(should_synthesize=False, skip_reason="fallback_auto_disabled")
+    if not display_text:
+        return TTSTriggerDecision(should_synthesize=False, skip_reason="fallback_empty_text")
     if "```" in display_text:
-        return TTSTriggerDecision(should_synthesize=False)
+        return TTSTriggerDecision(should_synthesize=False, skip_reason="fallback_code_block")
     plain = sanitize_text_for_plain_tts(display_text)
     char_count = len(re.sub(r"\s+", "", plain))
-    if char_count == 0 or char_count > auto_max_chars:
-        return TTSTriggerDecision(should_synthesize=False, spoken_char_count=char_count)
+    if char_count == 0:
+        return TTSTriggerDecision(
+            should_synthesize=False, spoken_char_count=0, skip_reason="fallback_empty_spoken"
+        )
+    if char_count > auto_max_chars:
+        return TTSTriggerDecision(
+            should_synthesize=False,
+            spoken_char_count=char_count,
+            skip_reason="fallback_over_limit",
+        )
     return TTSTriggerDecision(
         should_synthesize=True,
         mode="auto",
@@ -168,14 +178,16 @@ def parse_tts_directive(
     """从原始 LLM 输出中剥离 `<tts>` 块，并依据双阈值给出最终合成决策。"""
     display_text, mode, raw_script = _extract_tts_blocks(raw_reply or "")
     if tts_cfg is None:
-        return display_text, TTSTriggerDecision(should_synthesize=False)
+        return display_text, TTSTriggerDecision(should_synthesize=False, skip_reason="tts_disabled")
 
     if mode is None:
         return display_text, _build_auto_fallback_decision(display_text, tts_cfg.auto_max_chars)
 
     spoken_count = count_spoken_chars(raw_script)
     if spoken_count == 0:
-        return display_text, TTSTriggerDecision(should_synthesize=False)
+        return display_text, TTSTriggerDecision(
+            should_synthesize=False, mode=mode, skip_reason="empty_spoken_text"
+        )
 
     if mode == "explicit":
         if spoken_count > tts_cfg.explicit_max_chars:
@@ -188,6 +200,7 @@ def parse_tts_directive(
                 mode="explicit",
                 spoken_char_count=spoken_count,
                 notice=notice,
+                skip_reason="explicit_over_limit",
             )
         final_script = _prepare_final_script(raw_script, tts_cfg.emotion_syntax)
         return display_text, TTSTriggerDecision(
@@ -195,13 +208,22 @@ def parse_tts_directive(
             mode="explicit",
             script=final_script,
             spoken_char_count=spoken_count,
+            skip_reason=None if final_script else "empty_final_script",
         )
 
-    if tts_cfg.auto_max_chars <= 0 or spoken_count > tts_cfg.auto_max_chars:
+    if tts_cfg.auto_max_chars <= 0:
         return display_text, TTSTriggerDecision(
             should_synthesize=False,
             mode="auto",
             spoken_char_count=spoken_count,
+            skip_reason="auto_disabled",
+        )
+    if spoken_count > tts_cfg.auto_max_chars:
+        return display_text, TTSTriggerDecision(
+            should_synthesize=False,
+            mode="auto",
+            spoken_char_count=spoken_count,
+            skip_reason="auto_over_limit",
         )
     final_script = _prepare_final_script(raw_script, tts_cfg.emotion_syntax)
     return display_text, TTSTriggerDecision(
@@ -209,4 +231,5 @@ def parse_tts_directive(
         mode="auto",
         script=final_script,
         spoken_char_count=spoken_count,
+        skip_reason=None if final_script else "empty_final_script",
     )

@@ -107,3 +107,4 @@ class TTSTriggerDecision:
     script: str = ""
     spoken_char_count: int = 0
     notice: str | None = None
+    skip_reason: str | None = None
