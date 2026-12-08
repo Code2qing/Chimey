@@ -4,10 +4,12 @@ from collections.abc import Sequence
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.bot.commands import setup_bot_commands
+from src.bot.request_middlewares import TelegramFloodRetryMiddleware
 from src.db.models import BotAccount
 from src.db.repositories.bot import BotRepository
 from src.db.repositories.bot import bot_repo as default_bot_repo
@@ -41,8 +43,14 @@ class BotManager:
 
     @staticmethod
     def create_bot(token: str) -> Bot:
-        """根据 Token 创建统一默认配置的 Bot 客户端实例"""
-        return Bot(token=token.strip(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+        """根据 Token 创建统一默认配置的 Bot 客户端实例（内置 429 退避重试中间件）"""
+        session = AiohttpSession()
+        session.middleware(TelegramFloodRetryMiddleware())
+        return Bot(
+            token=token.strip(),
+            session=session,
+            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        )
 
     def get_bot(self, bot_id: int | None = None) -> Bot | None:
         """根据 bot_id 获取 Bot 实例；缺省时返回默认主控 Bot 或首个可用活跃 Bot"""

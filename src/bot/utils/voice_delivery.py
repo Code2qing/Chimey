@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import BufferedInputFile, Message
 
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
@@ -201,6 +201,8 @@ async def deliver_voice_or_text(
             )
             if text_msgs:
                 return text_msgs
+        except TelegramRetryAfter:
+            raise
         except Exception as exc:
             logger.warning("发送语音消息失败，降级为纯文本发送 (chat=%s): %s", chat_id, exc)
     if not (display_text or "").strip():
