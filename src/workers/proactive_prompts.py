@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.config import settings
+from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import is_in_quiet_hours
 
@@ -302,9 +303,7 @@ def resolve_proactive_target(
     )
 
 
-def _wrap_untrusted_chat_block(content: str) -> str:
-    safe_content = _UNTRUSTED_TAG_RE.sub(r"&lt;\1&gt;", content)
-    return f"<untrusted_chat_history>\n{safe_content}\n</untrusted_chat_history>"
+_wrap_untrusted_chat_block = wrap_untrusted_chat_block
 
 
 def _sanitize_reason(reason: str | None) -> str:
@@ -392,6 +391,55 @@ def _build_banter_user_prompt(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ProactiveGenerationPrompts:
+    """主动交互 Stage 4 生成提示词集合（拆分群人设与场景指令以保持前缀缓存）。"""
+
+    custom_system_prompt: str | None
+    user_prompt: str
+    scene_instruction: str | None = None
+
+
+def _build_utility_user_prompt(
+    speaker: str | None,
+    text: str | None,
+    reply_to_message_id: int | None,
+    decision_reason: str | None = None,
+    parent_id: int | None = None,
+    parent_speaker: str | None = None,
+    parent_text: str | None = None,
+    parent_is_bot: bool = False,
+    parent_is_self: bool = False,
+) -> str:
+    """构造 UTILITY 实用解答模式的用户提示词。"""
+    clean_reason = _sanitize_reason(decision_reason)
+    reason_line = f"\n【介入评估原因】{clean_reason}" if clean_reason else ""
+    if reply_to_message_id:
+        target_speaker = (speaker or "群友").strip() or "群友"
+        target_block = _format_target_context_block(
+            reply_to_message_id,
+            target_speaker,
+            text,
+            parent_id=parent_id,
+            parent_speaker=parent_speaker,
+            parent_text=parent_text,
+            parent_is_bot=parent_is_bot,
+            parent_is_self=parent_is_self,
+        )
+        return (
+            "【系统触发】你的回复将直接作为 Telegram Reply 挂在目标消息下方，请紧扣该目标消息解答，切勿答非所问。\n"
+            f"{target_block}{reason_line}\n"
+            "必要时可调用历史检索或搜索工具核实，简明扼要地给出准确解答（若上述目标消息中使用第一人称“我”，即指代该目标消息的发言人）。"
+        )
+    if speaker and text:
+        fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker}\n原文：{text}")
+        return f"【系统触发】请针对以下群友提问或讨论简明扼要地解答：\n{fallback_block}{reason_line}"
+    return (
+        f"【系统触发】群内正在讨论需要解答的问题。{reason_line}\n"
+        "请结合最近群聊上下文，简明扼要地解答群友尚未解决的疑问。"
+    )
+
+
 def build_proactive_generation_prompts(
     decision_type: str,
     base_prompt: str | None,
@@ -405,56 +453,28 @@ def build_proactive_generation_prompts(
     parent_text: str | None = None,
     parent_is_bot: bool = False,
     parent_is_self: bool = False,
-) -> tuple[str | None, str] | None:
-    """根据决策模式构造 `(custom_system_prompt, user_prompt)`。"""
-    clean_reason = _sanitize_reason(decision_reason)
-    reason_line = f"\n【介入评估原因】{clean_reason}" if clean_reason else ""
-
+) -> ProactiveGenerationPrompts | None:
+    """根据决策模式构造主动生成提示词（群人设、用户触发词、独立场景系统指令）。"""
     if decision_type == "UTILITY":
-        if reply_to_message_id:
-            target_speaker = (speaker or "群友").strip() or "群友"
-            target_block = _format_target_context_block(
-                reply_to_message_id,
-                target_speaker,
-                text,
-                parent_id=parent_id,
-                parent_speaker=parent_speaker,
-                parent_text=parent_text,
-                parent_is_bot=parent_is_bot,
-                parent_is_self=parent_is_self,
-            )
-            return (
-                base_prompt,
-                "【系统触发】你的回复将直接作为 Telegram Reply 挂在目标消息下方，请紧扣该目标消息解答，切勿答非所问。\n"
-                f"{target_block}{reason_line}\n"
-                "必要时可调用历史检索或搜索工具核实，简明扼要地给出准确解答（若上述目标消息中使用第一人称“我”，即指代该目标消息的发言人）。",
-            )
-        if speaker and text:
-            fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker}\n原文：{text}")
-            return (
-                base_prompt,
-                f"【系统触发】请针对以下群友提问或讨论简明扼要地解答：\n{fallback_block}{reason_line}",
-            )
-        return (
-            base_prompt,
-            f"【系统触发】群内正在讨论需要解答的问题。{reason_line}\n"
-            "请结合最近群聊上下文，简明扼要地解答群友尚未解决的疑问。",
-        )
-    if decision_type == "BANTER":
-        sys_prompt = f"{base_prompt or ''}\n\n{BANTER_SYSTEM_INSTRUCTION}".strip()
-        user_prompt = _build_banter_user_prompt(
-            speaker,
-            text,
-            sub_type,
-            reply_to_message_id,
+        user_prompt = _build_utility_user_prompt(
+            speaker, text, reply_to_message_id,
             decision_reason=decision_reason,
-            parent_id=parent_id,
-            parent_speaker=parent_speaker,
-            parent_text=parent_text,
-            parent_is_bot=parent_is_bot,
-            parent_is_self=parent_is_self,
+            parent_id=parent_id, parent_speaker=parent_speaker, parent_text=parent_text,
+            parent_is_bot=parent_is_bot, parent_is_self=parent_is_self,
         )
-        return sys_prompt, user_prompt
+        return ProactiveGenerationPrompts(custom_system_prompt=base_prompt, user_prompt=user_prompt)
+    if decision_type == "BANTER":
+        user_prompt = _build_banter_user_prompt(
+            speaker, text, sub_type, reply_to_message_id,
+            decision_reason=decision_reason,
+            parent_id=parent_id, parent_speaker=parent_speaker, parent_text=parent_text,
+            parent_is_bot=parent_is_bot, parent_is_self=parent_is_self,
+        )
+        return ProactiveGenerationPrompts(
+            custom_system_prompt=base_prompt,
+            user_prompt=user_prompt,
+            scene_instruction=BANTER_SYSTEM_INSTRUCTION,
+        )
     return None
 
 
