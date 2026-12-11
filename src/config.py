@@ -1,10 +1,83 @@
 import json
 import os
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import litellm
+from dotenv import dotenv_values
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 已于 0016 迁出 .env 的运行期配置环境变量名（仅用于启动期告警提示，不再读取或导入）
+DEPRECATED_RUNTIME_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "INACTIVE_PROMPT_ADMIN_USERNAME",
+        "REDIS_STREAM_RETENTION_DAYS",
+        "STREAM_PENDING_SWEEP_SECONDS",
+        "LLM_MAX_ITERATIONS",
+        "PROACTIVE_VELOCITY_WINDOW_SECONDS",
+        "PROACTIVE_VELOCITY_MSG_THRESHOLD",
+        "PROACTIVE_VELOCITY_USER_THRESHOLD",
+        "PROACTIVE_UTILITY_DELAY_SECONDS",
+        "PROACTIVE_BANTER_DELAY_SECONDS",
+        "PROACTIVE_DEFAULT_MIN_MESSAGE_GAP",
+        "PROACTIVE_DEFAULT_MAX_DAILY_BANTER",
+        "PROACTIVE_REJECTION_COOLDOWN_SECONDS",
+        "PROACTIVE_GENERATION_FAILURE_COOLDOWN_SECONDS",
+        "PROACTIVE_UTILITY_KEYWORDS_REGEX",
+        "PROACTIVE_STAGE1_SYSTEMONE_ENABLED",
+        "PROACTIVE_STAGE1_SYSTEMONE_URL",
+        "PROACTIVE_STAGE1_SYSTEMONE_API_KEY",
+        "PROACTIVE_STAGE1_SYSTEMONE_MODEL",
+        "PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT",
+        "PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD",
+        "PROACTIVE_STAGE1_CONTEXT_WINDOW",
+        "PROACTIVE_STAGE1_MAX_TEXT_LENGTH",
+        "PROACTIVE_STREAM_MAX_AGE_SECONDS",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_API_BASE",
+        "EMBEDDING_API_KEY",
+        "EMBEDDING_DIMENSIONS",
+        "EMBEDDING_QUERY_INSTRUCTION",
+        "RERANK_ENABLED",
+        "RERANK_MODEL",
+        "RERANK_API_BASE",
+        "RERANK_API_KEY",
+        "WEB_SEARCH_ENABLED",
+        "WEB_SEARCH_PROVIDER",
+        "TAVILY_API_KEY",
+        "WEB_SEARCH_MAX_RESULTS",
+        "WEB_SEARCH_TIMEOUT",
+        "WEB_SEARCH_CONTENT_MAX_LENGTH",
+        "CHUNKER_RECENT_DAYS",
+        "VISION_MAX_DIMENSION",
+        "VISION_JPEG_QUALITY",
+        "VISION_TIMEOUT",
+        "TTS_TIMEOUT",
+        "TTS_DEFAULT_AUTO_MAX_CHARS",
+        "TTS_DEFAULT_EXPLICIT_MAX_CHARS",
+    }
+)
+
+
+def find_deprecated_env_vars(
+    env: Mapping[str, str] | None = None,
+    env_file: str | Path | None = ".env",
+) -> list[str]:
+    """检测当前环境与 .env 中是否仍残留已迁出的旧运行期环境变量名（仅返回键名，不读取敏感值）。"""
+    found: set[str] = set()
+    source_env = os.environ if env is None else env
+    for key, val in source_env.items():
+        if key in DEPRECATED_RUNTIME_ENV_KEYS and str(val).strip():
+            found.add(key)
+    if env_file is not None:
+        path = Path(env_file)
+        if path.is_file():
+            for key, val in dotenv_values(path).items():
+                if key in DEPRECATED_RUNTIME_ENV_KEYS and val is not None and str(val).strip():
+                    found.add(key)
+    return sorted(found)
 
 
 class Settings(BaseSettings):

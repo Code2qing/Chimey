@@ -486,10 +486,11 @@ async def test_chat_proactive_cache_legacy_corrupt_and_bot_election_invalidation
     assert snap.is_active is True
     assert snap.proactive_mode == "utility_only"
     assert snap.velocity_window_seconds == 120
+    assert snap.velocity_msg_threshold == 20
     assert snap.utility_delay_seconds == 60.0
     mock_repo.get_chat.assert_not_awaited()
 
-    # 2. 损坏/空 JSON 触发回源 DB 并覆写修复缓存
+    # 2. 损坏/空 JSON 以及非法数值字段均触发回源 DB 并覆写修复缓存
     await fake_redis.set("tg:chat:-2002:proactive_cfg", "{}")
     db_chat = Chat(
         chat_id=-2002,
@@ -507,6 +508,16 @@ async def test_chat_proactive_cache_legacy_corrupt_and_bot_election_invalidation
     assert recovered.is_active is True
     assert recovered.velocity_window_seconds == 240
     mock_repo.get_chat.assert_awaited_once()
+
+    await fake_redis.set(
+        "tg:chat:-2002:proactive_cfg",
+        json.dumps({"is_active": True, "proactive_enabled": True, "cooldown_utility": "abc"}),
+    )
+    recovered_bad_num = await get_chat_proactive_config(
+        fake_redis, -2002, session_factory=FakeSessionFactory(), chat_repo=mock_repo
+    )
+    assert recovered_bad_num.velocity_window_seconds == 240
+    assert mock_repo.get_chat.await_count == 2
 
     # 3. 竞选新 Bot 持久化后应失效 proactive_cfg 缓存
     await fake_redis.set("tg:chat:-2003:proactive_cfg", json.dumps(legacy_payload))
@@ -571,3 +582,61 @@ async def test_proactive_worker_stage2_aborts_and_invalidates_when_db_chat_disab
     res = await worker._load_execution_context(parsed, cfg, bot_id=1)
     assert res is None
     assert await fake_redis.get(f"tg:chat:{chat_id}:proactive_cfg") is None
+
+
+@pytest.mark.asyncio
+async def test_pr39_review_fixes_deprecated_env_required_str_default_delete_and_error_log(
+    tmp_path, caplog, monkeypatch
+):
+    """覆盖 PR #39 评审修复：废弃 env 检测、阈值 20 对齐、必填 str 拒 '-'、全类型回默认删键与解密失败 error 汇总。"""
+    import logging
+
+    from src.bot.handlers.admin.consts import ADVANCED_CONFIG_ITEMS
+    from src.bot.utils.chat_status import DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD
+    from src.config import find_deprecated_env_vars
+    from src.services.global_config_schema import validate_typed_config_value
+
+    # S2: 阈值 20 常量与文案统一
+    assert DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD == 20
+    assert "默认 20" in ADVANCED_CONFIG_ITEMS["velocity_msgs"][2]
+
+    # S1: 检测环境与 .env 中的废弃运行期变量（忽略空值和有效启动项）
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=abc\nEMBEDDING_API_KEY=sk-old\nTAVILY_API_KEY=\n",
+        encoding="utf-8",
+    )
+    hits = find_deprecated_env_vars(
+        env={"RERANK_ENABLED": "true", "POSTGRES_HOST": "localhost"},
+        env_file=env_file,
+    )
+    assert hits == ["EMBEDDING_API_KEY", "RERANK_ENABLED"]
+
+    # M1: 必填 str 项拒绝 CLEAR_TOKENS ('-', '无', 'none')
+    for token in ("-", "无", "none"):
+        with pytest.raises(GlobalConfigValidationError, match="必填项"):
+            parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_model"], token)
+        with pytest.raises(GlobalConfigValidationError, match="必填项"):
+            validate_typed_config_value(GLOBAL_CONFIG_SPECS["embedding_model"], token)
+
+    # M2: int 写回默认值时自动删 DB 键并移除自定义标记
+    mock_repo = AsyncMock()
+    store = GlobalConfigStore(repo=mock_repo)
+    sf = FakeSessionFactory()
+    await store.set_value(sf, "llm_max_iterations", 6)
+    assert store.is_overridden("llm_max_iterations")
+    await store.set_value(sf, "llm_max_iterations", 3)
+    assert not store.is_overridden("llm_max_iterations")
+    mock_repo.delete_key.assert_awaited_once()
+
+    # M4: 启动预热敏感项解密失败时额外记录 ERROR 汇总
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    mock_repo.get_all.return_value = [
+        SystemConfig(key="embedding_api_key", value="bad-token", is_secret=True),
+    ]
+    with caplog.at_level(logging.ERROR, logger="memoflow.global_config"):
+        await store.load(sf)
+    assert any(
+        r.levelno == logging.ERROR and "embedding_api_key" in r.getMessage()
+        for r in caplog.records
+    )

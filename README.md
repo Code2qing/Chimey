@@ -260,13 +260,15 @@ cp .env.example .env
 ```dotenv
 # Telegram Bot Token (向 @BotFather 申请；单 Bot 配置 TELEGRAM_BOT_TOKEN，多 Bot 可配置逗号分隔的 TELEGRAM_BOT_TOKENS)
 TELEGRAM_BOT_TOKEN=1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ
-# 多 Bot 静态配置 (可选，优先级高于 TELEGRAM_BOT_TOKEN):
+# 多 Bot 静态配置 (可选，启动后亦可在【🤖 机器人管理】在线纳管多 Bot):
 # TELEGRAM_BOT_TOKENS=1234567890:token1,9876543210:token2
 
 # 超级管理员 Telegram User ID (必填，多个以逗号分隔；用于访问控制台与激活群组)
 SUPER_ADMIN_IDS=12345678,87654321
-# 非激活群组被呼叫时提示中展示的管理员联系方式 (可选，如 @admin_username)
-INACTIVE_PROMPT_ADMIN_USERNAME=
+
+# 数据库敏感凭据（LLM/TTS 供应商、Bot Token、全局外部 API Key）的 Fernet 对称加密主密钥 (必填)
+# 生成方式：python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
 
 # PostgreSQL 连接 (确保已安装 pgvector 和 pg_trgm 扩展)
 POSTGRES_USER=postgres
@@ -279,54 +281,20 @@ POSTGRES_DB=memoflow
 REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_PASSWORD=
-REDIS_STREAM_RETENTION_DAYS=3 # Redis Stream 消息保留天数 (XADD MINID 自动清理)
 
-# LLM Agent 推理配置（供应商、模型、能力标签与积分定价统一在超管私聊控制台【🌐 模型与供应商】中动态配置）
-LLM_MAX_ITERATIONS=3
-
-# 模型供应商 API Key 的 Fernet 对称加密密钥 (必填，用于在控制台加密保存供应商 API Key)
-# 生成方式：python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
-LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
-
-# Embedding 向量模型 (默认 Qwen3-Embedding 1024 维)
-EMBEDDING_MODEL=openai/Qwen/Qwen3-Embedding-0.6B
-EMBEDDING_API_BASE=https://api.siliconflow.cn/v1
-EMBEDDING_API_KEY=sk-your-siliconflow-api-key
-EMBEDDING_DIMENSIONS=1024
-# 检索端 Query 指令前缀 (Qwen3-Embedding 推荐添加；无 Instruct 模型如 text-embedding-3-small 可置空)
-EMBEDDING_QUERY_INSTRUCTION="Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
-
-# Rerank 精排模型 (可选，默认按需开启；支持 SiliconFlow / Cohere 及 Cloudflare Workers AI 协议)
-RERANK_ENABLED=true
-RERANK_MODEL=siliconflow/BAAI/bge-reranker-v2-m3
-RERANK_API_BASE=https://api.siliconflow.cn/v1
-RERANK_API_KEY=sk-your-siliconflow-api-key
-
-# 多模态视觉图片压缩与超时配置（视觉模型本身在私聊控制台【🌐 模型与供应商】中绑定）
-VISION_MAX_DIMENSION=1280
-VISION_JPEG_QUALITY=85
-VISION_TIMEOUT=30.0
-
-# 外部网络搜索配置 (Web Search，默认关闭)
-WEB_SEARCH_ENABLED=false
-WEB_SEARCH_PROVIDER=auto # 可选 auto / tavily / duckduckgo
-TAVILY_API_KEY=          # 若使用 Tavily 请配置 API Key
-
-# 主动交互 Stage 1 可选语义兜底（标准 TypeSafe Jev /v1/systemone 协议，可接入官方 Jev、自建 sidecars/vega 或任意兼容服务）
-PROACTIVE_STAGE1_SYSTEMONE_ENABLED=false
-PROACTIVE_STAGE1_SYSTEMONE_URL=http://127.0.0.1:8001/v1/systemone
-PROACTIVE_STAGE1_SYSTEMONE_API_KEY=
-PROACTIVE_STAGE1_SYSTEMONE_MODEL=vega-stage1 # 官方 Jev 或其他同类服务请按实际模型名填写
-PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=5.0
-PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.6
-PROACTIVE_STAGE1_CONTEXT_WINDOW=4
-PROACTIVE_STAGE1_MAX_TEXT_LENGTH=100 # Stage 1 单条消息最大字符数（<=0 表示不限制）
-PROACTIVE_STREAM_MAX_AGE_SECONDS=120.0
+# 可选：Telethon Userbot 旁路全量监听 (默认关闭，需在 my.telegram.org 申请)
+TELETHON_ENABLED=false
+TELETHON_API_ID=
+TELETHON_API_HASH=
+TELETHON_SESSION=memoflow_userbot
+TELETHON_PHONE=
 ```
 
-> ⚠️ **版本升级与首次部署必读（0011 迁移提示）**：
-> - 自 `0011_llm_provider_and_usage` 迁移起，系统彻底移除了 `.env` 中的静态生成式大模型配置（`LLM_MODEL`、`PROACTIVE_LLM_*`、`VISION_*`）。
-> - `0011` 迁移会自动将旧版 `chat_llm_configs` 表中的按群配置无损转换至新的 `llm_providers` / `llm_models` 表（默认积分单价 `0.0`），并将旧默认次数限额 `60` 平滑升级为 `1000.0` 积分；**而此前仅依赖 `.env` 全局环境变量运行的实例，升级后请由超级管理员在机器人私聊发送 `/start` ➔ 进入「🌐 模型与供应商」，添加供应商、模型与积分单价，并点选设置「全局主模型」**。
+> ⚠️ **版本升级与首次部署必读（`0016_system_configs_radar` & `0011` 迁移提示）**：
+> - **自 `0016_system_configs_radar` 起，`.env` 仅保留启动前置基础设施项**：所有运行期全局参数（Embedding/Rerank 模型与密钥、网络搜索与 Tavily Key、主动发言引擎与 System-One、视觉/TTS 超时压缩、未激活群管理员提示、Agent 最大迭代及 Stream/Chunker 流水线参数）均已迁出 `.env`，由超管在私聊控制台 **「⚙️ 全局配置」** 在线维护（PostgreSQL 持久化 + 单进程写透内存缓存，修改即时生效无需重启；敏感 API Key 复用 `LLM_CONFIG_ENCRYPTION_KEY` 做 Fernet 加密）。
+> - **老版本升级不会自动导入旧 `.env` 中的运行期变量**（启动时若检测到旧变量会打印 warning 提醒）：请先执行 `uv run alembic upgrade head`，启动后私聊机器人发送 `/start` ➔ **「⚙️ 全局配置」** 重新填入 `Embedding API Key` 及按需开启 Rerank / 网络搜索 / System-One，并清理 `.env` 中的旧配置项。
+> - **主动发言热度与延迟改为按群配置**：热度窗口（默认 120s）、消息数门槛（默认 20 条）、参与人数门槛（默认 3 人）、实用/幽默迟滞延迟（默认 60s / 10s）均已下沉至群组 **「📣 主动讨论中心」**（接入 Redis 缓存 `tg:chat:{chat_id}:proactive_cfg`，单群独立生效）。
+> - **生成式 LLM 模型（0011 迁移）**：供应商、模型与积分单价统一在 **「🌐 模型与供应商」** 配置并设置「全局主模型」。
 
 #### 3. Telegram 机器人前置设置 (非常重要)
 

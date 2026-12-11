@@ -7,7 +7,7 @@ import litellm
 from src.bot.dispatcher import create_dispatcher
 from src.bot.manager import bot_manager
 from src.bot.middlewares.logging import setup_event_logger
-from src.config import settings
+from src.config import find_deprecated_env_vars, settings
 from src.db.redis import close_redis_client, get_redis_client
 from src.db.session import async_session_factory, close_db_engine, init_db
 from src.services.global_config import global_config_store
@@ -28,6 +28,16 @@ logger = logging.getLogger("memoflow")
 async def main() -> None:
     tokens = settings.get_bot_tokens()
     logger.info("Starting Memoflow system...")
+
+    # 启动期检测 .env / 环境中残留的已废弃运行期环境变量并告警（不自动导入）
+    deprecated_envs = find_deprecated_env_vars()
+    if deprecated_envs:
+        logger.warning(
+            "检测到 %d 个已废弃的运行期环境变量 (%s)：当前版本已不再从 .env 读取这些项，"
+            "请前往超管私聊控制台【⚙️ 全局配置】或群组【📣 主动讨论中心】设置并清理 .env。",
+            len(deprecated_envs),
+            ", ".join(deprecated_envs),
+        )
 
     # 按群 LLM 的 API Key 加密密钥预检：缺失/非法只告警，不影响正常问答
     enc_key_issue = check_encryption_key()

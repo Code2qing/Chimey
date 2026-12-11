@@ -5,6 +5,13 @@ from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.bot.utils.chat_status import (
+    DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS,
+    DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS,
+    DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD,
+    DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD,
+    DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS,
+)
 from src.services.billing import format_limit_amount
 from src.services.persona import format_prompt_preview, resolve_chat_persona
 
@@ -175,11 +182,21 @@ def _render_proactive_center_text(
     status_line = f"🟢 已开启（{mode_label}）" if chat.proactive_enabled else "🔴 已关闭"
     safe_title = html.escape(chat.title or "未知群组")
     safe_quiet = html.escape(str(chat.proactive_quiet_hours or "未设置"))
-    v_win = getattr(chat, "proactive_velocity_window_seconds", 120)
-    v_msgs = getattr(chat, "proactive_velocity_msg_threshold", 8)
-    v_users = getattr(chat, "proactive_velocity_user_threshold", 3)
-    u_delay = _format_num_compact(getattr(chat, "proactive_utility_delay_seconds", 60.0))
-    b_delay = _format_num_compact(getattr(chat, "proactive_banter_delay_seconds", 10.0))
+    v_win = getattr(
+        chat, "proactive_velocity_window_seconds", DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS
+    )
+    v_msgs = getattr(
+        chat, "proactive_velocity_msg_threshold", DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD
+    )
+    v_users = getattr(
+        chat, "proactive_velocity_user_threshold", DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD
+    )
+    u_delay = _format_num_compact(
+        getattr(chat, "proactive_utility_delay_seconds", DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS)
+    )
+    b_delay = _format_num_compact(
+        getattr(chat, "proactive_banter_delay_seconds", DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS)
+    )
     lines = [
         f"📣 <b>主动讨论中心</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n",
         f"- <b>当前状态</b>：{status_line}",

@@ -94,6 +94,7 @@ class GlobalConfigStore:
 
             values: dict[str, Any] = {}
             overridden: set[str] = set()
+            secret_failures: list[str] = []
             for row in rows:
                 spec = GLOBAL_CONFIG_SPECS.get(row.key)
                 if spec is None:
@@ -101,12 +102,23 @@ class GlobalConfigStore:
                 try:
                     values[row.key] = _decode_db_row(spec, row.value, row.is_secret)
                     overridden.add(row.key)
-                except (SecretKeyConfigError, SecretDecryptError, GlobalConfigValidationError) as exc:
-                    logger.warning("全局配置 %s 加载失败，回退至默认值：%s", row.key, exc)
+                except (SecretKeyConfigError, SecretDecryptError) as exc:
+                    logger.warning("全局配置 %s 解密失败，回退至默认值：%s", row.key, exc)
+                    if spec.is_secret or row.is_secret:
+                        secret_failures.append(row.key)
+                except GlobalConfigValidationError as exc:
+                    logger.warning("全局配置 %s 校验失败，回退至默认值：%s", row.key, exc)
 
             self._snapshot = GlobalConfigSnapshot(**values)
             self._overridden_keys = frozenset(overridden)
             self._loaded = True
+            if secret_failures:
+                logger.error(
+                    "全局配置预热发现 %d 个敏感凭据解密失败 (%s)，已回退默认空值；"
+                    "请检查 .env 中的 LLM_CONFIG_ENCRYPTION_KEY 并在超管私聊控制台【⚙️ 全局配置】核对！",
+                    len(secret_failures),
+                    ", ".join(secret_failures),
+                )
             logger.info("全局运行期配置内存缓存已预热（已自定义 %d 项）", len(overridden))
             return self._snapshot
 
@@ -116,8 +128,8 @@ class GlobalConfigStore:
         spec: ConfigSpec,
         validated: Any,
     ) -> GlobalConfigSnapshot:
-        """在持有写锁前提下持久化并原子刷新内存快照；bool/choice 回到默认值时自动删除覆盖键。"""
-        if spec.value_type in ("bool", "choice") and validated == spec.default:
+        """在持有写锁前提下持久化并原子刷新内存快照；写回默认值时自动删除覆盖键保持展示整洁。"""
+        if validated == spec.default:
             async with session_factory.begin() as session:
                 await self._repo.delete_key(session, spec.key)
             self._snapshot = replace(self._snapshot, **{spec.key: spec.default})
