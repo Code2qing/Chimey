@@ -133,7 +133,7 @@ async def test_stream_evaluator_banter_hot_velocity_debounce(fake_redis):
     await evaluator.setup_group()
     now_iso = datetime.now(UTC).isoformat()
 
-    for i in range(1, 9):
+    for i in range(1, 21):
         payload = _stream_msg(chat_id=chat_id, message_id=i)
         payload.update({"user_id": str(200 + (i % 3)), "text": f"哈哈太离谱了{i}", "created_at": now_iso})
         await fake_redis.xadd("tg:stream:messages", payload)
@@ -141,7 +141,7 @@ async def test_stream_evaluator_banter_hot_velocity_debounce(fake_redis):
     with patch("src.bot.utils.chat_status.default_chat_repo.get_chat", new_callable=AsyncMock, return_value=chat):
         assert await evaluator.consume_once() == 1
         assert await state_mgr.is_pending(chat_id, "banter") is True
-        extra = _stream_msg(chat_id=chat_id, message_id=9)
+        extra = _stream_msg(chat_id=chat_id, message_id=21)
         extra.update({"user_id": "299", "text": "笑死我了真有你的", "created_at": now_iso})
         await fake_redis.xadd("tg:stream:messages", extra)
         assert await evaluator.consume_once() == 0

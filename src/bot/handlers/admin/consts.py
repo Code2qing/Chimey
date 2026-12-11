@@ -46,7 +46,7 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
     "velocity_msgs": (
         "proactive_velocity_msg_threshold",
         "热度消息数",
-        "请输入触发热聊的最少消息条数（整数，至少 1，默认 8）",
+        "请输入触发热聊的最少消息条数（整数，至少 1，默认 20）",
     ),
     "velocity_users": (
         "proactive_velocity_user_threshold",

@@ -163,8 +163,12 @@ def _parse_string_value(spec: ConfigSpec, raw: str, stripped: str) -> Any:
         return raw.replace("\\n", "\n")
     if spec.value_type == "optional_str":
         return None if (not stripped or stripped in CLEAR_TOKENS) else stripped
-    if stripped in CLEAR_TOKENS and spec.allow_empty_str:
-        return ""
+    if stripped in CLEAR_TOKENS:
+        if spec.allow_empty_str:
+            return ""
+        raise GlobalConfigValidationError(
+            f"{spec.label}为必填项，不可清空；如需恢复默认请点击「恢复默认值」"
+        )
     if not stripped and not spec.allow_empty_str:
         raise GlobalConfigValidationError(f"{spec.label}不能为空")
     return stripped
@@ -225,8 +229,13 @@ def validate_typed_config_value(spec: ConfigSpec, value: Any) -> Any:
     if vt == "multiline_str":
         return value
     cleaned = value.strip()
-    if not cleaned and not spec.allow_empty_str and vt == "str":
-        raise GlobalConfigValidationError(f"{spec.label}不能为空")
+    if vt == "str" and not spec.allow_empty_str:
+        if not cleaned:
+            raise GlobalConfigValidationError(f"{spec.label}不能为空")
+        if cleaned in CLEAR_TOKENS:
+            raise GlobalConfigValidationError(
+                f"{spec.label}为必填项，不可清空；如需恢复默认请点击「恢复默认值」"
+            )
     return cleaned if cleaned or vt != "optional_str" else None
 
 

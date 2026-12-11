@@ -195,7 +195,7 @@ async def test_radar_mode_and_track_filtering(mock_state):
     radar = ProactiveRadar(mock_state, system_one_client=sys_one)
 
     # utility_only 模式下不触发 hot_velocity
-    mock_state.get_recent_velocity_stats.return_value = (12, 5)
+    mock_state.get_recent_velocity_stats.return_value = (22, 5)
     res = await radar.scan(
         chat_id=1,
         message_id=301,
