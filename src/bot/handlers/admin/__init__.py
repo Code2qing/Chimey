@@ -32,5 +32,6 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     personas,
     prompt,
     timezone,
+    global_config,
     proxy,
 )

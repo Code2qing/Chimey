@@ -3,7 +3,7 @@ import logging
 
 from ddgs import DDGS
 
-from src.config import settings
+from src.services.global_config import get_global_config
 from src.services.tools.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
 
 logger = logging.getLogger("memoflow.tools.web_search.duckduckgo")
@@ -16,11 +16,16 @@ class DuckDuckGoSearchProvider(BaseSearchProvider):
 
     def __init__(
         self,
-        timeout: float = 8.0,
-        max_content_length: int = 500,
+        timeout: float | None = None,
+        max_content_length: int | None = None,
     ):
-        self.timeout = timeout or settings.WEB_SEARCH_TIMEOUT
-        self.max_content_length = max_content_length or settings.WEB_SEARCH_CONTENT_MAX_LENGTH
+        cfg = get_global_config()
+        self.timeout = timeout if timeout is not None else cfg.web_search_timeout
+        self.max_content_length = (
+            max_content_length
+            if max_content_length is not None
+            else cfg.web_search_content_max_length
+        )
 
     def _sync_search(self, query: str, max_results: int) -> list[dict]:
         with DDGS(timeout=self.timeout) as ddgs:

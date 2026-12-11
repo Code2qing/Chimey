@@ -6,56 +6,121 @@ from typing import Any
 
 import redis.asyncio as aioredis
 
-from src.config import settings
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory, async_session_factory
 
 logger = logging.getLogger("memoflow.chat_status")
 
 CHAT_CACHE_TTL_SECONDS = 3600
+DEFAULT_PROACTIVE_COOLDOWN_UTILITY = 1800
+DEFAULT_PROACTIVE_COOLDOWN_BANTER = 7200
+DEFAULT_PROACTIVE_MIN_MESSAGE_GAP = 20
+DEFAULT_PROACTIVE_MAX_DAILY_BANTER = 3
+DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS = 120
+DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD = 8
+DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD = 3
+DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS = 60.0
+DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS = 10.0
+
+
+def _coerce_int(raw: Any, default: int) -> int:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_float(raw: Any, default: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass(slots=True)
 class ChatProactiveSnapshot:
-    """群主动讨论配置快照（用于 Stage 0 Redis 缓存预检，避免每条群消息查 DB）。"""
+    """群主动讨论配置快照（用于 Stage 0/1/2 Redis 缓存预检与按群频控，避免每条群消息查 DB）。"""
 
     is_active: bool = False
     proactive_enabled: bool = False
     proactive_mode: str = "all"
-    cooldown_utility: int = 1800
-    cooldown_banter: int = 7200
-    min_message_gap: int = settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
-    max_daily_banter: int = settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER
+    cooldown_utility: int = DEFAULT_PROACTIVE_COOLDOWN_UTILITY
+    cooldown_banter: int = DEFAULT_PROACTIVE_COOLDOWN_BANTER
+    min_message_gap: int = DEFAULT_PROACTIVE_MIN_MESSAGE_GAP
+    max_daily_banter: int = DEFAULT_PROACTIVE_MAX_DAILY_BANTER
+    velocity_window_seconds: int = DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS
+    velocity_msg_threshold: int = DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD
+    velocity_user_threshold: int = DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD
+    utility_delay_seconds: float = DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS
+    banter_delay_seconds: float = DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS
     quiet_hours: str | None = "01:00-08:00"
     timezone: str = "Asia/Shanghai"
     bot_id: int | None = None
+
+    @classmethod
+    def _from_getter(cls, get_val: Callable[[str], Any], *, is_active: bool, proactive_enabled: bool) -> "ChatProactiveSnapshot":
+        raw_bot = get_val("bot_id")
+        bot_id = raw_bot if isinstance(raw_bot, int) and not isinstance(raw_bot, bool) else None
+        raw_quiet = get_val("quiet_hours")
+        quiet_hours = raw_quiet if isinstance(raw_quiet, str) else None
+        return cls(
+            is_active=is_active,
+            proactive_enabled=proactive_enabled,
+            proactive_mode=str(get_val("proactive_mode") or "all"),
+            cooldown_utility=_coerce_int(get_val("cooldown_utility"), DEFAULT_PROACTIVE_COOLDOWN_UTILITY),
+            cooldown_banter=_coerce_int(get_val("cooldown_banter"), DEFAULT_PROACTIVE_COOLDOWN_BANTER),
+            min_message_gap=_coerce_int(get_val("min_message_gap"), DEFAULT_PROACTIVE_MIN_MESSAGE_GAP),
+            max_daily_banter=_coerce_int(get_val("max_daily_banter"), DEFAULT_PROACTIVE_MAX_DAILY_BANTER),
+            velocity_window_seconds=_coerce_int(get_val("velocity_window_seconds"), DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS),
+            velocity_msg_threshold=_coerce_int(get_val("velocity_msg_threshold"), DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD),
+            velocity_user_threshold=_coerce_int(get_val("velocity_user_threshold"), DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD),
+            utility_delay_seconds=_coerce_float(get_val("utility_delay_seconds"), DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS),
+            banter_delay_seconds=_coerce_float(get_val("banter_delay_seconds"), DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS),
+            quiet_hours=quiet_hours,
+            timezone=str(get_val("timezone") or "Asia/Shanghai"),
+            bot_id=bot_id,
+        )
 
     @classmethod
     def from_chat(cls, chat: Any) -> "ChatProactiveSnapshot":
         """从 ORM Chat 提取标量配置快照。"""
         if chat is None:
             return cls()
-        raw_cd_util = getattr(chat, "proactive_cooldown_utility", None)
-        raw_cd_banter = getattr(chat, "proactive_cooldown_banter", None)
-        raw_gap = getattr(chat, "proactive_min_message_gap", None)
-        raw_banter = getattr(chat, "proactive_max_daily_banter", None)
-        return cls(
+        attr_map = {
+            "cooldown_utility": "proactive_cooldown_utility",
+            "cooldown_banter": "proactive_cooldown_banter",
+            "min_message_gap": "proactive_min_message_gap",
+            "max_daily_banter": "proactive_max_daily_banter",
+            "velocity_window_seconds": "proactive_velocity_window_seconds",
+            "velocity_msg_threshold": "proactive_velocity_msg_threshold",
+            "velocity_user_threshold": "proactive_velocity_user_threshold",
+            "utility_delay_seconds": "proactive_utility_delay_seconds",
+            "banter_delay_seconds": "proactive_banter_delay_seconds",
+            "quiet_hours": "proactive_quiet_hours",
+        }
+        return cls._from_getter(
+            lambda key: getattr(chat, attr_map.get(key, key), None),
             is_active=bool(getattr(chat, "is_active", False)),
             proactive_enabled=bool(getattr(chat, "proactive_enabled", False)),
-            proactive_mode=getattr(chat, "proactive_mode", None) or "all",
-            cooldown_utility=int(raw_cd_util) if raw_cd_util is not None else 1800,
-            cooldown_banter=int(raw_cd_banter) if raw_cd_banter is not None else 7200,
-            min_message_gap=(
-                int(raw_gap) if raw_gap is not None else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP
-            ),
-            max_daily_banter=(
-                int(raw_banter)
-                if raw_banter is not None
-                else settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER
-            ),
-            quiet_hours=getattr(chat, "proactive_quiet_hours", None),
-            timezone=getattr(chat, "timezone", None) or "Asia/Shanghai",
-            bot_id=getattr(chat, "bot_id", None),
+        )
+
+    @classmethod
+    def from_cached_dict(cls, raw: Any) -> "ChatProactiveSnapshot | None":
+        """防御性反序列化 Redis 缓存字典：缺少关键布尔字段或类型损坏时返回 None 触发 DB 回源。"""
+        if not isinstance(raw, dict):
+            return None
+        if not isinstance(raw.get("is_active"), bool) or not isinstance(
+            raw.get("proactive_enabled"), bool
+        ):
+            return None
+        return cls._from_getter(
+            raw.get,
+            is_active=raw["is_active"],
+            proactive_enabled=raw["proactive_enabled"],
         )
 
 
@@ -218,19 +283,22 @@ async def get_chat_proactive_config(
     redis_client: aioredis.Redis,
     chat_id: int,
     session_factory: SessionFactory | None = None,
+    chat_repo: Any = default_chat_repo,
 ) -> ChatProactiveSnapshot:
     """获取群主动交互配置快照（优先读 Redis 缓存，未命中回源 DB 并回填）。"""
     cache_key = f"tg:chat:{chat_id}:proactive_cfg"
     cached = await _read_redis_str(redis_client, cache_key)
     if cached:
         try:
-            return ChatProactiveSnapshot(**json.loads(cached))
+            snap = ChatProactiveSnapshot.from_cached_dict(json.loads(cached))
+            if snap is not None:
+                return snap
         except Exception:
             pass
     factory = session_factory or async_session_factory
     try:
         async with factory() as session:
-            chat = await default_chat_repo.get_chat(session, chat_id)
+            chat = await chat_repo.get_chat(session, chat_id)
     except Exception:
         chat = None
     if chat is not None:
@@ -366,6 +434,7 @@ async def _elect_bot_via_redis(
         )
         if won:
             await _persist_chat_bot_id(chat_id, current_bot_id, title, session_factory)
+            await invalidate_chat_proactive_config(redis_client, chat_id)
             return current_bot_id
         winner = await _read_redis_str(redis_client, cache_key)
         if winner and winner.isdigit():

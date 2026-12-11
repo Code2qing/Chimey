@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.vega_dataset_labeler import export_splits, label_candidates  # noqa: E402
 from scripts.vega_dataset_sampler import sample_candidates  # noqa: E402
-from src.db.session import close_db_engine  # noqa: E402
+from src.db.session import async_session_factory, close_db_engine  # noqa: E402
+from src.services.global_config import global_config_store  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -74,6 +75,10 @@ def _build_parser() -> argparse.ArgumentParser:
 async def _run(args: argparse.Namespace) -> None:
     try:
         if args.mode in ("sample", "all"):
+            try:
+                await global_config_store.load(async_session_factory)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("预热全局配置失败，使用默认值抽样: %s", exc)
             await sample_candidates(args)
         if args.mode in ("label", "all"):
             await label_candidates(args)

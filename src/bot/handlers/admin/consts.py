@@ -38,6 +38,31 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
         "每日幽默上限",
         "请输入每日幽默插话上限次数（整数，如 3）",
     ),
+    "velocity_window": (
+        "proactive_velocity_window_seconds",
+        "热度窗口",
+        "请输入热度统计滑动窗口秒数（整数，至少 10，默认 120）",
+    ),
+    "velocity_msgs": (
+        "proactive_velocity_msg_threshold",
+        "热度消息数",
+        "请输入触发热聊的最少消息条数（整数，至少 1，默认 8）",
+    ),
+    "velocity_users": (
+        "proactive_velocity_user_threshold",
+        "热度人数",
+        "请输入触发热聊的最少发言人数（整数，至少 1，默认 3）",
+    ),
+    "utility_delay": (
+        "proactive_utility_delay_seconds",
+        "实用延迟",
+        "请输入实用求助迟滞等待秒数（非负数字，默认 60）",
+    ),
+    "banter_delay": (
+        "proactive_banter_delay_seconds",
+        "幽默延迟",
+        "请输入幽默插话迟滞等待秒数（非负数字，默认 10）",
+    ),
     "quiet_hours": (
         "proactive_quiet_hours",
         "免打扰时段",

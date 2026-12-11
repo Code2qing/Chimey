@@ -3,7 +3,7 @@ import re
 
 import litellm
 
-from src.config import settings
+from src.services.global_config import get_global_config
 from src.services.llm_types import normalize_model_name
 
 
@@ -23,21 +23,54 @@ class EmbeddingService:
 
     def __init__(
         self,
-        model: str = settings.EMBEDDING_MODEL,
-        api_base: str = settings.EMBEDDING_API_BASE,
-        api_key: str = settings.EMBEDDING_API_KEY,
-        dimensions: int = settings.EMBEDDING_DIMENSIONS,
-        query_instruction: str = settings.EMBEDDING_QUERY_INSTRUCTION,
+        model: str | None = None,
+        api_base: str | None = None,
+        api_key: str | None = None,
+        dimensions: int = 1024,
+        query_instruction: str | None = None,
         batch_size: int = 32,
         max_retries: int = 3,
     ):
-        self.model = normalize_model_name(model, api_base)
-        self.api_base = api_base
-        self.api_key = api_key
+        self._model_override = model
+        self._api_base_override = api_base
+        self._api_key_override = api_key
         self.dimensions = dimensions
-        self.query_instruction = query_instruction
+        self._query_instruction_override = query_instruction
         self.batch_size = batch_size
         self.max_retries = max_retries
+
+    @property
+    def api_base(self) -> str:
+        return (
+            self._api_base_override
+            if self._api_base_override is not None
+            else get_global_config().embedding_api_base
+        )
+
+    @property
+    def model(self) -> str:
+        raw_model = (
+            self._model_override
+            if self._model_override is not None
+            else get_global_config().embedding_model
+        )
+        return normalize_model_name(raw_model, self.api_base)
+
+    @property
+    def api_key(self) -> str:
+        return (
+            self._api_key_override
+            if self._api_key_override is not None
+            else get_global_config().embedding_api_key
+        )
+
+    @property
+    def query_instruction(self) -> str:
+        return (
+            self._query_instruction_override
+            if self._query_instruction_override is not None
+            else get_global_config().embedding_query_instruction
+        )
 
     def format_query_text(self, query: str, instruction: str | None = None) -> str:
         """针对非对称检索模型（如 Qwen3-Embedding、BGE）在 Query 端添加前缀指令。
@@ -91,6 +124,8 @@ class EmbeddingService:
                 # response.data 是一个列表，按 index 排序
                 data = sorted(response.data, key=lambda x: x.get("index", 0))
                 return [item["embedding"] for item in data]
+            except litellm.AuthenticationError:
+                raise
             except Exception as e:
                 last_exception = e
                 if attempt == self.max_retries - 1:

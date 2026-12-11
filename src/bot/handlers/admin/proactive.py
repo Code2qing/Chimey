@@ -1,6 +1,7 @@
 """主动讨论配置：统一中心面板、开关、介入模式、参数配置与负反馈重置。"""
 
 import html
+import math
 
 import redis.asyncio as aioredis
 from aiogram import F
@@ -222,19 +223,21 @@ def _parse_config_value(key: str, raw: str):
     """解析高级配置或流控输入值；返回 (ok, 值或错误信息)。"""
     raw = raw.strip()
     if key == "quiet_hours":
-        if raw in ("无", "none", "None", "NONE", ""):
+        if raw in ("-", "无", "none", "None", "NONE", ""):
             return True, None
         if QUIET_HOURS_RE.match(raw):
             return True, raw
         return False, "格式错误，应为 HH:MM-HH:MM（如 01:00-08:00）或发送 “无” 清除"
-    if key == "daily_limit":
+    if key in ("daily_limit", "utility_delay", "banter_delay"):
         try:
             f_val = float(raw)
         except ValueError:
             return False, "请输入非负数字"
-        if f_val < 0:
+        if not math.isfinite(f_val) or f_val < 0:
             return False, "请输入非负数字"
-        return True, int(f_val) if f_val.is_integer() else f_val
+        if key == "daily_limit":
+            return True, int(f_val) if f_val.is_integer() else f_val
+        return True, f_val
     try:
         val = int(raw)
     except ValueError:
@@ -244,8 +247,32 @@ def _parse_config_value(key: str, raw: str):
     return True, val
 
 
+_PROACTIVE_UPPER_BOUNDS: dict[str, int | float] = {
+    "cooldown_utility": 86400 * 7,
+    "cooldown_banter": 86400 * 7,
+    "min_message_gap": 100000,
+    "max_daily_banter": 1000,
+    "velocity_window": 86400,
+    "velocity_msgs": 10000,
+    "velocity_users": 10000,
+    "utility_delay": 3600.0,
+    "banter_delay": 3600.0,
+}
+
+
 def _validate_flow_bounds(scope: str, key: str, parsed, items: dict) -> str | None:
-    """校验问答流控下界约束；通过返回 None，失败返回错误文案。"""
+    """校验问答流控与主动雷达上下界约束；通过返回 None，失败返回错误文案。"""
+    if scope == "proactive":
+        if key == "velocity_window" and parsed < 10:
+            return "热度窗口至少为 10 秒"
+        if key in ("velocity_msgs", "velocity_users") and parsed < 1:
+            _, item_label, _ = items[key]
+            return f"{item_label}至少为 1"
+        max_bound = _PROACTIVE_UPPER_BOUNDS.get(key)
+        if max_bound is not None and isinstance(parsed, (int, float)) and parsed > max_bound:
+            _, item_label, _ = items[key]
+            return f"{item_label}不能超过 {max_bound}"
+        return None
     if scope != "agent_flow" or parsed >= 1:
         return None
     if key == "max_concurrency":

@@ -86,6 +86,7 @@ class ProactiveStateManager:
         user_id: int,
         is_bot: bool = False,
         timestamp: float | None = None,
+        velocity_window_seconds: int = 120,
     ) -> int:
         """记录群内新消息：更新热度滑动窗口 (ZSet) 并累加自上次发言以来的消息计数器 (仅统计真人消息)"""
         counter_key = f"tg:proactive:msg_counter:{chat_id}"
@@ -99,12 +100,13 @@ class ProactiveStateManager:
 
         # 成员格式: "{message_id}:{user_id}" 方便后续解析独立用户数
         member = f"{message_id}:{user_id}"
+        retention_seconds = max(300, int(velocity_window_seconds))
 
         pipe = self.redis.pipeline()
         pipe.zadd(velocity_key, {member: ts})
-        # 清理 5 分钟前过期的热度数据
-        pipe.zremrangebyscore(velocity_key, "-inf", ts - 300)
-        pipe.expire(velocity_key, 360)
+        # 动态按群热度窗口保留足够的历史数据（至少保留 5 分钟）
+        pipe.zremrangebyscore(velocity_key, "-inf", ts - retention_seconds)
+        pipe.expire(velocity_key, retention_seconds + 60)
         pipe.incr(counter_key)
         pipe.expire(counter_key, 86400 * 2)
         results = await pipe.execute()
@@ -363,6 +365,9 @@ class ProactiveStateManager:
     ) -> None:
         """意图决策被拒绝或判定保持沉默后，设置短时退避冷静期，避免热聊时不适合介入时频繁空转调用 LLM"""
         rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        if cooldown_seconds <= 0:
+            await self.redis.delete(rejection_key)
+            return
         await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
         logger.info(
             "群组 %s 轨道 %s 意图决策未通过，已设置被拒退避冷静期 %ds (key: %s)",
@@ -378,6 +383,9 @@ class ProactiveStateManager:
         """主 LLM 生成异常后设置退避：与被拒退避共用同一拦截键（资格检查在任务执行前据此拦截），
         避免上游故障/限流期间每次触发都空烧打分与生成调用"""
         rejection_key = f"tg:proactive:rejection:{chat_id}:{track}"
+        if cooldown_seconds <= 0:
+            await self.redis.delete(rejection_key)
+            return
         await self.redis.set(rejection_key, "1", ex=cooldown_seconds)
         logger.info(
             "群组 %s 轨道 %s 主 LLM 生成失败，已设置失败退避冷静期 %ds (key: %s)",

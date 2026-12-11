@@ -21,7 +21,24 @@ _ADV_UNITS = {
     "cooldown_banter": "s",
     "min_message_gap": "条",
     "max_daily_banter": "次",
+    "velocity_window": "s",
+    "velocity_msgs": "条",
+    "velocity_users": "人",
+    "utility_delay": "s",
+    "banter_delay": "s",
 }
+
+
+def _format_num_compact(val: Any) -> str:
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val)
+
+
+def _format_window_label(seconds: int) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"近 {seconds // 60} 分钟"
+    return f"近 {seconds} 秒"
 
 
 def _normalize_bot_id(chat: Any) -> int | None:
@@ -158,11 +175,18 @@ def _render_proactive_center_text(
     status_line = f"🟢 已开启（{mode_label}）" if chat.proactive_enabled else "🔴 已关闭"
     safe_title = html.escape(chat.title or "未知群组")
     safe_quiet = html.escape(str(chat.proactive_quiet_hours or "未设置"))
+    v_win = getattr(chat, "proactive_velocity_window_seconds", 120)
+    v_msgs = getattr(chat, "proactive_velocity_msg_threshold", 8)
+    v_users = getattr(chat, "proactive_velocity_user_threshold", 3)
+    u_delay = _format_num_compact(getattr(chat, "proactive_utility_delay_seconds", 60.0))
+    b_delay = _format_num_compact(getattr(chat, "proactive_banter_delay_seconds", 10.0))
     lines = [
         f"📣 <b>主动讨论中心</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n",
         f"- <b>当前状态</b>：{status_line}",
         f"- <b>冷却时间</b>：实用 <code>{chat.proactive_cooldown_utility}s</code> ｜ 幽默 <code>{chat.proactive_cooldown_banter}s</code>",
         f"- <b>触发门槛</b>：间隔 ≥ <code>{chat.proactive_min_message_gap}</code> 条 ｜ 幽默上限 <code>{chat.proactive_max_daily_banter}</code> 次/天",
+        f"- <b>热度雷达</b>：窗口 <code>{v_win}s</code> ｜ 消息 ≥ <code>{v_msgs}</code> 条 ｜ 人数 ≥ <code>{v_users}</code> 人",
+        f"- <b>迟滞延迟</b>：实用 <code>{u_delay}s</code> ｜ 幽默 <code>{b_delay}s</code>",
         f"- <b>免打扰时段</b>：<code>{safe_quiet}</code>",
         f"- <b>累计负反馈</b>：<code>{chat.proactive_negative_feedback_count}</code> 次",
     ]
@@ -170,13 +194,14 @@ def _render_proactive_center_text(
         u_stat = f"⏳冷却中({runtime_stats['remain_u']}s)" if runtime_stats["in_cd_u"] else "✅就绪"
         b_stat = f"⏳冷却中({runtime_stats['remain_b']}s)" if runtime_stats["in_cd_b"] else "✅就绪"
         penalty_str = "⚠️ 惩罚静默中" if runtime_stats["is_penalty"] else "正常"
+        win_sec = int(runtime_stats.get("velocity_window") or v_win or 120)
         lines.extend(
             [
                 "",
                 "📈 <b>实时活跃度指标</b>：",
                 f"- 冷却状态：实用 {u_stat} ｜ 幽默 {b_stat}",
                 f"- 距上次发言：<code>{runtime_stats['msg_counter']}/{chat.proactive_min_message_gap}</code> 条 ｜ 惩罚：{penalty_str}",
-                f"- 近 2 分钟热度：<code>{runtime_stats['v_msgs']}</code> 条消息 / <code>{runtime_stats['v_users']}</code> 位群友",
+                f"- {_format_window_label(win_sec)}热度：<code>{runtime_stats['v_msgs']}</code> 条消息 / <code>{runtime_stats['v_users']}</code> 位群友",
             ]
         )
     lines.append("\n点击下方参数按钮可修改数值，发送 /cancel 可取消输入。")
@@ -185,16 +210,16 @@ def _render_proactive_center_text(
 
 def _format_adv_btn_text(key: str, label: str, current: Any) -> str:
     if key == "quiet_hours":
-        return f"🌙 {label}：{current or '未设置'}"
+        return f"🌙 免打扰：{current or '未设置'}"
     unit = _ADV_UNITS.get(key, "")
-    val = f"{current}{unit}" if current is not None else "未设置"
+    val = f"{_format_num_compact(current)}{unit}" if current is not None else "未设置"
     return f"{label}：{val}"
 
 
 def _build_proactive_center_keyboard(
     chat: Any, is_penalty: bool = False
 ) -> InlineKeyboardMarkup:
-    """构建「📣 主动讨论中心」条件渲染与两列参数键盘。"""
+    """构建「📣 主动讨论中心」条件渲染与两列 5 行平铺参数键盘。"""
     cid = chat.chat_id
     toggle_text = "📣 状态：🟢 已开启" if chat.proactive_enabled else "📣 状态：🔴 已关闭"
     rows: list[list[InlineKeyboardButton]] = [
@@ -219,26 +244,19 @@ def _build_proactive_center_keyboard(
             callback_data=f"adm:cfg:{cid}:{key}",
         )
         for key, (db_field, label, _hint) in ADVANCED_CONFIG_ITEMS.items()
-        if key != "quiet_hours"
     ]
     rows.extend(_grid_buttons(adv_btns, cols=2))
 
-    quiet_val = getattr(chat, ADVANCED_CONFIG_ITEMS["quiet_hours"][0], None)
-    last_param_row = [
-        InlineKeyboardButton(
-            text=_format_adv_btn_text("quiet_hours", "免打扰", quiet_val),
-            callback_data=f"adm:cfg:{cid}:quiet_hours",
-        )
-    ]
     neg_count = getattr(chat, "proactive_negative_feedback_count", 0) or 0
     if neg_count > 0 or is_penalty:
-        last_param_row.append(
-            InlineKeyboardButton(
-                text=f"🧹 重置负反馈 ({neg_count})",
-                callback_data=f"adm:reset_neg:{cid}",
-            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"🧹 重置负反馈 ({neg_count})",
+                    callback_data=f"adm:reset_neg:{cid}",
+                )
+            ]
         )
-    rows.append(last_param_row)
     rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{cid}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

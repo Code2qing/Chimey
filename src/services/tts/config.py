@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.config import settings
 from src.db.models import Chat, ChatTTSConfig, PersonaPreset, TTSVoice
 from src.db.repositories.tts import TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
@@ -22,6 +21,9 @@ from src.services.tts.types import (
 )
 
 logger = logging.getLogger("memoflow.tts.config")
+
+DEFAULT_TTS_AUTO_MAX_CHARS = 80
+DEFAULT_TTS_EXPLICIT_MAX_CHARS = 300
 
 MAX_PROVIDER_NAME_LEN = 64
 MAX_API_BASE_LEN = 256
@@ -142,12 +144,12 @@ def resolve_effective_thresholds(
     g_auto = (
         global_cfg.auto_max_chars
         if global_cfg is not None and global_cfg.auto_max_chars is not None
-        else settings.TTS_DEFAULT_AUTO_MAX_CHARS
+        else DEFAULT_TTS_AUTO_MAX_CHARS
     )
     g_explicit = (
         global_cfg.explicit_max_chars
         if global_cfg is not None and global_cfg.explicit_max_chars is not None
-        else settings.TTS_DEFAULT_EXPLICIT_MAX_CHARS
+        else DEFAULT_TTS_EXPLICIT_MAX_CHARS
     )
     eff_auto = (
         chat_cfg.auto_max_chars
@@ -228,8 +230,8 @@ def resolve_voice_for_preview(voice: TTSVoice) -> ResolvedTTSConfig:
     return build_resolved_tts_config(
         voice=voice,
         voice_source="preview",
-        auto_max_chars=settings.TTS_DEFAULT_AUTO_MAX_CHARS,
-        explicit_max_chars=settings.TTS_DEFAULT_EXPLICIT_MAX_CHARS,
+        auto_max_chars=DEFAULT_TTS_AUTO_MAX_CHARS,
+        explicit_max_chars=DEFAULT_TTS_EXPLICIT_MAX_CHARS,
     )
 
 

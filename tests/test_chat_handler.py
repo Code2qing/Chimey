@@ -486,19 +486,18 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
 
 @pytest.mark.asyncio
 async def test_handle_inactive_group_prompt_with_admin_contact(fake_redis):
+    from src.services.global_config import global_config_store
+
     bot = AsyncMock()
 
     # 配置了管理员用户名（不带 @）：提示中自动补 @
     message = MagicMock()
     message.chat.id = -100123456789
     message.message_id = 111
-    with (
-        patch("src.bot.handlers.chat.settings") as mock_settings,
-        patch(
-            "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
-        ) as mock_send,
-    ):
-        mock_settings.INACTIVE_PROMPT_ADMIN_USERNAME = "myadmin"
+    global_config_store.override_for_test(inactive_prompt_admin_username="myadmin")
+    with patch(
+        "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
+    ) as mock_send:
         await handle_inactive_group_prompt(message=message, bot=bot, redis_client=fake_redis)
     sent_text = mock_send.await_args.kwargs["text"]
     assert "BOT 管理员 @myadmin" in sent_text
@@ -507,13 +506,10 @@ async def test_handle_inactive_group_prompt_with_admin_contact(fake_redis):
     message2 = MagicMock()
     message2.chat.id = -100987654321
     message2.message_id = 222
-    with (
-        patch("src.bot.handlers.chat.settings") as mock_settings,
-        patch(
-            "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
-        ) as mock_send,
-    ):
-        mock_settings.INACTIVE_PROMPT_ADMIN_USERNAME = "@boss"
+    global_config_store.override_for_test(inactive_prompt_admin_username="@boss")
+    with patch(
+        "src.bot.handlers.chat.safe_send_message", new=AsyncMock(return_value=[])
+    ) as mock_send:
         await handle_inactive_group_prompt(message=message2, bot=bot, redis_client=fake_redis)
     sent_text = mock_send.await_args.kwargs["text"]
     assert "BOT 管理员 @boss" in sent_text and "@@boss" not in sent_text

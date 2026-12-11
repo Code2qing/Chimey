@@ -4,7 +4,14 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from src.config import settings
+from src.bot.utils.chat_status import (
+    DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS,
+    DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS,
+    DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD,
+    DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD,
+    DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS,
+)
+from src.services.global_config import get_global_config
 from src.services.proactive.state import ProactiveStateManager
 from src.services.proactive.system_one import SystemOneClient
 
@@ -29,7 +36,7 @@ def _preview_text(text: str, limit: int = 50) -> str:
     return f"{single_line[:limit]}..."
 
 
-# 合并后的实用求助与历史记忆寻踪默认正则（可通过环境变量覆盖）
+# 合并后的实用求助与历史记忆寻踪默认正则（可通过全局配置中心覆盖）
 DEFAULT_UTILITY_KEYWORDS_REGEX = (
     r"(?:谁(?:还)?(?:记得|发过|推荐过|说过|提过|买过))"
     r"|(?:(?:之前|上次|昨天|前天|上周|前几天)(?:聊的|说的|定的|推荐的|发的|那个|链接))"
@@ -83,31 +90,87 @@ class ProactiveRadar:
         self,
         state_manager: ProactiveStateManager,
         system_one_client: SystemOneClient | None = None,
-        utility_delay_seconds: float = settings.PROACTIVE_UTILITY_DELAY_SECONDS,
-        banter_delay_seconds: float = settings.PROACTIVE_BANTER_DELAY_SECONDS,
-        velocity_window_seconds: int = settings.PROACTIVE_VELOCITY_WINDOW_SECONDS,
-        velocity_msg_threshold: int = settings.PROACTIVE_VELOCITY_MSG_THRESHOLD,
-        velocity_user_threshold: int = settings.PROACTIVE_VELOCITY_USER_THRESHOLD,
-        utility_keywords_regex: str | None = settings.PROACTIVE_UTILITY_KEYWORDS_REGEX,
+        utility_delay_seconds: float | None = None,
+        banter_delay_seconds: float | None = None,
+        velocity_window_seconds: int | None = None,
+        velocity_msg_threshold: int | None = None,
+        velocity_user_threshold: int | None = None,
+        utility_keywords_regex: str | None = None,
         max_text_length: int | None = None,
     ):
         self.state = state_manager
         self.system_one_client = (
             system_one_client if system_one_client is not None else SystemOneClient()
         )
-        self.utility_delay_seconds = utility_delay_seconds
-        self.banter_delay_seconds = banter_delay_seconds
-        self.velocity_window_seconds = velocity_window_seconds
-        self.velocity_msg_threshold = velocity_msg_threshold
-        self.velocity_user_threshold = velocity_user_threshold
-        self.utility_pattern = _compile_regex(
-            utility_keywords_regex, DEFAULT_UTILITY_KEYWORDS_REGEX
+        self._utility_delay_override = utility_delay_seconds
+        self._banter_delay_override = banter_delay_seconds
+        self._velocity_window_override = velocity_window_seconds
+        self._velocity_msg_override = velocity_msg_threshold
+        self._velocity_user_override = velocity_user_threshold
+        self._utility_regex_override = utility_keywords_regex
+        self._max_text_length_override = (
+            int(max_text_length) if max_text_length is not None else None
         )
-        self.max_text_length = (
-            settings.PROACTIVE_STAGE1_MAX_TEXT_LENGTH
-            if max_text_length is None
-            else int(max_text_length)
+        self._cached_regex_raw: str | None = None
+        self._cached_regex_pattern: re.Pattern | None = None
+
+    @property
+    def utility_delay_seconds(self) -> float:
+        return (
+            self._utility_delay_override
+            if self._utility_delay_override is not None
+            else DEFAULT_PROACTIVE_UTILITY_DELAY_SECONDS
         )
+
+    @property
+    def banter_delay_seconds(self) -> float:
+        return (
+            self._banter_delay_override
+            if self._banter_delay_override is not None
+            else DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS
+        )
+
+    @property
+    def velocity_window_seconds(self) -> int:
+        return (
+            self._velocity_window_override
+            if self._velocity_window_override is not None
+            else DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS
+        )
+
+    @property
+    def velocity_msg_threshold(self) -> int:
+        return (
+            self._velocity_msg_override
+            if self._velocity_msg_override is not None
+            else DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD
+        )
+
+    @property
+    def velocity_user_threshold(self) -> int:
+        return (
+            self._velocity_user_override
+            if self._velocity_user_override is not None
+            else DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD
+        )
+
+    @property
+    def max_text_length(self) -> int:
+        if self._max_text_length_override is not None:
+            return self._max_text_length_override
+        return get_global_config().proactive_stage1_max_text_length
+
+    @property
+    def utility_pattern(self) -> re.Pattern:
+        raw = (
+            self._utility_regex_override
+            if self._utility_regex_override is not None
+            else get_global_config().proactive_utility_keywords_regex
+        )
+        if self._cached_regex_pattern is None or self._cached_regex_raw != raw:
+            self._cached_regex_raw = raw
+            self._cached_regex_pattern = _compile_regex(raw, DEFAULT_UTILITY_KEYWORDS_REGEX)
+        return self._cached_regex_pattern
 
     def is_eligible_message(
         self,
@@ -174,8 +237,14 @@ class ProactiveRadar:
         *,
         chat_id: int | None = None,
         message_id: int | None = None,
+        utility_delay_seconds: float | None = None,
     ) -> RadarScanResult | None:
         """Track A: 先走合并正则快轨；未命中再可选调用 Vega/Jev `/v1/systemone` 做语义兜底。"""
+        delay = (
+            utility_delay_seconds
+            if utility_delay_seconds is not None
+            else self.utility_delay_seconds
+        )
         if self.utility_pattern.search(cleaned_text):
             logger.info(
                 "Stage 1 [regex] 命中实用求助 (chat=%s, message_id=%s): text=%r",
@@ -187,7 +256,7 @@ class ProactiveRadar:
                 matched=True,
                 track="utility",
                 sub_type="utility",
-                delay_seconds=self.utility_delay_seconds,
+                delay_seconds=delay,
                 reason="命中实用求助与记忆检索正则",
                 source="regex",
             )
@@ -207,22 +276,47 @@ class ProactiveRadar:
             matched=True,
             track="utility",
             sub_type="utility",
-            delay_seconds=self.utility_delay_seconds,
+            delay_seconds=delay,
             reason=f"System-One 语义识别为实用求助 (p={decision.utility_prob:.2f})",
             source="system_one",
             score_prob=decision.utility_prob,
         )
 
-    async def _scan_hot_velocity(self, chat_id: int) -> RadarScanResult | None:
-        """Track B: 基于 Redis 滑动窗口检查群聊热度突增。"""
+    async def _scan_hot_velocity(
+        self,
+        chat_id: int,
+        *,
+        velocity_window_seconds: int | None = None,
+        velocity_msg_threshold: int | None = None,
+        velocity_user_threshold: int | None = None,
+        banter_delay_seconds: float | None = None,
+    ) -> RadarScanResult | None:
+        """Track B: 基于 Redis 滑动窗口检查群聊热度突增（支持按群独立阈值与延迟）。"""
+        window = (
+            velocity_window_seconds
+            if velocity_window_seconds is not None
+            else self.velocity_window_seconds
+        )
+        msg_threshold = (
+            velocity_msg_threshold
+            if velocity_msg_threshold is not None
+            else self.velocity_msg_threshold
+        )
+        user_threshold = (
+            velocity_user_threshold
+            if velocity_user_threshold is not None
+            else self.velocity_user_threshold
+        )
+        delay = (
+            banter_delay_seconds
+            if banter_delay_seconds is not None
+            else self.banter_delay_seconds
+        )
         msg_count, user_count = await self.state.get_recent_velocity_stats(
             chat_id=chat_id,
-            window_seconds=self.velocity_window_seconds,
+            window_seconds=window,
         )
-        if (
-            msg_count >= self.velocity_msg_threshold
-            and user_count >= self.velocity_user_threshold
-        ):
+        if msg_count >= msg_threshold and user_count >= user_threshold:
             logger.info(
                 "Stage 1 [hot_velocity] 命中群聊热度突增 (chat=%s, msg=%d, users=%d)",
                 chat_id,
@@ -233,7 +327,7 @@ class ProactiveRadar:
                 matched=True,
                 track="banter",
                 sub_type="hot_velocity",
-                delay_seconds=self.banter_delay_seconds,
+                delay_seconds=delay,
                 reason=f"群聊热度突增 ({msg_count}条消息/{user_count}人参与)",
                 source="hot_velocity",
             )
@@ -250,8 +344,13 @@ class ProactiveRadar:
         allow_banter: bool | None = None,
         recent_messages: list[str] | None = None,
         speaker: str = "群友",
+        utility_delay_seconds: float | None = None,
+        banter_delay_seconds: float | None = None,
+        velocity_window_seconds: int | None = None,
+        velocity_msg_threshold: int | None = None,
+        velocity_user_threshold: int | None = None,
     ) -> RadarScanResult:
-        """扫描输入消息并结合群聊热度指标，返回雷达命中结果"""
+        """扫描输入消息并结合按群热度阈值指标，返回雷达命中结果"""
         _ = user_id
         cleaned_text = text.strip()
         utility_enabled = proactive_mode in ("all", "utility_only") and (
@@ -268,12 +367,19 @@ class ProactiveRadar:
                 recent_messages,
                 chat_id=chat_id,
                 message_id=message_id,
+                utility_delay_seconds=utility_delay_seconds,
             )
             if utility_hit is not None:
                 return utility_hit
 
         if banter_enabled:
-            velocity_hit = await self._scan_hot_velocity(chat_id)
+            velocity_hit = await self._scan_hot_velocity(
+                chat_id,
+                velocity_window_seconds=velocity_window_seconds,
+                velocity_msg_threshold=velocity_msg_threshold,
+                velocity_user_threshold=velocity_user_threshold,
+                banter_delay_seconds=banter_delay_seconds,
+            )
             if velocity_hit is not None:
                 return velocity_hit
 

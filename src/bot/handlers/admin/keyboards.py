@@ -82,6 +82,9 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🎭 预设人设", callback_data="adm:personas:0"),
                 InlineKeyboardButton(text="🔊 语音与 TTS", callback_data="adm:ttshub"),
             ],
+            [
+                InlineKeyboardButton(text="⚙️ 全局配置", callback_data="adm:gcfg"),
+            ],
         ]
     )
 
@@ -109,7 +112,8 @@ def _render_root_text(
         "🤖 <b>机器人管理</b>：多 Bot 实例状态与在线纳管\n"
         "🌐 <b>模型与供应商</b>：供应商密钥、模型单价与全局默认\n"
         "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n"
-        "🔊 <b>语音与 TTS</b>：管理语音供应商、音色试听、人设音色与群组开关\n\n"
+        "🔊 <b>语音与 TTS</b>：管理语音供应商、音色试听、人设音色与群组开关\n"
+        "⚙️ <b>全局配置</b>：在线管理检索、搜索、主动引擎、视觉与运维参数（即时生效）\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 

@@ -2,9 +2,9 @@
 
 import logging
 
-from src.config import settings
 from src.db.tts_models import TTSVoice
 from src.services.billing import LLMCallUsage, calculate_tts_credits
+from src.services.global_config import get_global_config
 from src.services.tts.config import resolve_voice_for_preview
 from src.services.tts.factory import get_tts_provider
 from src.services.tts.types import ResolvedTTSConfig, TTSAudioResult, TTSRequest
@@ -38,7 +38,7 @@ class TTSService:
             speed=tts_cfg.speed,
             response_format=tts_cfg.response_format,
             extra_headers=tts_cfg.extra_headers,
-            timeout=settings.TTS_TIMEOUT,
+            timeout=get_global_config().tts_timeout,
         )
         result = await provider.synthesize(
             api_base=tts_cfg.api_base,

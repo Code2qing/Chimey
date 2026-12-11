@@ -200,6 +200,11 @@ class ChatRepository(BaseRepository[Chat]):
             "proactive_cooldown_banter",
             "proactive_min_message_gap",
             "proactive_max_daily_banter",
+            "proactive_velocity_window_seconds",
+            "proactive_velocity_msg_threshold",
+            "proactive_velocity_user_threshold",
+            "proactive_utility_delay_seconds",
+            "proactive_banter_delay_seconds",
             "proactive_quiet_hours",
             "proactive_negative_feedback_count",
         }

@@ -74,9 +74,11 @@ async def test_tavily_provider_closes_client_even_on_search_error():
 @pytest.mark.asyncio
 async def test_tavily_provider_no_key():
     """测试未配置 API Key 时实例化抛出异常"""
-    with patch("src.services.tools.web_search.providers.tavily.settings.TAVILY_API_KEY", None):
-        with pytest.raises(ValueError, match="需要提供有效的 api_key"):
-            TavilySearchProvider(api_key=None)
+    from src.services.global_config import global_config_store
+
+    global_config_store.override_for_test(tavily_api_key=None)
+    with pytest.raises(ValueError, match="需要提供有效的 api_key"):
+        TavilySearchProvider(api_key=None)
 
 
 @pytest.mark.asyncio
@@ -127,14 +129,16 @@ def test_search_provider_registration_and_extension():
 
 def test_get_search_provider_auto_fallback():
     """测试 auto 模式下有无 Key 的自动切换"""
-    with patch("src.config.settings.TAVILY_API_KEY", "tvly-test-key"):
-        with patch("src.services.tools.web_search.providers.tavily.AsyncTavilyClient"):
-            provider = get_search_provider("auto")
-            assert isinstance(provider, TavilySearchProvider)
+    from src.services.global_config import global_config_store
 
-    with patch("src.config.settings.TAVILY_API_KEY", None):
+    global_config_store.override_for_test(tavily_api_key="tvly-test-key")
+    with patch("src.services.tools.web_search.providers.tavily.AsyncTavilyClient"):
         provider = get_search_provider("auto")
-        assert isinstance(provider, DuckDuckGoSearchProvider)
+        assert isinstance(provider, TavilySearchProvider)
+
+    global_config_store.override_for_test(tavily_api_key=None)
+    provider = get_search_provider("auto")
+    assert isinstance(provider, DuckDuckGoSearchProvider)
 
 
 def test_get_search_provider_unknown():

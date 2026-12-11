@@ -3,7 +3,7 @@ import logging
 
 from tavily import AsyncTavilyClient
 
-from src.config import settings
+from src.services.global_config import get_global_config
 from src.services.tools.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
 
 logger = logging.getLogger("memoflow.tools.web_search.tavily")
@@ -17,12 +17,17 @@ class TavilySearchProvider(BaseSearchProvider):
     def __init__(
         self,
         api_key: str | None = None,
-        timeout: float = 8.0,
-        max_content_length: int = 500,
+        timeout: float | None = None,
+        max_content_length: int | None = None,
     ):
-        self.api_key = api_key or settings.TAVILY_API_KEY
-        self.timeout = timeout or settings.WEB_SEARCH_TIMEOUT
-        self.max_content_length = max_content_length or settings.WEB_SEARCH_CONTENT_MAX_LENGTH
+        cfg = get_global_config()
+        self.api_key = api_key if api_key is not None else cfg.tavily_api_key
+        self.timeout = timeout if timeout is not None else cfg.web_search_timeout
+        self.max_content_length = (
+            max_content_length
+            if max_content_length is not None
+            else cfg.web_search_content_max_length
+        )
 
         if not self.api_key:
             raise ValueError("TavilySearchProvider 需要提供有效的 api_key")

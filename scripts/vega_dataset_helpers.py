@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.config import settings
+from src.services.global_config import get_global_config
 from src.services.proactive.radar import (
     DEFAULT_UTILITY_KEYWORDS_REGEX,
     is_synthetic_media_placeholder,
@@ -132,7 +132,7 @@ def is_eligible_training_row(
     if len(cleaned) < 4 or cleaned.startswith("/"):
         return False
     limit = (
-        settings.PROACTIVE_STAGE1_MAX_TEXT_LENGTH
+        get_global_config().proactive_stage1_max_text_length
         if max_text_length is None
         else int(max_text_length)
     )

@@ -10,6 +10,10 @@ from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bot.manager import BotManager
+from src.bot.utils.chat_status import (
+    get_chat_proactive_config,
+    invalidate_chat_proactive_config,
+)
 from src.bot.utils.sender import (
     resolve_telegram_message_links,
     safe_send_message,
@@ -20,7 +24,6 @@ from src.bot.utils.voice_delivery import (
     deliver_voice_or_text,
     prepare_and_synthesize_tts,
 )
-from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository
 from src.db.repositories import (
@@ -33,9 +36,11 @@ from src.db.session import SessionFactory, async_session_factory
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
+from src.services.global_config import get_global_config
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
+from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.scorer import proactive_scorer
 from src.services.proactive.state import ProactiveStateManager
@@ -47,11 +52,13 @@ from src.workers.proactive_prompts import (
     PreparedChatConfig,
     ProactiveGenerationPrompts,
     ProactiveTaskMeta,
-    build_chat_config_if_eligible,
+    _find_ineligible_reason,
+    build_chat_config_from_snapshot,
     build_proactive_generation_prompts,
     build_scorer_kwargs,
     build_working_memory_index,
     check_already_answered_in_db,
+    find_snapshot_ineligible_reason,
     parse_task_meta,
     persist_proactive_usage,
     resolve_proactive_target,
@@ -126,7 +133,7 @@ class ProactiveWorker:
 
     async def _set_generation_failure_backoff(self, chat_id: int, track: str) -> None:
         """主 LLM 生成失败后让该群该轨道静默一段时间，避免上游故障期每次触发都空烧打分+生成调用"""
-        cooldown = getattr(settings, "PROACTIVE_GENERATION_FAILURE_COOLDOWN_SECONDS", 300)
+        cooldown = get_global_config().proactive_generation_failure_cooldown_seconds
         await self.state.set_llm_failure_cooldown(
             chat_id=chat_id, track=track, cooldown_seconds=cooldown
         )
@@ -164,15 +171,29 @@ class ProactiveWorker:
         )
 
     async def _prepare_chat_state(self, parsed: ProactiveTaskMeta) -> PreparedChatConfig | None:
-        """短只读事务：读取群配置并校验是否满足主动交互门禁前置条件。"""
-        async with self.session_factory() as session:
-            chat = await self.chat_repo.get_chat(session, parsed.chat_id)
-            return build_chat_config_if_eligible(chat, parsed)
+        """优先读取 Redis 缓存快照执行 Stage 2 门禁资格预检，减少不达标任务的 DB 查询。"""
+        snap = await get_chat_proactive_config(
+            self.redis_client,
+            parsed.chat_id,
+            session_factory=self.session_factory,
+            chat_repo=self.chat_repo,
+        )
+        reason = find_snapshot_ineligible_reason(snap, parsed)
+        if reason is not None:
+            logger.info(
+                "群组 %s 跳过主动交互任务 (message_id=%s): %s",
+                parsed.chat_id,
+                parsed.message_id,
+                reason,
+            )
+            return None
+        return build_chat_config_from_snapshot(snap, parsed)
 
     async def _load_execution_context(
         self, parsed: ProactiveTaskMeta, cfg: PreparedChatConfig, bot_id: int
     ) -> tuple[list[dict[str, str]], ResolvedLLMConfig, ResolvedTTSConfig | None] | None:
-        """短只读事务：迟滞防抢复检、工作记忆构建、按群 LLM 与 TTS 配置解析。"""
+        """短只读事务：迟滞防抢复检、工作记忆构建、群资格二次复核、按群 LLM 与 TTS 配置解析。"""
+        stale_reason: str | None = None
         async with self.session_factory() as session:
             if parsed.track == "utility" and await self._check_if_already_answered(
                 session=session,
@@ -182,20 +203,34 @@ class ProactiveWorker:
                 trigger_dt=parsed.trigger_dt,
             ):
                 return None
-            recent_context = await memory_service.build_working_memory(
-                session=session,
-                chat_id=parsed.chat_id,
-                reply_to_message_id=parsed.reply_to_parent_id,
-                timezone_str=cfg.timezone_str,
-                bot_id=bot_id,
-                anchor_message_id=None if parsed.is_hot_velocity else parsed.message_id,
-            )
-            llm_cfg = await self._safe_resolve_llm_cfg(session, parsed.chat_id)
-            if llm_cfg is None:
-                return None
             chat_rec = await self.chat_repo.get_chat(session, parsed.chat_id)
-            tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
-            return recent_context, llm_cfg, tts_cfg
+            stale_reason = _find_ineligible_reason(chat_rec, parsed)
+            if stale_reason is not None:
+                logger.info(
+                    "群组 %s DB 复核未通过，中止主动交互 (message_id=%s): %s",
+                    parsed.chat_id,
+                    parsed.message_id,
+                    stale_reason,
+                )
+            else:
+                recent_context = await memory_service.build_working_memory(
+                    session=session,
+                    chat_id=parsed.chat_id,
+                    reply_to_message_id=parsed.reply_to_parent_id,
+                    timezone_str=cfg.timezone_str,
+                    bot_id=bot_id,
+                    anchor_message_id=None if parsed.is_hot_velocity else parsed.message_id,
+                )
+                llm_cfg = await self._safe_resolve_llm_cfg(session, parsed.chat_id)
+                if llm_cfg is None:
+                    return None
+                cfg.chat_title = chat_rec.title or cfg.chat_title
+                cfg.custom_system_prompt = resolve_effective_system_prompt(chat_rec)
+                tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
+                return recent_context, llm_cfg, tts_cfg
+        if stale_reason is not None:
+            await invalidate_chat_proactive_config(self.redis_client, parsed.chat_id)
+        return None
 
     async def _safe_resolve_llm_cfg(
         self, session: AsyncSession, chat_id: int
@@ -263,7 +298,7 @@ class ProactiveWorker:
                 decision.reason,
                 parsed.message_id,
             )
-        rejection_cd = getattr(settings, "PROACTIVE_REJECTION_COOLDOWN_SECONDS", 300)
+        rejection_cd = get_global_config().proactive_rejection_cooldown_seconds
         await self.state.set_rejection_cooldown(chat_id=parsed.chat_id, track=parsed.track, cooldown_seconds=rejection_cd)
         return None
 

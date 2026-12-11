@@ -6,7 +6,7 @@ from aiogram import Bot
 from aiogram.types import Message, PhotoSize
 from PIL import Image
 
-from src.config import settings
+from src.services.global_config import get_global_config
 
 logger = logging.getLogger("memoflow.media")
 
@@ -53,8 +53,9 @@ def resize_and_compress_image(
     quality: int | None = None,
 ) -> bytes:
     """缩放图片长边至不超过 max_dimension，并压缩为高质量 JPEG 字节流"""
-    max_dim = max_dimension if max_dimension is not None else settings.VISION_MAX_DIMENSION
-    qual = quality if quality is not None else settings.VISION_JPEG_QUALITY
+    cfg = get_global_config()
+    max_dim = max_dimension if max_dimension is not None else cfg.vision_max_dimension
+    qual = quality if quality is not None else cfg.vision_jpeg_quality
     with Image.open(io.BytesIO(image_bytes)) as img:
         target_size = calculate_scaled_dimensions(img.width, img.height, max_dim)
         if target_size != (img.width, img.height):

@@ -3,13 +3,12 @@
 import logging
 
 import litellm
-from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.config import settings
 from src.db.models import ChatLLMConfig, LLMModel
 from src.db.repositories.llm import LLMRepository, llm_repo
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, ModelPricing
+from src.services.global_config import get_global_config
 from src.services.llm_types import (
     ResolvedLLMConfig,
     ResolvedScorerConfig,
@@ -17,6 +16,13 @@ from src.services.llm_types import (
     normalize_model_name,
 )
 from src.services.vision import resolve_effective_vision_mode
+from src.utils.crypto import (
+    SecretDecryptError,
+    SecretKeyConfigError,
+    decrypt_secret,
+    encrypt_secret,
+    mask_secret,
+)
 
 logger = logging.getLogger("memoflow.llm_config")
 
@@ -36,52 +42,35 @@ class LLMConfigValidationError(Exception):
     """保存供应商/模型时字段校验或连通性测试失败"""
 
 
-def _get_fernet() -> Fernet:
-    key = (settings.LLM_CONFIG_ENCRYPTION_KEY or "").strip()
-    if not key:
-        raise LLMConfigValidationError(
-            "未配置 LLM_CONFIG_ENCRYPTION_KEY，无法保存 API Key。"
-            "请在 .env 中设置（生成：python3 -c \"import os, base64; "
-            "print(base64.urlsafe_b64encode(os.urandom(32)).decode())\"）"
-        )
-    try:
-        return Fernet(key.encode())
-    except Exception as exc:
-        raise LLMConfigValidationError(f"LLM_CONFIG_ENCRYPTION_KEY 非法：{exc}") from exc
-
-
 def check_encryption_key() -> str | None:
     """启动时检查 API Key 加密密钥；返回问题描述，无问题返回 None"""
     try:
-        _get_fernet()
+        encrypt_secret("ping")
         return None
-    except LLMConfigValidationError as exc:
+    except SecretKeyConfigError as exc:
         return str(exc)
 
 
 def encrypt_api_key(plain: str) -> str:
-    return _get_fernet().encrypt(plain.strip().encode()).decode()
+    try:
+        return encrypt_secret(plain)
+    except SecretKeyConfigError as exc:
+        raise LLMConfigValidationError(str(exc)) from exc
 
 
 def decrypt_api_key(enc: str) -> str:
     try:
-        fernet = _get_fernet()
-    except LLMConfigValidationError as exc:
+        return decrypt_secret(enc)
+    except SecretKeyConfigError as exc:
         raise LLMConfigError(f"API Key 无法解密：{exc}") from exc
-    try:
-        return fernet.decrypt(enc.encode()).decode()
-    except InvalidToken as exc:
+    except SecretDecryptError as exc:
         raise LLMConfigError(
             "API Key 解密失败（加密密钥可能已更换），请联系超管重新配置供应商密钥。"
         ) from exc
 
 
 def mask_api_key(plain: str | None) -> str:
-    if not plain:
-        return "未设置"
-    if len(plain) <= 8:
-        return "****"
-    return f"{plain[:3]}…{plain[-4:]}"
+    return mask_secret(plain)
 
 
 def _extract_model_credentials(
@@ -146,7 +135,7 @@ def _resolve_vision_slot(
         model=norm_m,
         api_key=api_key,
         api_base=api_base,
-        timeout=settings.VISION_TIMEOUT,
+        timeout=get_global_config().vision_timeout,
         pricing=v_pricing,
     )
 

@@ -4,8 +4,8 @@ from typing import Any
 
 import litellm
 
-from src.config import settings
 from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.global_config import get_global_config
 from src.services.llm_types import ResolvedVisionConfig, normalize_model_name
 
 logger = logging.getLogger("memoflow.vision")
@@ -85,7 +85,7 @@ def _build_vision_call_kwargs(
         "model": target_model,
         "messages": messages,
         "api_key": vision_config.api_key or "sk-dummy",
-        "timeout": vision_config.timeout or settings.VISION_TIMEOUT,
+        "timeout": vision_config.timeout or get_global_config().vision_timeout,
     }
     if vision_config.api_base:
         call_kwargs["api_base"] = vision_config.api_base

@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from src.config import settings
+from src.bot.utils.chat_status import (
+    DEFAULT_PROACTIVE_MAX_DAILY_BANTER,
+    DEFAULT_PROACTIVE_MIN_MESSAGE_GAP,
+    ChatProactiveSnapshot,
+)
 from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import is_in_quiet_hours
@@ -83,6 +87,44 @@ def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
     )
 
 
+def find_snapshot_ineligible_reason(
+    snap: ChatProactiveSnapshot, parsed: ProactiveTaskMeta
+) -> str | None:
+    """基于 Redis 缓存快照做 Stage 2 零 DB 前置资格校验。"""
+    if not snap.is_active:
+        return "未激活 (is_active=False)"
+    if not snap.proactive_enabled:
+        return "未开启主动讨论 (proactive_enabled=False)"
+    if snap.proactive_mode == "utility_only" and parsed.track != "utility":
+        return f"处于 utility_only 模式，跳过 {parsed.track}"
+    if snap.proactive_mode == "banter_only" and parsed.track != "banter":
+        return f"处于 banter_only 模式，跳过 {parsed.track}"
+    if is_in_quiet_hours(snap.quiet_hours, snap.timezone):
+        return f"处于免打扰静默时段 ({snap.quiet_hours}, {snap.timezone})"
+    return None
+
+
+def build_chat_config_from_snapshot(
+    snap: ChatProactiveSnapshot,
+    parsed: ProactiveTaskMeta,
+    chat_title: str = "Telegram Group",
+    custom_system_prompt: str | None = None,
+) -> PreparedChatConfig:
+    """基于 Redis 缓存快照组装不可变群配置对象。"""
+    cooldown_sec = (
+        snap.cooldown_utility if parsed.track == "utility" else snap.cooldown_banter
+    )
+    return PreparedChatConfig(
+        chat_title=chat_title,
+        timezone_str=snap.timezone,
+        custom_system_prompt=custom_system_prompt,
+        cooldown_sec=cooldown_sec,
+        min_msg_gap=snap.min_message_gap,
+        max_daily_banter=snap.max_daily_banter,
+        chat_bot_id=snap.bot_id,
+    )
+
+
 def _find_ineligible_reason(chat: Any, parsed: ProactiveTaskMeta) -> str | None:
     """检查群组配置是否不满足主动介入前置条件，返回跳过日志文案。"""
     if not chat:
@@ -118,8 +160,8 @@ def build_chat_config_if_eligible(
         timezone_str=chat.timezone,
         custom_system_prompt=resolve_effective_system_prompt(chat),
         cooldown_sec=cooldown_sec,
-        min_msg_gap=raw_gap if raw_gap is not None else settings.PROACTIVE_DEFAULT_MIN_MESSAGE_GAP,
-        max_daily_banter=raw_banter if raw_banter is not None else settings.PROACTIVE_DEFAULT_MAX_DAILY_BANTER,
+        min_msg_gap=raw_gap if raw_gap is not None else DEFAULT_PROACTIVE_MIN_MESSAGE_GAP,
+        max_daily_banter=raw_banter if raw_banter is not None else DEFAULT_PROACTIVE_MAX_DAILY_BANTER,
         chat_bot_id=getattr(chat, "bot_id", None),
     )
 

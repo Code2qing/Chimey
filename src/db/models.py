@@ -138,6 +138,21 @@ class Chat(Base):
     proactive_cooldown_banter: Mapped[int] = mapped_column(Integer, default=7200, nullable=False)
     proactive_min_message_gap: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     proactive_max_daily_banter: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    proactive_velocity_window_seconds: Mapped[int] = mapped_column(
+        Integer, default=120, nullable=False
+    )
+    proactive_velocity_msg_threshold: Mapped[int] = mapped_column(
+        Integer, default=8, nullable=False
+    )
+    proactive_velocity_user_threshold: Mapped[int] = mapped_column(
+        Integer, default=3, nullable=False
+    )
+    proactive_utility_delay_seconds: Mapped[float] = mapped_column(
+        Float, default=60.0, nullable=False
+    )
+    proactive_banter_delay_seconds: Mapped[float] = mapped_column(
+        Float, default=10.0, nullable=False
+    )
     proactive_quiet_hours: Mapped[str | None] = mapped_column(
         String(32), default="01:00-08:00", nullable=True
     )
@@ -161,6 +176,39 @@ class Chat(Base):
     __table_args__ = (
         Index("idx_chats_bot_id", "bot_id"),
         Index("idx_chats_persona_preset_id", "persona_preset_id"),
+        CheckConstraint(
+            "proactive_velocity_window_seconds >= 10",
+            name="ck_chats_proactive_velocity_window_min",
+        ),
+        CheckConstraint(
+            "proactive_velocity_msg_threshold >= 1",
+            name="ck_chats_proactive_velocity_msg_min",
+        ),
+        CheckConstraint(
+            "proactive_velocity_user_threshold >= 1",
+            name="ck_chats_proactive_velocity_user_min",
+        ),
+        CheckConstraint(
+            "proactive_utility_delay_seconds >= 0",
+            name="ck_chats_proactive_utility_delay_non_neg",
+        ),
+        CheckConstraint(
+            "proactive_banter_delay_seconds >= 0",
+            name="ck_chats_proactive_banter_delay_non_neg",
+        ),
+    )
+
+
+class SystemConfig(Base):
+    """全局运行期动态配置键值表（启动预热至进程内存，敏感凭据 Fernet 对称加密存储）"""
+
+    __tablename__ = "system_configs"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_secret: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
 

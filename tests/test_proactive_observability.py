@@ -212,6 +212,7 @@ async def test_stream_enqueue_and_worker_persist_proactive_attribution(fake_redi
         proactive_cooldown_banter=7200,
         proactive_min_message_gap=1,
         proactive_max_daily_banter=3,
+        proactive_utility_delay_seconds=0.0,
         proactive_quiet_hours=None,
         timezone="Asia/Shanghai",
         bot_id=8888,
