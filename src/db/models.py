@@ -142,7 +142,7 @@ class Chat(Base):
         Integer, default=120, nullable=False
     )
     proactive_velocity_msg_threshold: Mapped[int] = mapped_column(
-        Integer, default=8, nullable=False
+        Integer, default=20, nullable=False
     )
     proactive_velocity_user_threshold: Mapped[int] = mapped_column(
         Integer, default=3, nullable=False
