@@ -48,7 +48,7 @@ def upgrade() -> None:
             "proactive_velocity_msg_threshold",
             sa.Integer(),
             nullable=False,
-            server_default="8",
+            server_default="20",
         ),
     )
     op.add_column(
