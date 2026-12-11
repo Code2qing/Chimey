@@ -99,9 +99,10 @@ async def test_proactive_scorer_banter_decision():
         # confidence 0.82 >= 0.80 即可触发
         assert decision.should_intervene is True
 
+        system_content = mock_acompletion.call_args[1]["messages"][0]["content"]
         prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
-        assert "【群聊公开性与私聊边界认知】" in prompt_content
-        assert "不属于私密聊天" in prompt_content
+        assert "【群聊公开性与私聊边界认知】" in system_content
+        assert "不属于私密聊天" in system_content
         assert "触发特征释义：群内多位群友正在高频热烈吹水，气氛活跃轻松" in prompt_content
 
 
@@ -253,7 +254,7 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     assert "（如群聊热度突增 hot_velocity），请直接全面评估整体上下文" in user_prompt
     assert "严禁选择标记为 (本助手) 或 [外部Bot] 的机器人消息" in user_prompt
     assert "严禁误填 [reply_to: X]" in user_prompt
-    assert '"decision": "BANTER" | "NONE"' in user_prompt
+    assert '允许的 "decision" 取值："BANTER" | "NONE"' in user_prompt
     assert '严禁跨轨道输出 "UTILITY"' in user_prompt
 
     msgs_with_target = _build_scorer_messages(
@@ -273,7 +274,7 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     assert "- 目标消息 ID：2" in target_user_prompt
     assert "已锁定【待评估的目标消息】(ID=2)" in target_user_prompt
     assert "决定介入时固定填 2" in target_user_prompt
-    assert '"decision": "UTILITY" | "NONE"' in target_user_prompt
+    assert '允许的 "decision" 取值："UTILITY" | "NONE"' in target_user_prompt
     assert '严禁跨轨道输出 "BANTER"' in target_user_prompt
 
 
@@ -297,10 +298,11 @@ def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
 
     assert "门控决策器" in system_prompt
     assert "群聊历史检索与搜索能力的主 Agent" in system_prompt
-    assert "【决策角色与下游能力边界】" in user_prompt
-    assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in user_prompt
-    assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in user_prompt
-    assert "切勿因【最近群聊上下文】缺乏现成答案线索而误判为 NONE" in user_prompt
+    assert "【决策角色与下游能力边界】" in system_prompt
+    assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in system_prompt
+    assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in system_prompt
+    assert "交由主 Agent 检索历史记忆或外部资料处理" in system_prompt
+    assert "【决策角色与下游能力边界】" not in user_prompt
 
 
 def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():

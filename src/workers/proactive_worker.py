@@ -45,6 +45,7 @@ from src.utils import format_duration
 from src.utils.timezone import format_datetime_for_chat
 from src.workers.proactive_prompts import (
     PreparedChatConfig,
+    ProactiveGenerationPrompts,
     ProactiveTaskMeta,
     build_chat_config_if_eligible,
     build_proactive_generation_prompts,
@@ -286,12 +287,11 @@ class ProactiveWorker:
         recent_context_msgs: list[dict[str, str]],
         llm_cfg: ResolvedLLMConfig,
         bot_name: str,
-        prompts: tuple[str | None, str],
+        prompts: ProactiveGenerationPrompts,
         decision_type: str,
         tts_cfg: ResolvedTTSConfig | None = None,
     ) -> str | None:
         """Stage 4 生成回复（透传 session_factory，工具按需短连接）。"""
-        custom_prompt, user_prompt = prompts
         start_t = time.perf_counter()
         try:
             chat_kwargs: dict[str, Any] = {
@@ -299,15 +299,17 @@ class ProactiveWorker:
                 "chat_id": parsed.chat_id,
                 "chat_title": cfg.chat_title,
                 "timezone_str": cfg.timezone_str,
-                "user_query": user_prompt,
+                "user_query": prompts.user_prompt,
                 "recent_context": recent_context_msgs,
                 "llm_config": llm_cfg,
-                "custom_system_prompt": custom_prompt,
+                "custom_system_prompt": prompts.custom_system_prompt,
                 "quoted_message_info": None,
                 "bot_name": bot_name,
             }
             if tts_cfg is not None:
                 chat_kwargs["tts_config"] = tts_cfg
+            if prompts.scene_instruction:
+                chat_kwargs["scene_instruction"] = prompts.scene_instruction
             reply_content = await agent_service.chat(**chat_kwargs)
         except Exception as exc:
             await self._handle_generation_error(exc, parsed, decision_type)
@@ -438,7 +440,7 @@ class ProactiveWorker:
             return False
         return await self._execute_and_send(
             sender_bot,
-            bot_info.full_name or "Memoflow",
+            bot_info.full_name or bot_info.username or "Memoflow",
             parsed,
             cfg,
             recent_context_msgs,

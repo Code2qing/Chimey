@@ -302,10 +302,11 @@ async def test_worker_process_task_banter_success(mock_bot):
         assert mock_send.call_args[1].get("reply_to_message_id") == 50
         # 校验传递给 build_working_memory 的是 reply_to_parent_id (None)
         assert mock_mem.call_args[1].get("reply_to_message_id") is None
-        # 校验 Agent 被调用并注入了幽默人设说明
+        # 校验 Agent 被调用并通过独立 scene_instruction 注入幽默搭子模式（不污染群人设）
         assert mock_agent.called
-        custom_prompt = mock_agent.call_args[1].get("custom_system_prompt")
-        assert "高情商机智搭子模式" in custom_prompt
+        assert mock_agent.call_args[1].get("custom_system_prompt") is None
+        scene_instruction = mock_agent.call_args[1].get("scene_instruction")
+        assert scene_instruction is not None and "高情商机智搭子模式" in scene_instruction
         assert state_mock.set_intervention_cooldown.called
 
 

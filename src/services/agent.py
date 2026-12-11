@@ -9,6 +9,7 @@ from src.config import settings
 from src.db.session import SessionFactory, async_session_factory
 from src.services.agent_prompt import (
     build_agent_system_prompt,
+    build_runtime_time_message,
     format_user_query_message,
     wrap_recent_context,
 )
@@ -107,15 +108,18 @@ class AgentService:
         bot_name: str,
         image_data_url: str | None,
         tts_config: ResolvedTTSConfig | None = None,
+        scene_instruction: str | None = None,
     ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
         tts_section = build_tts_prompt_section(tts_config) if tts_config is not None else None
-        system_prompt, current_time_str = build_agent_system_prompt(
+        runtime_time_msg, current_time_str = build_runtime_time_message(timezone_str)
+        system_prompt = build_agent_system_prompt(
             bot_name=bot_name,
             chat_title=chat_title,
             chat_id=chat_id,
             timezone_str=timezone_str,
             custom_system_prompt=custom_system_prompt,
             tts_prompt_section=tts_section,
+            scene_instruction=scene_instruction,
         )
         formatted_query = format_user_query_message(
             user_query=user_query,
@@ -132,6 +136,7 @@ class AgentService:
         return [
             {"role": "system", "content": system_prompt},
             *wrap_recent_context(recent_context),
+            runtime_time_msg,
             user_message,
         ], vision_usage
 
@@ -360,6 +365,7 @@ class AgentService:
         bot_name: str = "Memoflow",
         image_data_url: str | None = None,
         tts_config: ResolvedTTSConfig | None = None,
+        scene_instruction: str | None = None,
     ) -> AgentChatResponse:
         """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
@@ -377,6 +383,7 @@ class AgentService:
             bot_name,
             image_data_url,
             tts_config=tts_config,
+            scene_instruction=scene_instruction,
         )
         tracker = _UsageAccumulator()
         if vision_usage is not None:
