@@ -37,6 +37,7 @@ from src.db.repositories import (
 )
 from src.db.session import async_session_factory
 from src.services.embedding import EmbeddingService
+from src.services.global_config import global_config_store
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 # 强制开启 Python 标准输出无缓冲，确保在 Docker 容器及日志重定向中实时刷新
@@ -797,8 +798,12 @@ def main() -> None:
         except Exception as e:
             parser.error(f"--start-time 格式无法解析: {e}，请使用 'YYYY-MM-DD' 或 'YYYY-MM-DDTHH:MM:SS'")
 
-    asyncio.run(
-        import_json_history(
+    async def _run_cli() -> None:
+        try:
+            await global_config_store.load(async_session_factory)
+        except Exception as exc:
+            logger.warning("预热全局运行期配置失败，将使用默认 Embedding 配置: %s", exc)
+        await import_json_history(
             json_file_path=args.json_file,
             target_chat_id=args.chat_id,
             batch_size=args.batch_size,
@@ -810,7 +815,8 @@ def main() -> None:
             fresh_start=args.fresh,
             start_time=start_time_dt,
         )
-    )
+
+    asyncio.run(_run_cli())
 
 
 if __name__ == "__main__":

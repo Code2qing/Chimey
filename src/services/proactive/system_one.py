@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from src.config import settings
+from src.services.global_config import get_global_config
 
 logger = logging.getLogger("memoflow.proactive.system_one")
 
@@ -139,26 +139,51 @@ class SystemOneClient:
         timeout: float | None = None,
         threshold: float | None = None,
     ) -> None:
-        self.enabled = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_ENABLED if enabled is None else bool(enabled)
+        self._enabled_override = None if enabled is None else bool(enabled)
+        self._endpoint_url_override = endpoint_url
+        self._api_key_override = api_key
+        self._model_override = model
+        self._timeout_override = None if timeout is None else float(timeout)
+        self._threshold_override = None if threshold is None else float(threshold)
+
+    @property
+    def enabled(self) -> bool:
+        if self._enabled_override is not None:
+            return self._enabled_override
+        return get_global_config().proactive_stage1_systemone_enabled
+
+    @property
+    def endpoint_url(self) -> str | None:
+        if self._endpoint_url_override is not None:
+            return self._endpoint_url_override
+        return get_global_config().proactive_stage1_systemone_url
+
+    @property
+    def api_key(self) -> str | None:
+        if self._api_key_override is not None:
+            return self._api_key_override
+        return get_global_config().proactive_stage1_systemone_api_key
+
+    @property
+    def model(self) -> str:
+        val = (
+            self._model_override
+            if self._model_override is not None
+            else get_global_config().proactive_stage1_systemone_model
         )
-        self.endpoint_url = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_URL if endpoint_url is None else endpoint_url
-        )
-        self.api_key = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_API_KEY if api_key is None else api_key
-        )
-        self.model = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_MODEL if model is None else model
-        ) or "vega-stage1"
-        self.timeout = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT if timeout is None else float(timeout)
-        )
-        self.threshold = (
-            settings.PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD
-            if threshold is None
-            else float(threshold)
-        )
+        return val or "vega-stage1"
+
+    @property
+    def timeout(self) -> float:
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return get_global_config().proactive_stage1_systemone_timeout
+
+    @property
+    def threshold(self) -> float:
+        if self._threshold_override is not None:
+            return self._threshold_override
+        return get_global_config().proactive_stage1_systemone_threshold
 
     @property
     def is_configured(self) -> bool:

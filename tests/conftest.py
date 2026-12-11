@@ -51,6 +51,10 @@ class FakeRedis:
         return val
 
     async def set(self, key: str, value: str, ex=None, nx=False):
+        if ex is not None and ex <= 0:
+            import redis.asyncio as aioredis
+
+            raise aioredis.ResponseError("invalid expire time in 'set' command")
         if nx and key in self.data:
             return False
         self.data[key] = value
@@ -392,18 +396,21 @@ def mock_bot():
 
 @pytest.fixture(autouse=True)
 def reset_global_bot_manager():
-    """每个测试前后重置全局 bot_manager 单例状态，防止状态泄露污染跨模块测试"""
+    """每个测试前后重置全局 bot_manager 与 global_config_store 单例状态，防止状态泄露污染跨模块测试"""
     from src.bot.manager import bot_manager
+    from src.services.global_config import global_config_store
 
     bot_manager._bots.clear()
     bot_manager._identities.clear()
     bot_manager._inactive_bot_ids.clear()
     bot_manager._default_bot_id = None
+    global_config_store.reset_cache()
     yield
     bot_manager._bots.clear()
     bot_manager._identities.clear()
     bot_manager._inactive_bot_ids.clear()
     bot_manager._default_bot_id = None
+    global_config_store.reset_cache()
 
 
 def _get_fallback_redis() -> FakeRedis:

@@ -1,6 +1,6 @@
 from typing import Any
 
-from src.config import settings
+from src.services.global_config import get_global_config
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -183,7 +183,9 @@ WEB_SEARCH_TOOL_SCHEMA: dict[str, Any] = {
 def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, Any]]:
     """根据配置或入参动态获取工具清单"""
     is_search_enabled = (
-        settings.WEB_SEARCH_ENABLED if enable_web_search is None else enable_web_search
+        get_global_config().web_search_enabled
+        if enable_web_search is None
+        else enable_web_search
     )
     tools = list(TOOLS_SCHEMA)
     if is_search_enabled:

@@ -10,6 +10,7 @@ from src.bot.middlewares.logging import setup_event_logger
 from src.config import settings
 from src.db.redis import close_redis_client, get_redis_client
 from src.db.session import async_session_factory, close_db_engine, init_db
+from src.services.global_config import global_config_store
 from src.services.llm_config import check_encryption_key
 from src.userbot.listener import TelethonUserbotListener
 from src.workers.chunker_worker import ChunkerWorker
@@ -33,7 +34,7 @@ async def main() -> None:
     if enc_key_issue:
         logger.warning("按群 LLM Key 加密未就绪：%s", enc_key_issue)
 
-    # 1. 确保持久层扩展与表结构就绪
+    # 1. 确保持久层扩展与表结构就绪，并预热全局运行期配置内存缓存
     try:
         await init_db()
         logger.info("Database schema & extensions verified.")
@@ -41,6 +42,11 @@ async def main() -> None:
         logger.warning(
             f"Could not auto-initialize database (run Alembic migrations if in production): {e}"
         )
+
+    try:
+        await global_config_store.load(async_session_factory)
+    except Exception as e:
+        logger.warning("预热全局运行期配置内存缓存失败，将使用内置默认值启动: %s", e)
 
     redis_client = get_redis_client()
 

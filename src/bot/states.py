@@ -39,3 +39,9 @@ class AdminTTSInputState(StatesGroup):
     """管理员 TTS 供应商、音色及双阈值配置的 FSM 文本输入状态"""
 
     waiting_input = State()
+
+
+class AdminGlobalConfigInputState(StatesGroup):
+    """管理员全局运行期配置项的 FSM 文本输入状态"""
+
+    waiting_value = State()

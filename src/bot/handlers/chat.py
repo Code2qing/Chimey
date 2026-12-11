@@ -45,7 +45,6 @@ from src.bot.utils.voice_delivery import (
     deliver_voice_or_text,
     prepare_and_synthesize_tts,
 )
-from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository, MessageRepository
 from src.db.repositories import chat_repo as default_chat_repo
@@ -54,6 +53,7 @@ from src.db.repositories import message_repo as default_message_repo
 from src.db.session import SessionFactory
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
+from src.services.global_config import get_global_config
 
 logger = logging.getLogger("memoflow.chat")
 
@@ -168,7 +168,7 @@ async def handle_inactive_group_prompt(
     allowed, lock_held = await _acquire_inactive_prompt_lock(r, cooldown_key)
     if not allowed:
         return
-    admin = (settings.INACTIVE_PROMPT_ADMIN_USERNAME or "").strip()
+    admin = (get_global_config().inactive_prompt_admin_username or "").strip()
     contact_line = (
         f"请联系 BOT 管理员 {admin if admin.startswith('@') else f'@{admin}'} 激活本群后再试～"
         if admin

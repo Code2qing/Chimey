@@ -11,6 +11,7 @@ import redis.asyncio as aioredis
 from src.bot.utils.chat_status import ChatProactiveSnapshot, get_chat_proactive_config
 from src.config import settings
 from src.db.session import SessionFactory
+from src.services.global_config import get_global_config
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.state import ProactiveStateManager, is_in_quiet_hours
 
@@ -116,17 +117,25 @@ class ProactiveStreamEvaluator:
         self.stream_key = stream_key
         self.group_name = group_name
         self.consumer_name = consumer_name
-        self.max_message_age_seconds = (
-            settings.PROACTIVE_STREAM_MAX_AGE_SECONDS
-            if max_message_age_seconds is None
-            else float(max_message_age_seconds)
+        self._max_message_age_override = (
+            None if max_message_age_seconds is None else float(max_message_age_seconds)
         )
-        self.context_window = (
-            settings.PROACTIVE_STAGE1_CONTEXT_WINDOW
-            if context_window is None
-            else int(context_window)
+        self._context_window_override = (
+            None if context_window is None else int(context_window)
         )
         self.running = True
+
+    @property
+    def max_message_age_seconds(self) -> float:
+        if self._max_message_age_override is not None:
+            return self._max_message_age_override
+        return get_global_config().proactive_stream_max_age_seconds
+
+    @property
+    def context_window(self) -> int:
+        if self._context_window_override is not None:
+            return self._context_window_override
+        return get_global_config().proactive_stage1_context_window
 
     async def setup_group(self) -> None:
         """创建从最新消息起始 (`$`) 的独立消费者组，避免重启或新建时重放历史消息。"""
@@ -262,6 +271,7 @@ class ProactiveStreamEvaluator:
             user_id=meta.user_id,
             is_bot=False,
             timestamp=meta.created_ts,
+            velocity_window_seconds=snap.velocity_window_seconds,
         )
 
         triggered = False
@@ -294,6 +304,11 @@ class ProactiveStreamEvaluator:
             allow_banter=allow_banter,
             recent_messages=recent_context,
             speaker=meta.speaker,
+            utility_delay_seconds=snap.utility_delay_seconds,
+            banter_delay_seconds=snap.banter_delay_seconds,
+            velocity_window_seconds=snap.velocity_window_seconds,
+            velocity_msg_threshold=snap.velocity_msg_threshold,
+            velocity_user_threshold=snap.velocity_user_threshold,
         )
         if not scan_res.matched or not scan_res.track:
             return False

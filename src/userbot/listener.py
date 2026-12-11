@@ -7,6 +7,7 @@ from telethon import TelegramClient, events
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import is_chat_active
 from src.config import settings
+from src.services.global_config import get_global_config
 from src.utils.stream import retention_minid
 
 _ASK_CMD_RE = re.compile(r"^/ask(?:\s|$|@)", flags=re.IGNORECASE)
@@ -136,7 +137,7 @@ class TelethonUserbotListener:
             await self.redis.xadd(
                 self.stream_key,
                 payload,
-                minid=retention_minid(settings.REDIS_STREAM_RETENTION_DAYS),
+                minid=retention_minid(get_global_config().redis_stream_retention_days),
                 approximate=True,
             )
 

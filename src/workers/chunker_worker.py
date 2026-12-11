@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from src.config import settings
 from src.db.repositories import (
     ChatRepository,
     DialogueChunkRepository,
@@ -23,6 +22,7 @@ from src.db.repositories import (
 from src.db.session import SessionFactory
 from src.services.embedding import EmbeddingService
 from src.services.embedding import embedding_service as default_embedding_service
+from src.services.global_config import get_global_config
 from src.utils.timezone import format_datetime_for_chat
 
 logger = logging.getLogger("memoflow.chunker")
@@ -31,6 +31,7 @@ MAX_SINGLE_MESSAGE_LENGTH = 500
 SILENCE_TRIGGER_SECONDS = 300  # 5 分钟
 SILENCE_MIN_MESSAGES = 8       # 静默期最少 8 条
 CAPACITY_TRIGGER_COUNT = 25    # 容量上限强制分块
+_UNSET: object = object()
 
 
 class ChunkerWorker:
@@ -50,7 +51,7 @@ class ChunkerWorker:
         message_repo: MessageRepository = default_message_repo,
         chunk_repo: DialogueChunkRepository = default_chunk_repo,
         chat_repo: ChatRepository = default_chat_repo,
-        recent_days: int | None = settings.CHUNKER_RECENT_DAYS,
+        recent_days: int | None | object = _UNSET,
     ):
         self.session_factory = session_factory
         self.embedding_service = embedding_service
@@ -58,13 +59,24 @@ class ChunkerWorker:
         self.message_repo = message_repo
         self.chunk_repo = chunk_repo
         self.chat_repo = chat_repo
-        self.recent_days = recent_days
+        self._recent_days_override = recent_days
         self.running = True
+
+    @property
+    def recent_days(self) -> int | None:
+        if self._recent_days_override is not _UNSET:
+            return self._recent_days_override  # type: ignore[return-value]
+        return get_global_config().chunker_recent_days
+
+    @recent_days.setter
+    def recent_days(self, value: int | None) -> None:
+        self._recent_days_override = value
 
     def _get_cutoff_time(self) -> datetime | None:
         """根据配置的 recent_days 计算时间截止阈值 (UTC)，超出此窗口的历史消息不处理"""
-        if self.recent_days is not None and self.recent_days > 0:
-            return datetime.now(UTC) - timedelta(days=self.recent_days)
+        days = self.recent_days
+        if days is not None and days > 0:
+            return datetime.now(UTC) - timedelta(days=days)
         return None
 
     async def run_once(self) -> int:

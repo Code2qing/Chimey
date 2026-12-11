@@ -1,6 +1,5 @@
 from typing import Any
 
-from src.config import settings
 from src.db.repositories import (
     MessageRepository,
     UserRepository,
@@ -8,6 +7,7 @@ from src.db.repositories import (
 from src.db.repositories import message_repo as default_message_repo
 from src.db.repositories import user_repo as default_user_repo
 from src.db.session import SessionFactory, async_session_factory
+from src.services.global_config import get_global_config
 from src.services.search import HybridSearchService
 from src.services.search import hybrid_search_service as default_search_service
 from src.services.tools.history import (
@@ -123,7 +123,7 @@ async def _handle_web_search(
     if not query:
         return {"error": "搜索查询词 (query) 不能为空。"}
     raw_max = _parse_int(args.get("max_results"))
-    max_results = settings.WEB_SEARCH_MAX_RESULTS if raw_max is None else raw_max
+    max_results = get_global_config().web_search_max_results if raw_max is None else raw_max
     return await exec_web_search(
         query=query,
         max_results=max_results,

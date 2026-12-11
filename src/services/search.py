@@ -6,11 +6,11 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.config import settings
 from src.db.repositories import DialogueChunkRepository
 from src.db.repositories import chunk_repo as default_chunk_repo
 from src.services.embedding import EmbeddingService
 from src.services.embedding import embedding_service as default_embedding_service
+from src.services.global_config import get_global_config
 from src.services.rerank import execute_rerank_request
 from src.utils import format_duration
 
@@ -47,19 +47,45 @@ class HybridSearchService:
         self,
         embedding_service: EmbeddingService = default_embedding_service,
         chunk_repo: DialogueChunkRepository = default_chunk_repo,
-        rerank_enabled: bool = settings.RERANK_ENABLED,
-        rerank_model: str = settings.RERANK_MODEL,
-        rerank_api_base: str = settings.RERANK_API_BASE,
-        rerank_api_key: str = settings.RERANK_API_KEY,
+        rerank_enabled: bool | None = None,
+        rerank_model: str | None = None,
+        rerank_api_base: str | None = None,
+        rerank_api_key: str | None = None,
         rrf_k: int = 60,
     ):
         self.embedding_service = embedding_service
         self.chunk_repo = chunk_repo
-        self.rerank_enabled = rerank_enabled
-        self.rerank_model = rerank_model
-        self.rerank_api_base = rerank_api_base.rstrip("/")
-        self.rerank_api_key = rerank_api_key
+        self._rerank_enabled_override = rerank_enabled
+        self._rerank_model_override = rerank_model
+        self._rerank_api_base_override = (
+            rerank_api_base.rstrip("/") if rerank_api_base is not None else None
+        )
+        self._rerank_api_key_override = rerank_api_key
         self.rrf_k = rrf_k
+
+    @property
+    def rerank_enabled(self) -> bool:
+        if self._rerank_enabled_override is not None:
+            return self._rerank_enabled_override
+        return get_global_config().rerank_enabled
+
+    @property
+    def rerank_model(self) -> str:
+        if self._rerank_model_override is not None:
+            return self._rerank_model_override
+        return get_global_config().rerank_model
+
+    @property
+    def rerank_api_base(self) -> str:
+        if self._rerank_api_base_override is not None:
+            return self._rerank_api_base_override
+        return get_global_config().rerank_api_base.rstrip("/")
+
+    @property
+    def rerank_api_key(self) -> str:
+        if self._rerank_api_key_override is not None:
+            return self._rerank_api_key_override
+        return get_global_config().rerank_api_key
 
     async def search(
         self,

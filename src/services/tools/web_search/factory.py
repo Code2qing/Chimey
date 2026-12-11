@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 
-from src.config import settings
+from src.services.global_config import get_global_config
 from src.services.tools.web_search.base import BaseSearchProvider, WebSearchResponse
 from src.services.tools.web_search.providers.duckduckgo import DuckDuckGoSearchProvider
 from src.services.tools.web_search.providers.tavily import TavilySearchProvider
@@ -40,11 +40,12 @@ def get_search_provider(
     Returns:
         实现了 BaseSearchProvider 的实例
     """
-    target = (provider_type or settings.WEB_SEARCH_PROVIDER or "auto").lower()
+    cfg = get_global_config()
+    target = (provider_type or cfg.web_search_provider or "auto").lower()
 
     if target == "auto":
         # 智能策略：若配置了 Tavily Key 则优先使用 Tavily，否则降级到无需 Key 的 DuckDuckGo
-        if settings.TAVILY_API_KEY:
+        if cfg.tavily_api_key:
             target = "tavily"
         else:
             target = "duckduckgo"
@@ -68,13 +69,13 @@ class WebSearchService:
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
 
-    def _ensure_providers(self) -> None:
-        if self.primary_provider is None:
-            self.primary_provider = get_search_provider()
-        if self.fallback_provider is None:
-            # 如果主 Provider 是 Tavily，默认将 DuckDuckGo 作为备用降级通道
-            if self.primary_provider.name == "tavily":
-                self.fallback_provider = DuckDuckGoSearchProvider()
+    def _resolve_providers(self) -> tuple[BaseSearchProvider, BaseSearchProvider | None]:
+        """若构造时显式注入了 Provider 则沿用之；否则每次按最新全局配置动态构建，实现热生效。"""
+        primary = self.primary_provider if self.primary_provider is not None else get_search_provider()
+        if self.fallback_provider is not None:
+            return primary, self.fallback_provider
+        fallback = DuckDuckGoSearchProvider() if primary.name == "tavily" else None
+        return primary, fallback
 
     async def search(
         self,
@@ -82,41 +83,41 @@ class WebSearchService:
         max_results: int | None = None,
     ) -> dict[str, Any]:
         """执行网络检索，若主 Provider 异常且存在备用 Provider 时自动故障转移降级"""
-        self._ensure_providers()
-        limit = max_results or settings.WEB_SEARCH_MAX_RESULTS
+        primary, fallback = self._resolve_providers()
+        limit = max_results or get_global_config().web_search_max_results
 
         # 1. 尝试主 Provider
         try:
-            resp: WebSearchResponse = await self.primary_provider.search(
+            resp: WebSearchResponse = await primary.search(
                 query=query, max_results=limit
             )
             return resp.to_dict()
         except Exception as primary_exc:
             logger.warning(
                 "⚠️ 主搜索服务商 (%s) 执行失败: %s",
-                self.primary_provider.name,
+                primary.name,
                 primary_exc,
             )
 
             # 2. 若存在不同于主 Provider 的备用 Provider，尝试容灾降级
-            if self.fallback_provider and self.fallback_provider.name != self.primary_provider.name:
+            if fallback and fallback.name != primary.name:
                 logger.info(
                     "🔄 自动故障转移至备用搜索服务商 (%s)...",
-                    self.fallback_provider.name,
+                    fallback.name,
                 )
                 try:
-                    fallback_resp = await self.fallback_provider.search(
+                    fallback_resp = await fallback.search(
                         query=query, max_results=limit
                     )
                     result_dict = fallback_resp.to_dict()
                     result_dict["notice"] = (
-                        f"主搜索引擎 ({self.primary_provider.name}) 暂时不可用，已自动切换至备用引擎 ({self.fallback_provider.name})。"
+                        f"主搜索引擎 ({primary.name}) 暂时不可用，已自动切换至备用引擎 ({fallback.name})。"
                     )
                     return result_dict
                 except Exception as fallback_exc:
                     logger.error(
                         "❌ 备用搜索服务商 (%s) 执行亦失败: %s",
-                        self.fallback_provider.name,
+                        fallback.name,
                         fallback_exc,
                     )
                     raise fallback_exc

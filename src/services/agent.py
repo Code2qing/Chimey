@@ -5,7 +5,6 @@ from typing import Any
 
 import litellm
 
-from src.config import settings
 from src.db.session import SessionFactory, async_session_factory
 from src.services.agent_prompt import (
     build_agent_system_prompt,
@@ -15,6 +14,7 @@ from src.services.agent_prompt import (
 )
 from src.services.agent_types import AgentChatResponse, _UsageAccumulator
 from src.services.billing import LLMCallUsage
+from src.services.global_config import get_global_config
 from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.services.tools import dispatch_tool_call, get_tools_schema
 from src.services.tts.script import build_tts_prompt_section
@@ -40,11 +40,15 @@ class AgentService:
 
     @property
     def max_iterations(self) -> int:
-        return settings.LLM_MAX_ITERATIONS if self._max_iterations is None else self._max_iterations
+        if self._max_iterations is not None:
+            return self._max_iterations
+        return get_global_config().llm_max_iterations
 
     @property
     def enable_web_search(self) -> bool:
-        return settings.WEB_SEARCH_ENABLED if self._enable_web_search is None else self._enable_web_search
+        if self._enable_web_search is not None:
+            return self._enable_web_search
+        return get_global_config().web_search_enabled
 
     async def prepare_user_message(
         self,

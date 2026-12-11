@@ -8,7 +8,6 @@ from typing import Any
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from src.config import settings
 from src.db.repositories import (
     ChatRepository,
     MessageRepository,
@@ -23,6 +22,7 @@ from src.db.repositories import (
 from src.db.repositories import (
     user_repo as default_user_repo,
 )
+from src.services.global_config import get_global_config
 
 logger = logging.getLogger("memoflow.ingestion")
 
@@ -213,13 +213,13 @@ class StreamIngestionWorker:
             return
         except Exception as e:
             logger.error("❌ [Pending Recovery Error]: %s", e, exc_info=True)
-        sweep_interval = settings.STREAM_PENDING_SWEEP_SECONDS
         last_sweep = 0.0
         while self.running:
             try:
                 # 定期重捞 pending：覆盖"已投递、处理中抛异常、未 XACK"的缺口。
                 # 稳态循环只读 ">" 新消息，PEL 里卡住的消息不靠重启也能被捡回来。
                 # drain_pending 内部 block=None 不阻塞，pending 为空时一次空读即返回。
+                sweep_interval = get_global_config().stream_pending_sweep_seconds
                 now = time.monotonic()
                 if now - last_sweep >= sweep_interval:
                     last_sweep = now
