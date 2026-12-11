@@ -9,6 +9,7 @@ from aiogram.types import Message
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
 from src.bot.utils.invocation import is_any_bot_invoked
+from src.config import settings
 from src.db.session import SessionFactory
 from src.services.ingestion import push_message_to_stream
 
@@ -21,12 +22,12 @@ class RedisStreamIngestionMiddleware(BaseMiddleware):
     def __init__(
         self,
         redis_client: aioredis.Redis,
-        stream_key: str = "tg:stream:messages",
+        stream_key: str | None = None,
         session_factory: SessionFactory | None = None,
     ):
         super().__init__()
         self.redis = redis_client
-        self.stream_key = stream_key
+        self.stream_key = stream_key or settings.REDIS_STREAM_KEY
         self.session_factory = session_factory
 
     async def _is_invocation(self, event: Message, bot: Bot | None) -> bool:

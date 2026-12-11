@@ -91,7 +91,10 @@ async def main() -> None:
     userbot_listener = None
     if settings.TELETHON_ENABLED:
         try:
-            userbot_listener = TelethonUserbotListener(redis_client=redis_client)
+            userbot_listener = TelethonUserbotListener(
+                redis_client=redis_client,
+                stream_key=settings.REDIS_STREAM_KEY,
+            )
             await userbot_listener.start()
             logger.info("Telethon MTProto Userbot listener started.")
         except Exception as e:

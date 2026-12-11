@@ -5,6 +5,7 @@ import redis.asyncio as aioredis
 from aiogram.types import Message as TgMessage
 
 from src.bot.utils.normalizer import extract_message_payload, serialize_stream_payload
+from src.config import settings
 from src.db.redis import get_redis_client
 from src.services.global_config import get_global_config
 from src.utils.stream import retention_minid
@@ -22,10 +23,14 @@ class IngestionService:
     def __init__(
         self,
         redis_client: aioredis.Redis | None = None,
-        stream_key: str = "tg:stream:messages",
+        stream_key: str | None = None,
     ):
         self._redis = redis_client
-        self.stream_key = stream_key
+        self._stream_key = stream_key
+
+    @property
+    def stream_key(self) -> str:
+        return self._stream_key or settings.REDIS_STREAM_KEY
 
     def _get_redis(self, client_override: aioredis.Redis | None = None) -> aioredis.Redis:
         return client_override or self._redis or get_redis_client()
@@ -76,7 +81,7 @@ default_ingestion_service = IngestionService()
 async def push_message_to_stream(
     redis_client: aioredis.Redis,
     message: TgMessage,
-    stream_key: str = "tg:stream:messages",
+    stream_key: str | None = None,
     is_self: bool = False,
     reply_to_message_id: int | None = None,
     text_override: str | None = None,
