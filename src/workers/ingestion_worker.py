@@ -8,6 +8,7 @@ from typing import Any
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from src.config import settings
 from src.db.repositories import (
     ChatRepository,
     MessageRepository,
@@ -41,7 +42,7 @@ class StreamIngestionWorker:
         self,
         redis_client: aioredis.Redis,
         session_factory: async_sessionmaker,
-        stream_key: str = "tg:stream:messages",
+        stream_key: str | None = None,
         group_name: str = "db_ingest_group",
         consumer_name: str = "worker_1",
         chat_repo: ChatRepository = default_chat_repo,
@@ -50,7 +51,7 @@ class StreamIngestionWorker:
     ):
         self.redis = redis_client
         self.session_factory = session_factory
-        self.stream_key = stream_key
+        self.stream_key = stream_key or settings.REDIS_STREAM_KEY
         self.group_name = group_name
         self.consumer_name = consumer_name
         self.chat_repo = chat_repo

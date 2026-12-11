@@ -36,11 +36,11 @@ class TelethonUserbotListener:
     def __init__(
         self,
         redis_client: aioredis.Redis,
-        stream_key: str = "tg:stream:messages",
+        stream_key: str | None = None,
         client: TelegramClient | None = None,
     ):
         self.redis = redis_client
-        self.stream_key = stream_key
+        self.stream_key = stream_key or settings.REDIS_STREAM_KEY
         if client:
             self.client = client
         elif settings.TELETHON_API_ID and settings.TELETHON_API_HASH:

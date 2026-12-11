@@ -217,6 +217,13 @@ class Settings(BaseSettings):
             return defaults.get(info.field_name, v)
         return v
 
+    @field_validator("REDIS_STREAM_KEY", mode="before")
+    @classmethod
+    def normalize_redis_stream_key(cls, v: Any) -> str:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return "tg:stream:messages"
+        return str(v).strip()
+
     @field_validator("POLLING_TASKS_CONCURRENCY_LIMIT", mode="before")
     @classmethod
     def preprocess_polling_concurrency_limit(cls, v: Any) -> Any:
