@@ -74,43 +74,43 @@
 ## 🏗 系统架构
 
 ```text
-                           ┌────────────────────────┐
-                           │   Telegram 群聊消息    │
-                           └───────────┬────────────┘
-                                       │
-               ┌───────────────────────┴───────────────────────┐
-               ▼ (默认 Bot API · 支持多 Bot 原子竞选)           ▼ (可选 MTProto 用户号)
-    [ aiogram 3.x 接入层 + 429 退避重试 ]             [ Telethon Userbot 监听器 ]
-               │                                               │ (可捕获其他 Bot 消息)
-    [ IngestionMiddleware (来源=bot时采纳) ]          [ UserbotListener (来源=userbot时采纳) ]
-               │                                               │
-               └───────────────────────┬───────────────────────┘
-                                       │ (按群路由防重：每群二选一)
-                                       ▼ (xadd: 纯追加写入 <1ms，默认保留 3 天)
-                      [ Redis Stream: tg:stream:messages ]
-                                       │
-                                       ▼ (XREADGROUP 批量拉取 + Pending 自动补偿)
-                      [ IngestionWorker (独立常驻进程) ]
-                                       │
-                                       ▼ (批量 INSERT ON CONFLICT)
-                      [ PostgreSQL 16+ (messages / configs) ]
-                                       │
-         ┌─────────────────────────────┼─────────────────────────────┐
-         ▼                             ▼                             ▼
-  [ ReAct 问答调度核心 ]      [ ProactiveWorker 进程 ]     [ ChunkerWorker 进程 ]
-  (艾特 / 指令 / 回复触发)     (Stream 雷达 + 延迟决策)     (纯规则切片 + 单次 Embedding)
-         │                             │                             │
-         ├─ 1. 空消息短路 (0 Token)    ├─ Stage 0+1: 独立消费 Stream  ▼
-         ├─ 2. 流控守卫 / Credits 校验 │     ├── 群快照 & 频控缓存  [ dialogue_chunks 表 ]
-         ├─ 3. 全局配置缓存 + 人设注入 │     ├── 合并正则 + 热度雷达  (纯文本分块 + 向量)
-         ├─ 4. 视觉适配 (Direct/Adapter│     └── 可选 Jev System-One      ▲
-         ├─ 5. 工作记忆 + Reply 树回溯 ├─ Stage 2: 延迟防抢答 & 复检       │
-         ├─ 6. Bounded ReAct 循环      ├─ Stage 3: 强打分模型裁决         │
-         │     ├── 结构化时空 SQL 检索 └─ Stage 4: 生成回复 & 溯源打标 ────┘
-         │     ├── 两阶段混合检索 + Rerank ◄──────────┘
-         │     └── Web Search 外部联网检索
-         ├─ 7. 消息深链解析 (msg:ID -> t.me/...) + Credits 结算
-         └─ 8. HTML 安全排版发送 / <tts> 情感语音单气泡交付
+                                     ┌────────────────────────┐
+                                     │   Telegram 群聊消息    │
+                                     └────────────┬───────────┘
+                                                  │
+                      ┌───────────────────────────┴───────────────────────────┐
+                      ▼ (默认 Bot API · 多 Bot 原子竞选)                      ▼ (可选 MTProto 用户号)
+    [ aiogram 3.x 接入层 + 429 退避重试 ]                        [ Telethon Userbot 监听器 ]
+                      │                                                       │ (可捕获其他 Bot 消息)
+     [ IngestionMiddleware (来源=bot) ]                      [ UserbotListener (来源=userbot) ]
+                      │                                                       │
+                      └───────────────────────────┬───────────────────────────┘
+                                                  │ (按群路由防重：每群二选一)
+                                                  ▼ (xadd: 纯追加写入 <1ms，默认保留 3 天)
+                                [ Redis Stream: tg:stream:messages ]
+                                                  │
+                                                  ▼ (XREADGROUP 批量拉取 + Pending 自动补偿)
+                                 [ IngestionWorker (独立常驻进程) ]
+                                                  │
+                                                  ▼ (批量 INSERT ON CONFLICT)
+                               [ PostgreSQL 16+ (messages / configs) ]
+                                                  │
+             ┌────────────────────────────────────┼─────────────────────────────────────────┐
+             ▼                                    ▼                                         ▼
+  [ ReAct 问答调度核心 ]                 [ ProactiveWorker 进程 ]                    [ ChunkerWorker 进程 ]
+ (艾特 / 指令 / 回复触发)                 (Stream 雷达 + 延迟决策)                   (纯规则切片 + 单次 Embedding)
+             │                                    │                                         │
+             ├─ 1. 空消息短路 (0 Token)             ├─ Stage 0+1: 独立消费 Stream              ▼
+             ├─ 2. 流控守卫 / Credits 校验          │  ├─ 群快照 & 频控缓存           [ dialogue_chunks 表 ]
+             ├─ 3. 全局配置缓存 + 人设注入            │  ├─ 合并正则 + 热度雷达           (纯文本分块 + 向量)
+             ├─ 4. 视觉适配 (Direct/Adapter)        │  └─ 可选 Jev System-One                 ▲
+             ├─ 5. 工作记忆 + Reply 树回溯           ├─ Stage 2: 延迟防抢答 & 复检               │
+             ├─ 6. Bounded ReAct 循环              ├─ Stage 3: 强打分模型裁决                  |
+             │  ├─ 结构化时空 SQL 检索               └─ Stage 4: 生成回复 & 溯源打标─────────────┘           
+             │  ├─ 两阶段混合检索 + Rerank ◄───────────────────────┘
+             │  └─ Web Search 外部联网检索
+             ├─ 7. 消息深链解析 (msg:ID -> t.me/...) + Credits 结算
+             └─ 8. HTML 安全排版发送 / <tts> 情感语音单气泡交付
 ```
 
 ### 🛠 技术选型
@@ -187,56 +187,26 @@ MemoFlow/
 
 ## 🚀 快速开始与部署
 
-### 前置准备：创建 Telegram Bot 与获取基础凭据
+### 前置准备：创建 Telegram Bot 与配置 `.env`（通用）
 
-在开始部署前，只需 2 分钟准备好以下 3 项必填配置：
+无论采用 Docker 还是本地源码部署，均需先完成以下基础配置：
 
-1. **创建 Bot 获取 Token (`TELEGRAM_BOT_TOKEN`)**：
-   - 在 Telegram 搜索并进入官方机器人 `@BotFather`；
-   - 发送 `/newbot`，按提示依次输入**机器人显示名称**和以 `bot` 结尾的**用户名**（如 `my_memoflow_bot`）；
-   - 创建成功后复制返回的 `HTTP API Token`（如需部署多 Bot，可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
-2. **获取超管 User ID (`SUPER_ADMIN_IDS`)**：
-   - 向 `@userinfobot` 或 `@RawDataBot` 发送任意消息，复制你的纯数字 `Id`。
-3. **生成加密主密钥 (`LLM_CONFIG_ENCRYPTION_KEY`)**：
-   - 用于对数据库中的模型/TTS/搜索 API Key 进行 Fernet 对称加密，可执行以下命令生成（或直接用任意 32 字节 URL-safe Base64 字符串）：
+1. **克隆项目并创建环境变量文件**：
+   ```bash
+   git clone https://github.com/Code2qing/MemoFlow.git
+   cd MemoFlow
+   cp .env.example .env
+   ```
+
+2. **获取 3 项必填凭据**：
+   - **Bot Token (`TELEGRAM_BOT_TOKEN`)**：在 Telegram 搜索并进入 `@BotFather` ➔ 发送 `/newbot` ➔ 按提示依次设置机器人昵称和以 `bot` 结尾的用户名（如 `my_memoflow_bot`）➔ 复制返回的 `HTTP API Token`（多 Bot 集群可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
+   - **超管 User ID (`SUPER_ADMIN_IDS`)**：向 `@userinfobot` 或 `@RawDataBot` 发送任意消息，复制你的纯数字 `Id`。
+   - **加密主密钥 (`LLM_CONFIG_ENCRYPTION_KEY`)**：用于对数据库中的模型/TTS/搜索 API Key 进行 Fernet 对称加密，可执行以下命令生成（或填入任意 32 字节 URL-safe Base64 字符串）：
      ```bash
      python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
      ```
 
----
-
-### 方式 A：Docker Compose 一键部署（推荐）
-
-1. **准备启动环境变量**：
-   ```bash
-   git clone https://github.com/Code2qing/MemoFlow.git
-   cd MemoFlow
-   cp .env.example .env
-   ```
-   编辑 `.env`，填入 `TELEGRAM_BOT_TOKEN`（或 `TELEGRAM_BOT_TOKENS`）、`SUPER_ADMIN_IDS` 以及加密主密钥 `LLM_CONFIG_ENCRYPTION_KEY`。
-
-2. **一键拉起服务**：
-   ```bash
-   docker compose -f docker-compose.example.yml up -d
-   ```
-   编排模板已内置：
-   - **PostgreSQL 16**（预装 `pgvector` 与 `pg_trgm` 扩展及健康检查）；
-   - **Redis 7.2**（开启 AOF 持久化）；
-   - **Memoflow 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
-
----
-
-### 方式 B：本地源码运行
-
-1. **安装依赖**（需要 Python 3.12+、`uv`、PostgreSQL 16+ 含 `vector`/`pg_trgm`、Redis 7.2+）：
-   ```bash
-   git clone https://github.com/Code2qing/MemoFlow.git
-   cd MemoFlow
-   uv sync
-   cp .env.example .env
-   ```
-
-2. **配置 `.env` 启动参数**：
+3. **编辑 `.env` 填入启动参数**：
    ```dotenv
    # Telegram Bot Token（单 Bot 填 TELEGRAM_BOT_TOKEN；多 Bot 用逗号分隔填入 TELEGRAM_BOT_TOKENS）
    TELEGRAM_BOT_TOKEN=1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ
@@ -246,10 +216,9 @@ MemoFlow/
    SUPER_ADMIN_IDS=12345678,87654321
 
    # 数据库敏感凭据（LLM/TTS/搜索 API Key）的 Fernet 对称加密主密钥（必填）
-   # 生成命令：python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
 
-   # PostgreSQL & Redis 连接
+   # PostgreSQL & Redis 连接（Docker Compose 模式下 HOST 会自动覆盖为容器服务名，保持默认即可）
    POSTGRES_USER=postgres
    POSTGRES_PASSWORD=postgres
    POSTGRES_HOST=localhost
@@ -267,7 +236,46 @@ MemoFlow/
    TELETHON_SESSION=memoflow_userbot
    TELETHON_PHONE=
    ```
-   > 💡 其他运行期参数（如 `POLLING_TASKS_CONCURRENCY_LIMIT`、`REDIS_MAX_CONNECTIONS`、`REDIS_STREAM_KEY` 等）均为可选高级项，详见 [`.env.example`](.env.example)。
+   > 💡 其他运行期调优参数（如 `POLLING_TASKS_CONCURRENCY_LIMIT`、`REDIS_MAX_CONNECTIONS`、`REDIS_STREAM_KEY` 等）均为可选高级项，详见 [`.env.example`](.env.example)。
+
+---
+
+### 方式 A：Docker Compose 一键部署（推荐）
+
+完成上述 `.env` 配置后，直接拉起全部服务：
+
+```bash
+docker compose -f docker-compose.example.yml up -d
+```
+
+编排模板已内置：
+- **PostgreSQL 16**（预装 `pgvector` 与 `pg_trgm` 扩展及健康检查）；
+- **Redis 7.2**（开启 AOF 持久化）；
+- **Memoflow 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
+
+---
+
+### 方式 B：本地源码运行
+
+确保本地已启动 **PostgreSQL 16+**（安装 `vector` 与 `pg_trgm` 扩展）和 **Redis 7.2+**，且 `.env` 中连接参数已指向对应实例：
+
+1. **安装 `uv` 包管理器**（如已安装可跳过，`uv` 会自动管理 Python 3.12+ 运行环境）：
+   ```bash
+   # macOS / Linux（官方一键安装）
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+
+   # macOS 也可使用 Homebrew
+   brew install uv
+
+   # Windows (PowerShell)
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+   安装完成后可执行 `uv --version` 验证（若终端未生效请重开终端或执行 `source $HOME/.local/bin/env`）。
+
+2. **同步项目依赖**：
+   ```bash
+   uv sync
+   ```
 
 3. **执行数据库迁移并启动**：
    ```bash
