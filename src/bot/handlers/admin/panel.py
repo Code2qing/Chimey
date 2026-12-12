@@ -9,8 +9,7 @@ from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.utils.chat_status import set_chat_active, set_chat_ingestion_source
 from src.db.redis import get_redis_client
-from src.db.repositories import BotRepository, ChatRepository
-from src.db.repositories import bot_repo as default_bot_repo
+from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 
@@ -64,12 +63,11 @@ async def cb_panel_root(
     state: FSMContext,
     session_factory: SessionFactory | None = None,
     chat_repo: ChatRepository = default_chat_repo,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     """回到控制台首页；顺带清理可能残留的文本输入状态。"""
     await state.clear()
     total_chats, active_chats, active_bots = await _load_root_overview(
-        session_factory, chat_repo=chat_repo, bot_repo=bot_repo
+        session_factory, chat_repo=chat_repo
     )
     await _edit_panel(
         callback,
@@ -167,7 +165,6 @@ async def cb_basic_settings(
     state: FSMContext,
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     """进入「⚙️ 基础设置」二级子面板（时区、导入源、负责 Bot）。"""
     await state.clear()
@@ -175,7 +172,7 @@ async def cb_basic_settings(
     if chat_id is None:
         await callback.answer("参数解析失败", show_alert=True)
         return
-    if await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo, bot_repo):
+    if await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo):
         await callback.answer()
 
 
@@ -206,7 +203,6 @@ async def cb_toggle_source(
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
     redis_client: aioredis.Redis | None = None,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
@@ -219,4 +215,4 @@ async def cb_toggle_source(
     r = redis_client or get_redis_client()
     await set_chat_ingestion_source(r, session_factory, chat_id, new_source, chat_repo=chat_repo)
     await callback.answer(f"导入源已切换为 {new_source}")
-    await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo, bot_repo)
+    await _refresh_basic_settings(callback, session_factory, chat_id, chat_repo)

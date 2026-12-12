@@ -47,32 +47,6 @@ class User(Base):
     )
 
 
-class BotAccount(Base):
-    """Telegram 机器人账号资产与凭据表"""
-
-    __tablename__ = "bot_accounts"
-
-    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram Bot 唯一不可变 ID
-    token_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 对称加密的 Bot Token
-    username: Mapped[str] = mapped_column(String(64), nullable=False)  # 机器人用户名 (小写，不带 @)
-    display_name: Mapped[str] = mapped_column(String(128), nullable=False)  # 机器人昵称
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)  # 是否启用调度
-    is_default: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False
-    )  # 是否为主控/默认 Bot
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
-
-    chats: Mapped[list["Chat"]] = relationship(back_populates="bot_account")
-
-    __table_args__ = (
-        Index("idx_bot_accounts_username", "username"),
-        Index("idx_bot_accounts_active", "is_active"),
-    )
-
-
 class PersonaPreset(Base):
     """全局预设人设模板表（超管私聊控制台统一维护，支持群组动态引用绑定）"""
 
@@ -113,8 +87,8 @@ class Chat(Base):
 
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Telegram 群组 ID
     bot_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("bot_accounts.bot_id", ondelete="SET NULL"), nullable=True
-    )  # 归属的主服务 Bot ID
+        BigInteger, nullable=True
+    )  # 归属的主服务 Bot ID（不设外键，对应 .env 声明的 Telegram Bot ID）
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     persona_preset_id: Mapped[int | None] = mapped_column(
@@ -165,7 +139,6 @@ class Chat(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    bot_account: Mapped["BotAccount | None"] = relationship(back_populates="chats")
     persona_preset: Mapped["PersonaPreset | None"] = relationship(back_populates="chats")
     messages: Mapped[list["Message"]] = relationship(
         back_populates="chat", cascade="all, delete-orphan"

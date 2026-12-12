@@ -110,18 +110,16 @@ async def test_callback_handlers_forward_redis_client_to_menu_stats(
         "src.bot.handlers.admin.timezone.invalidate_chat_proactive_config", spy_invalidate
     )
     cb, factory, repo = _make_cb(cb_data), FakeSessionFactory(), _make_repo()
-    bot_repo = AsyncMock()
-    bot_repo.get_bot.return_value = SimpleNamespace(username="test_bot")
     dispatch = {
         "menu": lambda: cb_chat_menu(cb, AsyncMock(), factory, chat_repo=repo, redis_client=fake_redis),
         "toggle_active": lambda: cb_toggle_active(cb, factory, chat_repo=repo, redis_client=fake_redis),
         "toggle_source": lambda: cb_toggle_source(
-            cb, factory, chat_repo=repo, redis_client=fake_redis, bot_repo=bot_repo
+            cb, factory, chat_repo=repo, redis_client=fake_redis
         ),
         "pro_toggle": lambda: cb_proactive_toggle(cb, factory, chat_repo=repo, redis_client=fake_redis),
         "pmode": lambda: cb_proactive_mode(cb, factory, chat_repo=repo, redis_client=fake_redis),
         "settz": lambda: cb_set_timezone(
-            cb, factory, chat_repo=repo, redis_client=fake_redis, bot_repo=bot_repo
+            cb, factory, chat_repo=repo, redis_client=fake_redis
         ),
         "prompt_clear": lambda: cb_prompt_clear(cb, factory, chat_repo=repo, redis_client=fake_redis),
     }
@@ -163,8 +161,6 @@ async def test_input_and_bot_set_handlers_forward_redis_client(
         "src.bot.handlers.admin.timezone.invalidate_chat_proactive_config", spy_invalidate
     )
     factory, repo, state = FakeSessionFactory(), _make_repo(), AsyncMock()
-    bot_repo = AsyncMock()
-    bot_repo.get_bot.return_value = SimpleNamespace(username="test_bot")
     state.get_data.return_value = {"panel_chat_id": -100456}
     await handle_custom_timezone_input(
         _make_msg(mock_bot, "UTC"),
@@ -172,7 +168,6 @@ async def test_input_and_bot_set_handlers_forward_redis_client(
         factory,
         chat_repo=repo,
         redis_client=fake_redis,
-        bot_repo=bot_repo,
     )
     await handle_prompt_input(
         _make_msg(mock_bot, "新人设"), state, factory, chat_repo=repo, redis_client=fake_redis
@@ -182,7 +177,6 @@ async def test_input_and_bot_set_handlers_forward_redis_client(
         factory,
         chat_repository=repo,
         redis_client=fake_redis,
-        bot_repository=bot_repo,
     )
     assert seen_clients == [("invalidate", fake_redis), ("flow", fake_redis)]
     # M15：两个输入 handler 不写状态缓存；bot_set 的负责 Bot 缓存写

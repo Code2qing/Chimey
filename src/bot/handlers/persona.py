@@ -46,15 +46,6 @@ def _is_group_persona_sender(message: Message) -> bool:
     return bool(message.from_user and not message.from_user.is_bot)
 
 
-def _is_callback_bot_active(callback: CallbackQuery) -> bool:
-    """拦截运行时已停用但尚未重启的 Bot 收到的群内旧面板回调。"""
-    bot = getattr(callback, "bot", None)
-    bot_id = getattr(bot, "id", None)
-    if isinstance(bot_id, int) and not isinstance(bot_id, bool):
-        return bot_manager.is_bot_active(bot_id)
-    return True
-
-
 def _is_accessible_group_message(callback: CallbackQuery) -> bool:
     """检查回调消息存在、可访问且位于群组/超级群中。"""
     msg = callback.message
@@ -274,8 +265,6 @@ async def cmd_group_persona(
 @persona_router.callback_query(F.data == "grp_persona:noop")
 async def cb_group_persona_noop(callback: CallbackQuery) -> None:
     """群内人设面板分页指示器占位按钮。"""
-    if not _is_callback_bot_active(callback):
-        return
     await callback.answer()
 
 
@@ -287,8 +276,6 @@ async def cb_group_persona_page(
     persona_repo: PersonaPresetRepository = default_persona_repo,
 ) -> None:
     """群内人设面板翻页（只读浏览，所有群员可翻页）。"""
-    if not _is_callback_bot_active(callback):
-        return
     if not _is_accessible_group_message(callback):
         if isinstance(callback.message, InaccessibleMessage):
             await callback.answer(_EXPIRED_PANEL_ALERT, show_alert=True)
@@ -318,8 +305,6 @@ async def cb_group_persona_set(
     persona_repo: PersonaPresetRepository = default_persona_repo,
 ) -> None:
     """群管理员点击切换本群预设人设。"""
-    if not _is_callback_bot_active(callback):
-        return
     preset_id = _parse_cb_int(callback.data, 2)
     page = max(0, _parse_cb_int(callback.data, 3) or 0)
     if preset_id is None:
@@ -361,8 +346,6 @@ async def cb_group_persona_reset(
     persona_repo: PersonaPresetRepository = default_persona_repo,
 ) -> None:
     """群管理员点击恢复系统默认人设。"""
-    if not _is_callback_bot_active(callback):
-        return
     page = max(0, _parse_cb_int(callback.data, 2) or 0)
     verified = await _verify_group_mutation_access(
         callback, session_factory, chat_repo, persona_repo, page
@@ -386,8 +369,6 @@ async def cb_group_persona_reset(
 @persona_router.callback_query(F.data == "grp_persona:close")
 async def cb_group_persona_close(callback: CallbackQuery) -> None:
     """群管理员点击关闭（删除或收起）群内人设面板。"""
-    if not _is_callback_bot_active(callback):
-        return
     if not _is_accessible_group_message(callback):
         if isinstance(callback.message, InaccessibleMessage):
             await callback.answer(_EXPIRED_PANEL_ALERT, show_alert=True)

@@ -335,3 +335,128 @@ async def test_middleware_marks_invocation_for_other_managed_bots_and_blocks_sta
         assert await evaluator.evaluate_message(entries[2][1]) is False
         assert ProactiveStateManager.DELAYED_QUEUE_KEY not in fake_redis.sorted_sets
 
+
+@pytest.mark.asyncio
+async def test_multi_bot_negative_reaction_deduplicates_across_bots(fake_redis, fake_session_factory):
+    """验证点踩去重：先确认自产消息再占锁（未落库竞态不误占）、多 Bot 同群仅扣一次、不同频道身份不冲突。"""
+    from aiogram.types import ReactionTypeEmoji
+
+    from src.bot.handlers.chat import handle_message_reaction
+
+    c_repo = AsyncMock()
+    m_repo = AsyncMock()
+
+    def _make_event(*, user_id: int | None = 42, actor_chat_id: int | None = None):
+        return MagicMock(
+            chat=MagicMock(id=-100999, type="supergroup"),
+            message_id=555,
+            user=MagicMock(id=user_id) if user_id is not None else None,
+            actor_chat=MagicMock(id=actor_chat_id) if actor_chat_id is not None else None,
+            old_reaction=[],
+            new_reaction=[ReactionTypeEmoji(emoji="👎")],
+        )
+
+    # 1) 消息尚未落库（is_self=False）时不占去重锁
+    m_repo.is_message_from_self.return_value = False
+    await handle_message_reaction(
+        _make_event(), fake_session_factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis
+    )
+    assert c_repo.update_proactive_config.await_count == 0
+    assert fake_redis.data == {}
+
+    # 2) 消息落库后同群双 Bot 收到同一用户点踩，只惩罚一次
+    m_repo.is_message_from_self.return_value = True
+    await handle_message_reaction(
+        _make_event(), fake_session_factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis
+    )
+    await handle_message_reaction(
+        _make_event(), fake_session_factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis
+    )
+    assert c_repo.update_proactive_config.await_count == 1
+
+    # 3) 两个不同频道身份（user=None, actor_chat 不同）互不冲突
+    await handle_message_reaction(
+        _make_event(user_id=None, actor_chat_id=-2001),
+        fake_session_factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis,
+    )
+    await handle_message_reaction(
+        _make_event(user_id=None, actor_chat_id=-2002),
+        fake_session_factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis,
+    )
+    assert c_repo.update_proactive_config.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_proactive_worker_does_not_fallback_to_wrong_bot_when_assigned_offline(fake_redis):
+    """验证 ProactiveWorker 优先使用最新群归属、离线不回退，且多 Bot 未绑定群不盲选首个 Bot。"""
+    from src.bot.manager import BotManager
+    from src.workers.proactive_worker import ProactiveWorker
+
+    mgr = BotManager()
+    bot_a = MagicMock()
+    bot_b = MagicMock()
+    mgr.register_bot_instance(bot_a, 1001, "bot_a")
+
+    worker = ProactiveWorker(bot_manager=mgr, redis_client=fake_redis)
+    assert worker._resolve_sender_bot({"bot_id": 1001}, chat_bot_id=1001) is bot_a
+    assert worker._resolve_sender_bot({"bot_id": 9999}, chat_bot_id=9999) is None
+    assert worker._resolve_sender_bot({}, chat_bot_id=9999) is None
+    assert worker._resolve_sender_bot({}, chat_bot_id=None) is bot_a  # 单 Bot 时无歧义
+
+    # 多 Bot 时：最新 chat_bot_id 覆盖旧 task["bot_id"]，且两者均为 None 时不盲选
+    mgr.register_bot_instance(bot_b, 1002, "bot_b")
+    assert worker._resolve_sender_bot({"bot_id": 1001}, chat_bot_id=1002) is bot_b
+    assert worker._resolve_sender_bot({}, chat_bot_id=None) is None
+
+
+@pytest.mark.asyncio
+async def test_cmd_activate_group_cross_bot_probe_and_bind(fake_redis, fake_session_factory, monkeypatch):
+    """跨 Bot /activate：跳过被踢出的 Bot，单事务激活并在未绑定时自动绑定，但绝不覆盖已有在线绑定。"""
+    from aiogram.exceptions import TelegramBadRequest
+
+    from src.bot.handlers.admin.entry import cmd_activate_group
+
+    bot_a = MagicMock(id=1001)
+    bot_a.get_chat = AsyncMock(
+        side_effect=TelegramBadRequest(method="getChat", message="Bad Request: chat not found")
+    )
+    bot_kicked = MagicMock(id=1002)
+    bot_kicked.get_chat = AsyncMock(return_value=MagicMock(title="目标群", type="supergroup"))
+    bot_kicked.get_chat_member = AsyncMock(return_value=MagicMock(status="kicked"))
+    bot_c = MagicMock(id=1003)
+    bot_c.get_chat = AsyncMock(return_value=MagicMock(title="目标群", type="supergroup"))
+    bot_c.get_chat_member = AsyncMock(return_value=MagicMock(status="member"))
+    bot_d = MagicMock(id=1004)
+    bot_manager.register_bot_instance(bot_a, 1001, "bot_a")
+    bot_manager.register_bot_instance(bot_kicked, 1002, "bot_kicked")
+    bot_manager.register_bot_instance(bot_c, 1003, "bot_c")
+    bot_manager.register_bot_instance(bot_d, 1004, "bot_d")
+
+    mock_send = AsyncMock()
+    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
+
+    msg = MagicMock()
+    msg.bot = bot_a
+    msg.chat = MagicMock(id=888, type="private")
+    msg.message_id = 12
+    cmd = MagicMock(args="-100888")
+
+    # 场景 1：群未绑定 -> 跳过 kicked 的 1002，单事务激活并绑定 1003
+    repo_new = AsyncMock()
+    repo_new.get_chat = AsyncMock(return_value=None)
+    await cmd_activate_group(msg, cmd, fake_session_factory, redis_client=fake_redis, chat_repo=repo_new)
+    assert fake_session_factory.begin_count == 1
+    assert fake_redis.data["tg:chat:-100888:is_active"] == "1"
+    assert fake_redis.data["tg:chat:-100888:bot_id"] == "1003"
+    repo_new.update_bot_id.assert_awaited_once()
+    assert "@bot_c" in mock_send.call_args.args[2]
+
+    # 场景 2：群已绑定在线 Bot 1004 -> 再次 /activate 绝不覆盖为 1003
+    repo_bound = AsyncMock()
+    repo_bound.get_chat = AsyncMock(return_value=MagicMock(chat_id=-100888, bot_id=1004))
+    fake_redis.data["tg:chat:-100888:bot_id"] = "1004"
+    await cmd_activate_group(msg, cmd, fake_session_factory, redis_client=fake_redis, chat_repo=repo_bound)
+    repo_bound.update_bot_id.assert_not_awaited()
+    assert fake_redis.data["tg:chat:-100888:bot_id"] == "1004"
+
+

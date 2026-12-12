@@ -126,9 +126,11 @@ class ProactiveWorker:
         self.running = True
 
     def _resolve_sender_bot(self, task: dict[str, Any], chat_bot_id: int | None = None) -> Bot | None:
-        """根据任务 Payload 与群组归属动态解析负责发信的 Bot 客户端实例"""
-        target_bot_id = task.get("bot_id") or chat_bot_id
+        """根据最新群组归属（优先）与任务快照解析负责发信的 Bot 实例。"""
+        target_bot_id = chat_bot_id if chat_bot_id is not None else task.get("bot_id")
         if self.bot_manager:
+            if target_bot_id is None and len(self.bot_manager.get_all_bots()) > 1:
+                return None
             return self.bot_manager.get_bot(target_bot_id)
         return self.bot
 
@@ -469,7 +471,12 @@ class ProactiveWorker:
             return False
         sender_bot = self._resolve_sender_bot(task, cfg.chat_bot_id)
         if not sender_bot:
-            logger.warning("No sender bot available for chat_id %s, skip proactive task.", parsed.chat_id)
+            logger.warning(
+                "No sender bot available for chat_id %s (chat_bot_id=%s, task_bot_id=%s), skip proactive task.",
+                parsed.chat_id,
+                cfg.chat_bot_id,
+                task.get("bot_id"),
+            )
             return False
         bot_info = await sender_bot.me()
         loaded = await self._load_execution_context(parsed, cfg, bot_info.id)

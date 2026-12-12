@@ -120,7 +120,7 @@ class Settings(BaseSettings):
         auth = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
         return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/0"
 
-    # 数据库敏感凭据（LLM/TTS 供应商、Bot Token、全局配置外部密钥）的 Fernet 对称加密主密钥
+    # 数据库敏感凭据（LLM/TTS 供应商、全局配置外部密钥）的 Fernet 对称加密主密钥
     # 生成：python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     LLM_CONFIG_ENCRYPTION_KEY: str | None = None
 

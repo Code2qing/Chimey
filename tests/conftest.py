@@ -400,16 +400,10 @@ def reset_global_bot_manager():
     from src.bot.manager import bot_manager
     from src.services.global_config import global_config_store
 
-    bot_manager._bots.clear()
-    bot_manager._identities.clear()
-    bot_manager._inactive_bot_ids.clear()
-    bot_manager._default_bot_id = None
+    bot_manager.reset()
     global_config_store.reset_cache()
     yield
-    bot_manager._bots.clear()
-    bot_manager._identities.clear()
-    bot_manager._inactive_bot_ids.clear()
-    bot_manager._default_bot_id = None
+    bot_manager.reset()
     global_config_store.reset_cache()
 
 

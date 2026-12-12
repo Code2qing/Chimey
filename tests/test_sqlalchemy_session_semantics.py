@@ -189,7 +189,7 @@ async def test_detached_chat_from_get_chat_or_alert_reads_columns_but_not_relati
     assert chat.timezone == "Asia/Shanghai"
     cb.answer.assert_not_called()
     # 未预加载的关系属性会话外访问必须报错（而非静默返回空值或懒加载成功）
-    for rel in ("messages", "chunks", "bot_account"):
+    for rel in ("messages", "chunks"):
         with pytest.raises(DetachedInstanceError):
             getattr(chat, rel)
     await engine.dispose()

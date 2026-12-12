@@ -20,12 +20,6 @@ class AdminPanelInputState(StatesGroup):
     waiting_config_value = State()
 
 
-class AdminBotInputState(StatesGroup):
-    """管理员添加新 Bot 时的 Token 输入状态"""
-
-    waiting_token = State()
-
-
 class AdminPersonaPresetState(StatesGroup):
     """管理员新增与编辑预设人设的 FSM 状态"""
 
