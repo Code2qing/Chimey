@@ -187,6 +187,24 @@ MemoFlow/
 
 ## 🚀 快速开始与部署
 
+### 前置准备：创建 Telegram Bot 与获取基础凭据
+
+在开始部署前，只需 2 分钟准备好以下 3 项必填配置：
+
+1. **创建 Bot 获取 Token (`TELEGRAM_BOT_TOKEN`)**：
+   - 在 Telegram 搜索并进入官方机器人 `@BotFather`；
+   - 发送 `/newbot`，按提示依次输入**机器人显示名称**和以 `bot` 结尾的**用户名**（如 `my_memoflow_bot`）；
+   - 创建成功后复制返回的 `HTTP API Token`（如需部署多 Bot，可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
+2. **获取超管 User ID (`SUPER_ADMIN_IDS`)**：
+   - 向 `@userinfobot` 或 `@RawDataBot` 发送任意消息，复制你的纯数字 `Id`。
+3. **生成加密主密钥 (`LLM_CONFIG_ENCRYPTION_KEY`)**：
+   - 用于对数据库中的模型/TTS/搜索 API Key 进行 Fernet 对称加密，可执行以下命令生成（或直接用任意 32 字节 URL-safe Base64 字符串）：
+     ```bash
+     python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+     ```
+
+---
+
 ### 方式 A：Docker Compose 一键部署（推荐）
 
 1. **准备启动环境变量**：
@@ -261,11 +279,12 @@ MemoFlow/
 
 ### ⚙️ 首次启动后的 4 步初始化清单（必读）
 
-1. **关闭 Telegram Bot Privacy Mode（必须）**：
-   - 在 Telegram 找到 `@BotFather` ➔ 发送 `/setprivacy` ➔ 选择你的 Bot ➔ 点击 **`Disable`**。
-   - 否则 Telegram 不会将群内未 `@机器人` 的普通聊天推送给 Bot，导致无法沉淀群聊记忆。
-2. **拉入群组并授予权限**：
-   - 将 Bot 拉入目标群组，建议授予管理员权限以保证稳定读取消息与发送回复。
+1. **将 Bot 拉入目标群组并配置权限（推荐设为管理员）**：
+   - 将创建好的 Bot 添加到需要托管的群组或超级群中。
+   - **推荐直接授予群组管理员权限**：管理员身份可直接接收全群消息并稳定发送回复，**无需额外关闭 Privacy Mode**（多 Bot 同群时系统会自动竞选主负责 Bot，后续也可在控制台指定）。
+2. **若未设为管理员，需关闭 Bot Privacy Mode**：
+   - 如果希望 Bot 仅以**普通成员**身份运行，则必须在 `@BotFather` 中发送 `/setprivacy` ➔ 选择你的 Bot ➔ 点击 **`Disable`**。
+   - 否则 Telegram 默认会拦截群内聊天消息不推送给 Bot，导致无法沉淀群聊记忆。
 3. **在超管私聊控制台完成全局能力初始化**：
    - `.env` 仅管理启动基础设施。请使用 `SUPER_ADMIN_IDS` 账号私聊 Bot 发送 `/start` ➔ **「⚙️ 全局配置」**：
      - 进入 **「🌐 模型与供应商」**：添加供应商 API Base/Key 及旗下模型，绑定全局默认主模型（及可选的打分模型、视觉模型）。
