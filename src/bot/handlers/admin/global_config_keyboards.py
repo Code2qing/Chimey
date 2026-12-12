@@ -8,7 +8,6 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from src.services.global_config import GlobalConfigStore
 from src.services.global_config_schema import (
     GLOBAL_CONFIG_CATEGORIES,
-    TOP_LEVEL_CATEGORY_KEYS,
     ConfigSpec,
     get_specs_by_category,
 )
@@ -53,30 +52,59 @@ def _build_spec_button(spec: ConfigSpec, value: Any) -> InlineKeyboardButton:
     )
 
 
+_GCFG_ROOT_LAYOUT: tuple[tuple[str, str, str, str] | str, ...] = (
+    (
+        "🌐 模型与供应商",
+        "🌐 模型与供应商",
+        "供应商密钥、模型单价、全局角色绑定与视觉参数",
+        "adm:llmhub",
+    ),
+    "retrieval",
+    (
+        "🔊 语音与 TTS",
+        "🔊 语音与 TTS",
+        "TTS 供应商、音色试听、全局默认阈值与合成超时",
+        "adm:ttshub",
+    ),
+    "web_search",
+    "proactive",
+    "general",
+    "pipeline",
+)
+
+
+def _iter_gcfg_root_entries() -> list[tuple[str, str, str, str]]:
+    """从 GLOBAL_CONFIG_CATEGORIES 单源组装全局配置中心首页的 7 个导航入口。"""
+    entries: list[tuple[str, str, str, str]] = []
+    for item in _GCFG_ROOT_LAYOUT:
+        if isinstance(item, str):
+            meta = GLOBAL_CONFIG_CATEGORIES[item]
+            entries.append((meta.title, meta.short_label, meta.description, f"adm:gc:c:{meta.key}"))
+        else:
+            entries.append(item)
+    return entries
+
+
 def _render_gcfg_root_text(store: GlobalConfigStore) -> str:
     """渲染「⚙️ 全局配置」首页总览文本（受控 HTML）。"""
     overridden_cnt = len(store.overridden_keys)
     lines = [
-        "⚙️ <b>全局运行期配置中心</b>\n",
-        f"当前内存缓存状态：已自定义 <code>{overridden_cnt}</code> 项（修改落库后即时生效，无需重启）\n",
+        "⚙️ <b>全局配置中心</b>\n",
+        f"运行期参数自定义：<code>{overridden_cnt}</code> 项（修改落库后即时生效，无需重启）\n",
     ]
-    for cat_key in TOP_LEVEL_CATEGORY_KEYS:
-        meta = GLOBAL_CONFIG_CATEGORIES[cat_key]
-        lines.append(f"- <b>{html.escape(meta.title)}</b>：{html.escape(meta.description)}")
-    lines.append("\n请选择下方分类进入查看与调整：")
+    for title, _label, desc, _cb in _iter_gcfg_root_entries():
+        lines.append(f"- <b>{html.escape(title)}</b>：{html.escape(desc)}")
+    lines.append("\n请选择下方模块进入查看与调整：")
     return "\n".join(lines)
 
 
 def _build_gcfg_root_keyboard() -> InlineKeyboardMarkup:
-    """构建「⚙️ 全局配置」首页两列分类键盘。"""
-    cat_btns = [
-        InlineKeyboardButton(
-            text=GLOBAL_CONFIG_CATEGORIES[cat_key].short_label,
-            callback_data=f"adm:gc:c:{cat_key}",
-        )
-        for cat_key in TOP_LEVEL_CATEGORY_KEYS
+    """构建「⚙️ 全局配置」首页两列导航键盘（7 个内聚模块 + 返回控制台）。"""
+    entry_btns = [
+        InlineKeyboardButton(text=short_label, callback_data=cb_data)
+        for _title, short_label, _desc, cb_data in _iter_gcfg_root_entries()
     ]
-    rows = _grid_buttons(cat_btns, cols=2)
+    rows = _grid_buttons(entry_btns, cols=2)
     rows.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -116,7 +144,10 @@ def _build_gcfg_category_keyboard(category: str, store: GlobalConfigStore) -> In
                 )
             ]
         )
-    if meta.parent_category:
+    if meta.parent_callback:
+        parent_text = f"🔙 返回{meta.parent_label}" if meta.parent_label else "🔙 返回"
+        rows.append([InlineKeyboardButton(text=parent_text, callback_data=meta.parent_callback)])
+    elif meta.parent_category:
         parent_meta = GLOBAL_CONFIG_CATEGORIES[meta.parent_category]
         rows.append(
             [
@@ -160,12 +191,12 @@ def _build_gcfg_edit_keyboard(spec: ConfigSpec, store: GlobalConfigStore) -> Inl
                 )
             ]
         )
-    rows.append(
-        [
-            InlineKeyboardButton(
-                text="🔙 返回分类",
-                callback_data=f"adm:gc:c:{spec.category}",
-            )
-        ]
-    )
+    meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
+    if meta and meta.host_direct and meta.parent_callback:
+        back_text = f"🔙 返回{meta.parent_label}" if meta.parent_label else "🔙 返回"
+        back_cb = meta.parent_callback
+    else:
+        back_text = "🔙 返回分类"
+        back_cb = f"adm:gc:c:{spec.category}"
+    rows.append([InlineKeyboardButton(text=back_text, callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)

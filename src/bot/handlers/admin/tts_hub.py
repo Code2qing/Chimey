@@ -48,17 +48,30 @@ _PROVIDER_EDIT_PROMPTS: dict[str, tuple[str, str]] = {
 }
 
 
+async def _load_ttshub_panel(
+    session_factory: SessionFactory,
+    repo: TTSRepository,
+    *,
+    tts_timeout: float | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """短只读事务读取全局 TTS 配置与供应商列表并构建面板文本与键盘。"""
+    async with session_factory() as session:
+        global_cfg = await repo.get_chat_config(session, GLOBAL_TTS_CHAT_ID)
+        providers = await repo.list_providers(session)
+        text = _render_ttshub_text(global_cfg, providers, tts_timeout=tts_timeout)
+        kb = _build_ttshub_keyboard(global_cfg, providers, tts_timeout=tts_timeout)
+    return text, kb
+
+
 async def _refresh_ttshub(
     callback: CallbackQuery,
     session_factory: SessionFactory,
     repo: TTSRepository,
     prefix: str = "",
+    *,
+    tts_timeout: float | None = None,
 ) -> None:
-    async with session_factory() as session:
-        global_cfg = await repo.get_chat_config(session, GLOBAL_TTS_CHAT_ID)
-        providers = await repo.list_providers(session)
-        text = _render_ttshub_text(global_cfg, providers)
-        kb = _build_ttshub_keyboard(global_cfg, providers)
+    text, kb = await _load_ttshub_panel(session_factory, repo, tts_timeout=tts_timeout)
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(callback, text, kb, is_html=True)

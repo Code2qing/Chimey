@@ -7,10 +7,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.services.global_config_specs import (
-    DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
+    DEFAULT_AGENT_MAX_ITERATIONS,
     GLOBAL_CONFIG_CATEGORIES,
     GLOBAL_CONFIG_SPECS,
-    TOP_LEVEL_CATEGORY_KEYS,
+    MAX_AGENT_MAX_ITERATIONS,
+    MIN_AGENT_MAX_ITERATIONS,
     ConfigCategoryMeta,
     ConfigSpec,
     ValueType,
@@ -21,10 +22,11 @@ CLEAR_TOKENS = frozenset({"-", "无", "none", "None", "NONE"})
 
 __all__ = [
     "CLEAR_TOKENS",
-    "DEFAULT_EMBEDDING_QUERY_INSTRUCTION",
+    "DEFAULT_AGENT_MAX_ITERATIONS",
     "GLOBAL_CONFIG_CATEGORIES",
     "GLOBAL_CONFIG_SPECS",
-    "TOP_LEVEL_CATEGORY_KEYS",
+    "MAX_AGENT_MAX_ITERATIONS",
+    "MIN_AGENT_MAX_ITERATIONS",
     "ConfigCategoryMeta",
     "ConfigSpec",
     "GlobalConfigSnapshot",
@@ -32,10 +34,19 @@ __all__ = [
     "ValueType",
     "deserialize_config_value",
     "get_specs_by_category",
+    "normalize_chat_max_iterations",
     "parse_and_validate_config_input",
     "serialize_config_value",
     "validate_typed_config_value",
 ]
+
+
+def normalize_chat_max_iterations(raw: Any) -> int | None:
+    """将按群或按次传入的最大迭代轮数规范化为有效区间整数，非法或未设置返回 None。"""
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        if MIN_AGENT_MAX_ITERATIONS <= raw <= MAX_AGENT_MAX_ITERATIONS:
+            return raw
+    return None
 
 
 class GlobalConfigValidationError(ValueError):
@@ -48,15 +59,15 @@ class GlobalConfigSnapshot:
 
     # 基础与问答
     inactive_prompt_admin_username: str | None = None
-    llm_max_iterations: int = 3
+    llm_max_iterations: int = DEFAULT_AGENT_MAX_ITERATIONS
     # 向量与检索
-    embedding_model: str = "openai/Qwen/Qwen3-Embedding-0.6B"
-    embedding_api_base: str = "https://api.siliconflow.cn/v1"
+    embedding_model: str | None = None
+    embedding_api_base: str | None = None
     embedding_api_key: str = ""
-    embedding_query_instruction: str = DEFAULT_EMBEDDING_QUERY_INSTRUCTION
+    embedding_query_instruction: str = ""
     rerank_enabled: bool = False
-    rerank_model: str = "siliconflow/BAAI/bge-reranker-v2-m3"
-    rerank_api_base: str = "https://api.siliconflow.cn/v1"
+    rerank_model: str | None = None
+    rerank_api_base: str | None = None
     rerank_api_key: str = ""
     # 网络搜索
     web_search_enabled: bool = False
@@ -78,7 +89,7 @@ class GlobalConfigSnapshot:
     proactive_stage1_systemone_model: str = "vega-stage1"
     proactive_stage1_systemone_timeout: float = 5.0
     proactive_stage1_systemone_threshold: float = 0.6
-    # 视觉与语音参数
+    # 视觉与 TTS 参数
     vision_max_dimension: int = 1280
     vision_jpeg_quality: int = 85
     vision_timeout: float = 30.0
@@ -229,6 +240,8 @@ def validate_typed_config_value(spec: ConfigSpec, value: Any) -> Any:
     if vt == "multiline_str":
         return value
     cleaned = value.strip()
+    if vt == "optional_str":
+        return None if (not cleaned or cleaned in CLEAR_TOKENS) else cleaned
     if vt == "str" and not spec.allow_empty_str:
         if not cleaned:
             raise GlobalConfigValidationError(f"{spec.label}不能为空")
@@ -236,7 +249,7 @@ def validate_typed_config_value(spec: ConfigSpec, value: Any) -> Any:
             raise GlobalConfigValidationError(
                 f"{spec.label}为必填项，不可清空；如需恢复默认请点击「恢复默认值」"
             )
-    return cleaned if cleaned or vt != "optional_str" else None
+    return cleaned
 
 
 def serialize_config_value(spec: ConfigSpec, value: Any) -> str | None:

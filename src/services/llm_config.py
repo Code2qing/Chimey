@@ -226,7 +226,7 @@ async def resolve_chat_llm_config(
         is_custom = False
     else:
         raise LLMNotConfiguredError(
-            "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【🌐 模型与供应商】中完成配置。"
+            "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【⚙️ 全局配置 -> 🌐 模型与供应商】中完成配置。"
         )
 
     norm_m, api_key, api_base, main_pricing = _extract_model_credentials(

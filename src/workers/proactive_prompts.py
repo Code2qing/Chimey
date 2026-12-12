@@ -12,6 +12,7 @@ from src.bot.utils.chat_status import (
     ChatProactiveSnapshot,
 )
 from src.services.agent_prompt import wrap_untrusted_chat_block
+from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import is_in_quiet_hours
 
@@ -62,6 +63,7 @@ class PreparedChatConfig:
     min_msg_gap: int
     max_daily_banter: int
     chat_bot_id: int | None
+    agent_max_iterations: int | None = None
 
 
 def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
@@ -155,6 +157,7 @@ def build_chat_config_if_eligible(
     )
     raw_gap = getattr(chat, "proactive_min_message_gap", None)
     raw_banter = getattr(chat, "proactive_max_daily_banter", None)
+    max_iter = normalize_chat_max_iterations(getattr(chat, "agent_max_iterations", None))
     return PreparedChatConfig(
         chat_title=chat.title,
         timezone_str=chat.timezone,
@@ -163,6 +166,7 @@ def build_chat_config_if_eligible(
         min_msg_gap=raw_gap if raw_gap is not None else DEFAULT_PROACTIVE_MIN_MESSAGE_GAP,
         max_daily_banter=raw_banter if raw_banter is not None else DEFAULT_PROACTIVE_MAX_DAILY_BANTER,
         chat_bot_id=getattr(chat, "bot_id", None),
+        agent_max_iterations=max_iter,
     )
 
 

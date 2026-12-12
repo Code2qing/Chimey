@@ -17,6 +17,10 @@ from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
+from src.services.global_config_schema import (
+    MAX_AGENT_MAX_ITERATIONS,
+    MIN_AGENT_MAX_ITERATIONS,
+)
 from src.services.proactive.state import ProactiveStateManager
 
 from .consts import (
@@ -228,6 +232,17 @@ def _parse_config_value(key: str, raw: str):
         if QUIET_HOURS_RE.match(raw):
             return True, raw
         return False, "格式错误，应为 HH:MM-HH:MM（如 01:00-08:00）或发送 “无” 清除"
+    if key == "max_iterations":
+        if raw in ("-", "无", "none", "None", "NONE", ""):
+            return True, None
+        try:
+            val = int(raw)
+        except ValueError:
+            return (
+                False,
+                f"最大迭代轮数请输入 {MIN_AGENT_MAX_ITERATIONS} ~ {MAX_AGENT_MAX_ITERATIONS} 之间的整数，或发送 “-” 恢复跟随全局",
+            )
+        return True, val
     if key in ("daily_limit", "utility_delay", "banter_delay"):
         try:
             f_val = float(raw)
@@ -272,6 +287,12 @@ def _validate_flow_bounds(scope: str, key: str, parsed, items: dict) -> str | No
         if max_bound is not None and isinstance(parsed, (int, float)) and parsed > max_bound:
             _, item_label, _ = items[key]
             return f"{item_label}不能超过 {max_bound}"
+        return None
+    if scope == "agent_flow" and key == "max_iterations":
+        if parsed is None:
+            return None
+        if parsed < MIN_AGENT_MAX_ITERATIONS or parsed > MAX_AGENT_MAX_ITERATIONS:
+            return f"最大迭代轮数需在 {MIN_AGENT_MAX_ITERATIONS} ~ {MAX_AGENT_MAX_ITERATIONS} 之间"
         return None
     if scope != "agent_flow" or parsed >= 1:
         return None
@@ -384,7 +405,10 @@ async def handle_config_value_input(
     db_field, label, _hint = items[key]
     await _persist_config_value(session_factory, chat_repo, redis_client, scope, key, db_field, parsed, chat_id)
     await state.clear()
-    display = parsed if parsed is not None else "已清除"
+    if parsed is None:
+        display = "跟随全局默认" if key == "max_iterations" else "已清除"
+    else:
+        display = parsed
     await _send_panel_message(
         bot,
         message.chat.id,

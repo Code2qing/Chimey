@@ -150,4 +150,9 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
         "个人时间窗口(秒)",
         "请输入单人流控滑动时间窗口秒数（整数，至少为 1，默认 600）",
     ),
+    "max_iterations": (
+        "agent_max_iterations",
+        "最大迭代轮数",
+        "请输入本群单次问答允许的最大工具调用迭代轮数（整数，1 ~ 20），发送 <code>-</code> 恢复继承全局默认",
+    ),
 }

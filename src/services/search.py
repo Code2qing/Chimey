@@ -58,7 +58,7 @@ class HybridSearchService:
         self._rerank_enabled_override = rerank_enabled
         self._rerank_model_override = rerank_model
         self._rerank_api_base_override = (
-            rerank_api_base.rstrip("/") if rerank_api_base is not None else None
+            rerank_api_base.strip().rstrip("/") if rerank_api_base is not None else None
         )
         self._rerank_api_key_override = rerank_api_key
         self.rrf_k = rrf_k
@@ -72,20 +72,20 @@ class HybridSearchService:
     @property
     def rerank_model(self) -> str:
         if self._rerank_model_override is not None:
-            return self._rerank_model_override
-        return get_global_config().rerank_model
+            return self._rerank_model_override.strip()
+        return (get_global_config().rerank_model or "").strip()
 
     @property
     def rerank_api_base(self) -> str:
         if self._rerank_api_base_override is not None:
-            return self._rerank_api_base_override
-        return get_global_config().rerank_api_base.rstrip("/")
+            return self._rerank_api_base_override.strip().rstrip("/")
+        return (get_global_config().rerank_api_base or "").strip().rstrip("/")
 
     @property
     def rerank_api_key(self) -> str:
         if self._rerank_api_key_override is not None:
-            return self._rerank_api_key_override
-        return get_global_config().rerank_api_key
+            return self._rerank_api_key_override.strip()
+        return (get_global_config().rerank_api_key or "").strip()
 
     async def search(
         self,
@@ -127,8 +127,13 @@ class HybridSearchService:
         )
 
     async def compute_query_embedding(self, query: str) -> tuple[list[float] | None, float]:
-        """在数据库连接外预计算查询向量；失败时记录告警并返回 None 降级"""
+        """在数据库连接外预计算查询向量；未配置或失败时记录告警并返回 None 降级"""
         if not query.strip():
+            return None, 0.0
+        if not getattr(self.embedding_service, "is_configured", True):
+            logger.info(
+                "[HybridSearch Degradation] Embedding is not configured, degrading to pure pg_trgm keyword search."
+            )
             return None, 0.0
         t_start = time.perf_counter()
         try:
@@ -170,7 +175,12 @@ class HybridSearchService:
         if len(candidates) <= 1:
             self._log_search_done(chat_id, t_ref, s1_elapsed, "skipped [<=1 candidate]", len(candidates))
             return candidates
-        if not self.rerank_enabled or not self.rerank_api_key:
+        if (
+            not self.rerank_enabled
+            or not self.rerank_api_key
+            or not self.rerank_api_base
+            or not self.rerank_model
+        ):
             fallback = candidates[:final_limit]
             self._log_search_done(chat_id, t_ref, s1_elapsed, "disabled", len(fallback))
             return fallback

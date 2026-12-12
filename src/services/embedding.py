@@ -18,6 +18,10 @@ def clean_embedding_text(text: str) -> str:
     return cleaned if cleaned else " "
 
 
+class EmbeddingNotConfiguredError(RuntimeError):
+    """Embedding 模型或 API Base 尚未配置时抛出的快速失败异常。"""
+
+
 class EmbeddingService:
     """标准 OpenAI 兼容协议的向量嵌入服务"""
 
@@ -41,11 +45,12 @@ class EmbeddingService:
 
     @property
     def api_base(self) -> str:
-        return (
+        raw = (
             self._api_base_override
             if self._api_base_override is not None
             else get_global_config().embedding_api_base
         )
+        return (raw or "").strip()
 
     @property
     def model(self) -> str:
@@ -54,7 +59,15 @@ class EmbeddingService:
             if self._model_override is not None
             else get_global_config().embedding_model
         )
-        return normalize_model_name(raw_model, self.api_base)
+        cleaned = (raw_model or "").strip()
+        if not cleaned:
+            return ""
+        return normalize_model_name(cleaned, self.api_base or None)
+
+    @property
+    def is_configured(self) -> bool:
+        """严格要求 Embedding 模型与 API Base 均非空才视为已配置。"""
+        return bool(self.model and self.api_base)
 
     @property
     def api_key(self) -> str:
@@ -98,6 +111,10 @@ class EmbeddingService:
         """批量文本向量化（支持自动分批与指数退避重试）"""
         if not texts:
             return []
+        if not self.is_configured:
+            raise EmbeddingNotConfiguredError(
+                "Embedding 未配置（需在全局配置【🧠 向量与检索】中填写 Embedding 模型与 API Base）"
+            )
 
         cleaned_texts = [clean_embedding_text(t) for t in texts]
         all_embeddings: list[list[float]] = []
@@ -111,20 +128,26 @@ class EmbeddingService:
         return all_embeddings
 
     async def _embed_batch_with_retry(self, batch: list[str]) -> list[list[float]]:
-        """带指数退避的单批次嵌入调用"""
+        """带指数退避的单批次嵌入调用（每轮重试重读配置快照，支持热清空快速失败）。"""
         last_exception = None
         for attempt in range(self.max_retries):
             try:
+                api_base = self.api_base
+                model = self.model
+                if not model or not api_base:
+                    raise EmbeddingNotConfiguredError(
+                        "Embedding 未配置（需在全局配置【🧠 向量与检索】中填写 Embedding 模型与 API Base）"
+                    )
                 response = await litellm.aembedding(
-                    model=self.model,
+                    model=model,
                     input=batch,
-                    api_base=self.api_base,
+                    api_base=api_base,
                     api_key=self.api_key or "sk-dummy",
                 )
                 # response.data 是一个列表，按 index 排序
                 data = sorted(response.data, key=lambda x: x.get("index", 0))
                 return [item["embedding"] for item in data]
-            except litellm.AuthenticationError:
+            except (litellm.AuthenticationError, EmbeddingNotConfiguredError):
                 raise
             except Exception as e:
                 last_exception = e
@@ -138,4 +161,9 @@ class EmbeddingService:
 
 embedding_service = EmbeddingService()
 
-__all__ = ["EmbeddingService", "clean_embedding_text", "embedding_service"]
+__all__ = [
+    "EmbeddingNotConfiguredError",
+    "EmbeddingService",
+    "clean_embedding_text",
+    "embedding_service",
+]

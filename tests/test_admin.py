@@ -109,8 +109,10 @@ async def test_cmd_admin_start_shows_panel(mock_bot):
     assert "adm:groups" in callbacks
     assert "adm:proxy" in callbacks
     assert "adm:bots" in callbacks
-    assert "adm:llmhub" in callbacks
     assert "adm:personas:0" in callbacks
+    assert "adm:gcfg" in callbacks
+    assert "adm:llmhub" not in callbacks
+    assert "adm:ttshub" not in callbacks
 
 
 @pytest.mark.asyncio

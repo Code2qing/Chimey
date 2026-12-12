@@ -100,8 +100,10 @@ class GlobalConfigStore:
                 if spec is None:
                     continue
                 try:
-                    values[row.key] = _decode_db_row(spec, row.value, row.is_secret)
-                    overridden.add(row.key)
+                    decoded = _decode_db_row(spec, row.value, row.is_secret)
+                    values[row.key] = decoded
+                    if decoded != spec.default:
+                        overridden.add(row.key)
                 except (SecretKeyConfigError, SecretDecryptError) as exc:
                     logger.warning("全局配置 %s 解密失败，回退至默认值：%s", row.key, exc)
                     if spec.is_secret or row.is_secret:

@@ -6,6 +6,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
+from src.services.global_config import get_global_config
 from src.services.llm_config import LLMConfigError, decrypt_api_key, mask_api_key
 
 from .utils import _build_pagination_row, _paginate_items
@@ -35,6 +36,7 @@ def _render_llmhub_text(
     main_eff = (global_cfg.main_reasoning_effort if global_cfg else None) or "关闭"
     scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or "关闭"
     total_models = sum(len(p.models or []) for p in providers)
+    gcfg = get_global_config()
 
     lines = [
         "🌐 <b>模型与供应商管理</b>\n",
@@ -43,7 +45,8 @@ def _render_llmhub_text(
         f"- 主模型思考档位：<code>{html.escape(main_eff) if (main_m and main_m.supports_reasoning) else '不支持/关闭'}</code>",
         f"- 意愿打分模型：{_format_model_tag(scorer_m, '跟随主模型')}",
         f"- 打分思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
-        f"- 视觉转写模型：{_format_model_tag(vision_m, '自动(主模型直连或未配)')}\n",
+        f"- 视觉转写模型：{_format_model_tag(vision_m, '自动(主模型直连或未配)')}",
+        f"- 视觉转写参数：边长 <code>{gcfg.vision_max_dimension}px</code> ｜ JPEG <code>{gcfg.vision_jpeg_quality}</code> ｜ 超时 <code>{gcfg.vision_timeout:g}s</code>\n",
         f"🏢 <b>已注册供应商</b>：<code>{len(providers)}</code> 个 ｜ <b>模型总数</b>：<code>{total_models}</code> 个",
     ]
     return "\n".join(lines)
@@ -75,6 +78,9 @@ def _build_llmhub_keyboard(
             InlineKeyboardButton(
                 text="👁️ 全局视觉模型", callback_data=f"adm:llmslot:{cid}:vision"
             ),
+            InlineKeyboardButton(
+                text="🖼️ 视觉参数", callback_data="adm:gc:c:vision"
+            ),
         ],
     ]
     for p in providers:
@@ -91,7 +97,7 @@ def _build_llmhub_keyboard(
         [InlineKeyboardButton(text="➕ 新增供应商", callback_data="adm:provadd")]
     )
     rows.append(
-        [InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")]
+        [InlineKeyboardButton(text="🔙 返回全局配置", callback_data="adm:gcfg")]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

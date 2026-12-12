@@ -18,6 +18,7 @@ from src.services.billing import (
     LLMCallUsage,
     append_quota_footer,
 )
+from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
@@ -59,6 +60,7 @@ class ChatAgentContext:
     llm_cfg: ResolvedLLMConfig
     recent_context: list[dict[str, str]]
     tts_cfg: ResolvedTTSConfig | None = None
+    max_iterations: int | None = None
 
 
 def _is_msg_like(obj: Any) -> bool:
@@ -280,6 +282,9 @@ async def load_chat_agent_context(
         daily_limit = (
             float(raw_limit) if isinstance(raw_limit, (int, float)) else DEFAULT_DAILY_CREDITS_LIMIT
         )
+        max_iterations = normalize_chat_max_iterations(
+            getattr(chat_record, "agent_max_iterations", None) if chat_record else None
+        )
         try:
             llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
         except LLMConfigError as exc:
@@ -300,6 +305,7 @@ async def load_chat_agent_context(
         llm_cfg=llm_cfg,
         recent_context=recent_context,
         tts_cfg=tts_cfg,
+        max_iterations=max_iterations,
     ), None
 
 

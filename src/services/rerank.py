@@ -5,9 +5,9 @@ from typing import Any
 import httpx
 
 
-def is_cloudflare_rerank(api_base: str, model: str | None) -> bool:
+def is_cloudflare_rerank(api_base: str | None, model: str | None) -> bool:
     """判断当前配置是否应使用 Cloudflare Workers AI Rerank 协议。"""
-    return "api.cloudflare.com" in api_base or bool(model and model.startswith("@cf/"))
+    return "api.cloudflare.com" in (api_base or "") or bool(model and model.startswith("@cf/"))
 
 
 def build_cloudflare_rerank_endpoint(api_base: str, model: str | None) -> str:
@@ -83,19 +83,22 @@ def parse_rerank_response(
 
 
 async def execute_rerank_request(
-    api_base: str,
-    api_key: str,
+    api_base: str | None,
+    api_key: str | None,
     model: str | None,
     query: str,
     candidates: list[dict[str, Any]],
     top_n: int = 3,
 ) -> list[dict[str, Any]]:
     """发起 Rerank HTTP 请求并解析重排候选分块。"""
-    if not api_key:
+    clean_base = (api_base or "").strip()
+    clean_key = (api_key or "").strip()
+    clean_model = (model or "").strip()
+    if not clean_key or not clean_base or not clean_model:
         return candidates[:top_n]
     documents = [c["raw_content"] for c in candidates]
-    endpoint, payload, is_cf = build_rerank_request(api_base, model, query, documents, top_n)
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    endpoint, payload, is_cf = build_rerank_request(clean_base, clean_model, query, documents, top_n)
+    headers = {"Authorization": f"Bearer {clean_key}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=8.0) as client:
         resp = await client.post(endpoint, json=payload, headers=headers)
         resp.raise_for_status()

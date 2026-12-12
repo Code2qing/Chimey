@@ -95,7 +95,7 @@ async def cb_llm_slot_picker(
         binding = await llm_repository.get_binding(session, chat_id) if models else None
     if not models:
         await callback.answer(
-            "尚未注册任何模型，请先在控制台【🌐 模型与供应商】中添加供应商与模型",
+            "尚未注册任何模型，请先在控制台【⚙️ 全局配置 -> 🌐 模型与供应商】中添加供应商与模型",
             show_alert=True,
         )
         return

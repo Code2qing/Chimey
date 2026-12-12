@@ -9,6 +9,7 @@ from aiogram.methods import SendVoice
 from cryptography.fernet import Fernet
 from sqlalchemy.exc import IntegrityError
 
+from src.bot.handlers.admin.global_config_keyboards import _build_gcfg_root_keyboard
 from src.bot.handlers.admin.keyboards import _build_chat_menu_keyboard, _build_root_keyboard
 from src.bot.handlers.admin.persona_keyboards import (
     _build_preset_detail_keyboard,
@@ -55,7 +56,10 @@ def _make_callback(data: str) -> MagicMock:
 
 def test_root_chat_and_persona_keyboards_expose_tts_entries():
     root_cbs = [b.callback_data for row in _build_root_keyboard().inline_keyboard for b in row]
-    assert "adm:ttshub" in root_cbs
+    assert "adm:ttshub" not in root_cbs
+    assert "adm:gcfg" in root_cbs
+    gcfg_cbs = [b.callback_data for row in _build_gcfg_root_keyboard().inline_keyboard for b in row]
+    assert "adm:ttshub" in gcfg_cbs
 
     fake_chat = SimpleNamespace(
         chat_id=-1001,

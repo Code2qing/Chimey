@@ -7,6 +7,7 @@ from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.services.global_config import get_global_config
 from src.services.llm_config import decrypt_api_key, mask_api_key
 from src.services.persona import truncate_label
 from src.services.tts import (
@@ -37,7 +38,9 @@ def _voice_short_label(voice: Any) -> str:
     return f"{prov_name}{voice.display_name}"
 
 
-def _render_ttshub_text(global_cfg: Any, providers: Sequence[Any]) -> str:
+def _render_ttshub_text(
+    global_cfg: Any, providers: Sequence[Any], *, tts_timeout: float | None = None
+) -> str:
     """渲染「🔊 语音与 TTS 管理」总览文本。"""
     enabled = bool(global_cfg and global_cfg.enabled)
     status = "🟢 已开启" if enabled else "🔴 已关闭"
@@ -48,11 +51,13 @@ def _render_ttshub_text(global_cfg: Any, providers: Sequence[Any]) -> str:
     )
     auto_max, explicit_max = resolve_effective_thresholds(global_cfg, None)
     auto_disp = f"{auto_max} 字" if auto_max > 0 else "0（仅主动模式）"
+    timeout_val = get_global_config().tts_timeout if tts_timeout is None else tts_timeout
     lines = [
         "🔊 <b>语音与 TTS 管理中心</b>\n",
         f"- <b>全局总开关</b>：{status}",
         f"- <b>全局默认音色</b>：<code>{default_voice}</code>",
         f"- <b>全局默认阈值</b>：短文本自动 <code>{auto_disp}</code> ｜ 主动上限 <code>{explicit_max} 字</code>",
+        f"- <b>合成请求超时</b>：<code>{timeout_val:g}s</code>",
         f"- <b>已注册供应商</b>：<code>{len(providers)}</code> 家",
     ]
     if not providers:
@@ -62,9 +67,12 @@ def _render_ttshub_text(global_cfg: Any, providers: Sequence[Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_ttshub_keyboard(global_cfg: Any, providers: Sequence[Any]) -> InlineKeyboardMarkup:
+def _build_ttshub_keyboard(
+    global_cfg: Any, providers: Sequence[Any], *, tts_timeout: float | None = None
+) -> InlineKeyboardMarkup:
     enabled = bool(global_cfg and global_cfg.enabled)
     auto_max, explicit_max = resolve_effective_thresholds(global_cfg, None)
+    timeout_val = get_global_config().tts_timeout if tts_timeout is None else tts_timeout
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
@@ -81,6 +89,11 @@ def _build_ttshub_keyboard(global_cfg: Any, providers: Sequence[Any]) -> InlineK
                 text=f"📐 主动上限：{explicit_max}字", callback_data="adm:ttsglobal_cfg:explicit"
             ),
         ],
+        [
+            InlineKeyboardButton(
+                text=f"⏱️ 合成超时：{timeout_val:g}s", callback_data="adm:gc:e:tts_timeout"
+            ),
+        ],
     ]
     for prov in providers:
         v_cnt = len(getattr(prov, "voices", None) or [])
@@ -95,7 +108,7 @@ def _build_ttshub_keyboard(global_cfg: Any, providers: Sequence[Any]) -> InlineK
     rows.append(
         [
             InlineKeyboardButton(text="➕ 新增 TTS 供应商", callback_data="adm:ttsprovadd"),
-            InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root"),
+            InlineKeyboardButton(text="🔙 返回全局配置", callback_data="adm:gcfg"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
