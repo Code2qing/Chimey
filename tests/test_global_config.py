@@ -190,7 +190,7 @@ async def test_global_config_store_load_encrypt_write_through_and_reset(monkeypa
 
     # 3. 恢复默认：删 DB 行并还原内存快照
     await store.reset_value(sf, "llm_max_iterations")
-    assert store.get().llm_max_iterations == 3
+    assert store.get().llm_max_iterations == 8
     assert "llm_max_iterations" not in fake_db
     assert not store.is_overridden("llm_max_iterations")
 
@@ -414,7 +414,7 @@ async def test_global_config_store_concurrency_rollback_and_url_bounds():
     # 并发写同一键：最终内存与 DB 保持一致
     await asyncio.gather(
         store.set_value(sf, "llm_max_iterations", 5),
-        store.set_value(sf, "llm_max_iterations", 8),
+        store.set_value(sf, "llm_max_iterations", 9),
     )
     assert str(store.get().llm_max_iterations) == db_state["llm_max_iterations"]
 
@@ -615,17 +615,21 @@ async def test_pr39_review_fixes_deprecated_env_required_str_default_delete_and_
     # M1: 必填 str 项拒绝 CLEAR_TOKENS ('-', '无', 'none')
     for token in ("-", "无", "none"):
         with pytest.raises(GlobalConfigValidationError, match="必填项"):
-            parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_model"], token)
+            parse_and_validate_config_input(
+                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
+            )
         with pytest.raises(GlobalConfigValidationError, match="必填项"):
-            validate_typed_config_value(GLOBAL_CONFIG_SPECS["embedding_model"], token)
+            validate_typed_config_value(
+                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
+            )
 
-    # M2: int 写回默认值时自动删 DB 键并移除自定义标记
+    # M2: int 写回默认值 (8) 时自动删 DB 键并移除自定义标记
     mock_repo = AsyncMock()
     store = GlobalConfigStore(repo=mock_repo)
     sf = FakeSessionFactory()
     await store.set_value(sf, "llm_max_iterations", 6)
     assert store.is_overridden("llm_max_iterations")
-    await store.set_value(sf, "llm_max_iterations", 3)
+    await store.set_value(sf, "llm_max_iterations", 8)
     assert not store.is_overridden("llm_max_iterations")
     mock_repo.delete_key.assert_awaited_once()
 

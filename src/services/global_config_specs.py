@@ -17,9 +17,9 @@ ValueType = Literal[
     "choice",
 ]
 
-DEFAULT_EMBEDDING_QUERY_INSTRUCTION = (
-    "Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: "
-)
+MIN_AGENT_MAX_ITERATIONS = 1
+MAX_AGENT_MAX_ITERATIONS = 20
+DEFAULT_AGENT_MAX_ITERATIONS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +31,9 @@ class ConfigCategoryMeta:
     short_label: str
     description: str
     parent_category: str | None = None
+    parent_callback: str | None = None
+    parent_label: str | None = None
+    host_direct: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +60,7 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         key="general",
         title="🧩 基础与问答",
         short_label="🧩 基础与问答",
-        description="未激活群联系管理员用户名、Agent 工具调用最大轮数",
+        description="未激活群联系管理员用户名、Agent 默认最大迭代轮数",
     ),
     "retrieval": ConfigCategoryMeta(
         key="retrieval",
@@ -84,11 +87,22 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         description="Stage 1 外部语义兜底评估端点、模型、密钥与阈值",
         parent_category="proactive",
     ),
-    "media": ConfigCategoryMeta(
-        key="media",
-        title="🖼️ 视觉与语音参数",
-        short_label="🖼️ 视觉与语音",
-        description="视觉图片缩放质量、视觉超时与 TTS 合成超时",
+    "vision": ConfigCategoryMeta(
+        key="vision",
+        title="🖼️ 视觉转写参数",
+        short_label="🖼️ 视觉参数",
+        description="视觉图片缩放边长、JPEG 压缩质量与视觉调用超时",
+        parent_callback="adm:llmhub",
+        parent_label="模型与供应商",
+    ),
+    "tts": ConfigCategoryMeta(
+        key="tts",
+        title="🔊 语音与 TTS",
+        short_label="🔊 语音与 TTS",
+        description="TTS 语音合成请求超时（托管于语音与 TTS 中心）",
+        parent_callback="adm:ttshub",
+        parent_label="语音与 TTS",
+        host_direct=True,
     ),
     "pipeline": ConfigCategoryMeta(
         key="pipeline",
@@ -97,15 +111,6 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         description="Redis Stream 保留天数、Pending 巡检与切片时间窗口",
     ),
 }
-
-TOP_LEVEL_CATEGORY_KEYS: tuple[str, ...] = (
-    "general",
-    "retrieval",
-    "web_search",
-    "proactive",
-    "media",
-    "pipeline",
-)
 
 _SPEC_LIST: tuple[ConfigSpec, ...] = (
     # 🧩 基础与问答
@@ -122,28 +127,32 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         category="general",
         label="Agent 最大迭代轮数",
         value_type="int",
-        default=3,
+        default=DEFAULT_AGENT_MAX_ITERATIONS,
         unit="轮",
-        min_val=1,
-        max_val=20,
-        hint="请输入单次问答允许的最大工具调用迭代轮数（整数，1 ~ 20，默认 3）",
+        min_val=MIN_AGENT_MAX_ITERATIONS,
+        max_val=MAX_AGENT_MAX_ITERATIONS,
+        hint=(
+            f"请输入全局默认单次问答允许的最大工具调用迭代轮数"
+            f"（整数，{MIN_AGENT_MAX_ITERATIONS} ~ {MAX_AGENT_MAX_ITERATIONS}，"
+            f"默认 {DEFAULT_AGENT_MAX_ITERATIONS}；单群可在「🚦 问答流控」中单独覆写）"
+        ),
     ),
     # 🧠 向量与检索
     ConfigSpec(
         key="embedding_model",
         category="retrieval",
         label="Embedding 模型",
-        value_type="str",
-        default="openai/Qwen/Qwen3-Embedding-0.6B",
-        hint="请输入向量模型标识（如 <code>openai/Qwen/Qwen3-Embedding-0.6B</code>，向量维度需为 1024）",
+        value_type="optional_str",
+        default=None,
+        hint="请输入向量模型标识（如 <code>openai/@cf/qwen/qwen3-embedding-0.6b</code>，向量维度需为 1024），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="embedding_api_base",
         category="retrieval",
         label="Embedding API Base",
-        value_type="url",
-        default="https://api.siliconflow.cn/v1",
-        hint="请输入 Embedding 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头）",
+        value_type="optional_url",
+        default=None,
+        hint="请输入 Embedding 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头，如 Cloudflare Workers AI 兼容地址），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="embedding_api_key",
@@ -160,9 +169,9 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         category="retrieval",
         label="Embedding Query 指令前缀",
         value_type="multiline_str",
-        default=DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
+        default="",
         allow_empty_str=True,
-        hint="请输入检索 Query 前缀指令（支持字面量 <code>\\n</code> 表示换行；无需 Instruct 时发送 <code>-</code> 清空）",
+        hint="请输入检索 Query 前缀指令（默认为空；使用 Qwen3-Embedding 等非对称模型可填 <code>Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\\nQuery: </code>，发送 <code>-</code> 清空）",
     ),
     ConfigSpec(
         key="rerank_enabled",
@@ -176,17 +185,17 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         key="rerank_model",
         category="retrieval",
         label="Rerank 模型",
-        value_type="str",
-        default="siliconflow/BAAI/bge-reranker-v2-m3",
-        hint="请输入精排模型标识（如 <code>siliconflow/BAAI/bge-reranker-v2-m3</code> 或 <code>@cf/...</code>）",
+        value_type="optional_str",
+        default=None,
+        hint="请输入精排模型标识（如 <code>@cf/baai/bge-reranker-base</code> 或 <code>siliconflow/BAAI/bge-reranker-v2-m3</code>），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="rerank_api_base",
         category="retrieval",
         label="Rerank API Base",
-        value_type="url",
-        default="https://api.siliconflow.cn/v1",
-        hint="请输入 Rerank 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头）",
+        value_type="optional_url",
+        default=None,
+        hint="请输入 Rerank 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="rerank_api_key",
@@ -379,10 +388,10 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         max_val=1.0,
         hint="请输入 System-One 判定命中阈值（0.0 ~ 1.0 之间小数，默认 0.6）",
     ),
-    # 🖼️ 视觉与语音参数
+    # 🖼️ 视觉转写参数（归属模型与供应商子页）
     ConfigSpec(
         key="vision_max_dimension",
-        category="media",
+        category="vision",
         label="图片最大边长",
         value_type="int",
         default=1280,
@@ -393,7 +402,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
     ),
     ConfigSpec(
         key="vision_jpeg_quality",
-        category="media",
+        category="vision",
         label="JPEG 压缩质量",
         value_type="int",
         default=85,
@@ -403,7 +412,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
     ),
     ConfigSpec(
         key="vision_timeout",
-        category="media",
+        category="vision",
         label="视觉调用超时",
         value_type="float",
         default=30.0,
@@ -413,9 +422,10 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         min_exclusive=True,
         hint="请输入视觉模型单次调用超时秒数（0 ~ 300 正数，默认 30.0）",
     ),
+    # 🔊 语音与 TTS 参数（托管于语音与 TTS 中心主面板）
     ConfigSpec(
         key="tts_timeout",
-        category="media",
+        category="tts",
         label="TTS 合成超时",
         value_type="float",
         default=25.0,

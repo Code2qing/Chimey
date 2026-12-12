@@ -13,6 +13,12 @@ from src.bot.utils.chat_status import (
     DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS,
 )
 from src.services.billing import format_limit_amount
+from src.services.global_config import get_global_config
+from src.services.global_config_schema import (
+    MAX_AGENT_MAX_ITERATIONS,
+    MIN_AGENT_MAX_ITERATIONS,
+    normalize_chat_max_iterations,
+)
 from src.services.persona import format_prompt_preview, resolve_chat_persona
 
 from .consts import (
@@ -281,6 +287,12 @@ def _build_proactive_center_keyboard(
 def _format_flow_btn_text(key: str, label: str, current: Any) -> str:
     if key == "daily_limit" and current is not None:
         disp = format_limit_amount(float(current))
+    elif key == "max_iterations":
+        normalized = normalize_chat_max_iterations(current)
+        if normalized is not None:
+            disp = f"{normalized}轮"
+        else:
+            disp = f"全局({get_global_config().llm_max_iterations})"
     else:
         disp = str(current) if current is not None else "未设置"
     return f"{label}：{disp}"
@@ -308,11 +320,18 @@ def _render_flowctl_text(chat: Any) -> str:
     q_limit = getattr(chat, "agent_daily_question_limit", 200)
     if not isinstance(q_limit, int) or isinstance(q_limit, bool):
         q_limit = 200
+    normalized_iter = normalize_chat_max_iterations(getattr(chat, "agent_max_iterations", None))
+    global_iter = get_global_config().llm_max_iterations
+    if normalized_iter is not None:
+        iter_disp = f"{normalized_iter} 轮（群覆写）"
+    else:
+        iter_disp = f"跟随全局 ({global_iter} 轮)"
     return (
         "🚦 <b>问答流控配置</b>\n\n"
         f"- <b>并发问答数</b>：<code>{chat.agent_max_concurrency}</code>（该群同时进行的问答上限）\n"
         f"- <b>每日 Credits 限额</b>：<code>{daily_disp}</code>（按群时区每日 00:00 重置；准入预检拦截超额请求）\n"
         f"- <b>每日问答次数上限</b>：<code>{q_limit}</code>（按群时区每日 00:00 重置；Credits 之外的次数保底）\n"
-        f"- <b>个人频次上限 / 个人时间窗口</b>：<code>{count}</code> 次 / <code>{window}</code> 秒（单人滑动时间窗口）\n\n"
+        f"- <b>个人频次上限 / 个人时间窗口</b>：<code>{count}</code> 次 / <code>{window}</code> 秒（单人滑动时间窗口）\n"
+        f"- <b>最大迭代轮数</b>：<code>{iter_disp}</code>（单次问答最多工具调用轮数，{MIN_AGENT_MAX_ITERATIONS} ~ {MAX_AGENT_MAX_ITERATIONS}）\n\n"
         "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
     )

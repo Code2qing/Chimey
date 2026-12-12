@@ -94,7 +94,7 @@ async def test_global_config_panel_toggle_cycle_edit_secret_and_reset(monkeypatc
     # 1. 进入全局配置首页与网络搜索分类
     cb_root = _make_callback("adm:gcfg")
     await cb_gcfg_root(cb_root, fsm, config_store=store)
-    assert "全局运行期配置中心" in cb_root.message.edit_text.await_args.args[0]
+    assert "全局配置中心" in cb_root.message.edit_text.await_args.args[0]
 
     cb_cat = _make_callback("adm:gc:c:web_search")
     await cb_gcfg_category(cb_cat, fsm, config_store=store)

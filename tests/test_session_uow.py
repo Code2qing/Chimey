@@ -68,7 +68,14 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     chunk_repo.vector_search.side_effect = lambda **kw: timeline.append("db:vector") or [row]
     chunk_repo.trgm_search.side_effect = lambda **kw: timeline.append("db:trgm") or [MagicMock(id=2, raw_content="c2", start_time=row.start_time, end_time=row.end_time)]
 
-    search_svc = HybridSearchService(embedding_service=_FakeEmbed(), chunk_repo=chunk_repo, rerank_enabled=True, rerank_api_key="rk")
+    search_svc = HybridSearchService(
+        embedding_service=_FakeEmbed(),
+        chunk_repo=chunk_repo,
+        rerank_enabled=True,
+        rerank_api_base="https://api.example.com/v1",
+        rerank_api_key="rk",
+        rerank_model="test-rerank",
+    )
     search_svc._second_stage_rerank = AsyncMock(side_effect=lambda **kw: timeline.append("rerank:http") or kw["candidates"])  # type: ignore[method-assign]
 
     factory = _TrackedUoWFactory(timeline, AsyncMock())

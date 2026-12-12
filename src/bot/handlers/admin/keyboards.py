@@ -67,7 +67,7 @@ _PROACTIVE_SHORT_LABELS = {"all": "全", "utility_only": "实用", "banter_only"
 
 
 def _build_root_keyboard() -> InlineKeyboardMarkup:
-    """构建控制台首页键盘。"""
+    """构建控制台首页键盘（日常运营入口 + 统一全局配置中心）。"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -76,11 +76,7 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="🤖 机器人管理", callback_data="adm:bots"),
-                InlineKeyboardButton(text="🌐 模型与供应商", callback_data="adm:llmhub"),
-            ],
-            [
                 InlineKeyboardButton(text="🎭 预设人设", callback_data="adm:personas:0"),
-                InlineKeyboardButton(text="🔊 语音与 TTS", callback_data="adm:ttshub"),
             ],
             [
                 InlineKeyboardButton(text="⚙️ 全局配置", callback_data="adm:gcfg"),
@@ -110,10 +106,8 @@ def _render_root_text(
         "📋 <b>群组管理</b>：群组启停、人设、主动讨论、流控与 LLM\n"
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
         "🤖 <b>机器人管理</b>：多 Bot 实例状态与在线纳管\n"
-        "🌐 <b>模型与供应商</b>：供应商密钥、模型单价与全局默认\n"
         "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n"
-        "🔊 <b>语音与 TTS</b>：管理语音供应商、音色试听、人设音色与群组开关\n"
-        "⚙️ <b>全局配置</b>：在线管理检索、搜索、主动引擎、视觉与运维参数（即时生效）\n\n"
+        "⚙️ <b>全局配置</b>：统一管理模型与供应商、向量检索、语音 TTS、网络搜索、主动引擎与运维参数\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 

@@ -248,6 +248,8 @@ async def _run_agent_chat_turn(
         }
         if ctx.tts_cfg is not None:
             chat_kwargs["tts_config"] = ctx.tts_cfg
+        if ctx.max_iterations is not None:
+            chat_kwargs["max_iterations"] = ctx.max_iterations
         return await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_agent_turn_exception(

@@ -15,6 +15,7 @@ from src.services.agent_prompt import (
 from src.services.agent_types import AgentChatResponse, _UsageAccumulator
 from src.services.billing import LLMCallUsage
 from src.services.global_config import get_global_config
+from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.services.tools import dispatch_tool_call, get_tools_schema
 from src.services.tts.script import build_tts_prompt_section
@@ -43,6 +44,11 @@ class AgentService:
         if self._max_iterations is not None:
             return self._max_iterations
         return get_global_config().llm_max_iterations
+
+    def _resolve_effective_max_iterations(self, max_iterations: int | None) -> int:
+        """解析单次调用生效的最大迭代轮数，拦截非正整数/布尔值并安全回退默认值。"""
+        normalized = normalize_chat_max_iterations(max_iterations)
+        return normalized if normalized is not None else self.max_iterations
 
     @property
     def enable_web_search(self) -> bool:
@@ -280,11 +286,13 @@ class AgentService:
         active_tools: list[dict[str, Any]],
         llm_config: ResolvedLLMConfig,
         tracker: _UsageAccumulator,
+        max_iterations: int | None = None,
     ) -> tuple[int, float, float, list[str], Any | None]:
         """执行 Bounded ReAct 多轮循环，直到模型停止调用工具或触达最大轮数上限。"""
+        effective_max = self._resolve_effective_max_iterations(max_iterations)
         total_llm_time, total_tool_time, rounds_executed = 0.0, 0.0, 0
         tools_invoked: list[str] = []
-        for _ in range(self.max_iterations):
+        for _ in range(effective_max):
             rounds_executed += 1
             response, llm_elapsed = await self._call_completion(
                 llm_config, messages, active_tools, tracker, chat_id, f"Round {rounds_executed}"
@@ -309,11 +317,20 @@ class AgentService:
         llm_config: ResolvedLLMConfig,
         tracker: _UsageAccumulator,
         start_time: float,
+        max_iterations: int | None = None,
     ) -> AgentChatResponse:
         """执行 ReAct 循环并汇总最终响应（含触达最大轮数时的收尾总结）。"""
+        effective_max = self._resolve_effective_max_iterations(max_iterations)
         active_tools = get_tools_schema(enable_web_search=self.enable_web_search)
         rounds_executed, llm_t, tool_t, tools_invoked, done_resp = await self._run_react_loop(
-            factory, chat_id, timezone_str, messages, active_tools, llm_config, tracker
+            factory,
+            chat_id,
+            timezone_str,
+            messages,
+            active_tools,
+            llm_config,
+            tracker,
+            max_iterations=effective_max,
         )
         if done_resp is not None:
             return tracker.finalize_response(
@@ -321,7 +338,7 @@ class AgentService:
                 chat_id,
                 chat_title,
                 rounds_executed,
-                self.max_iterations,
+                effective_max,
                 start_time,
                 llm_t,
                 tool_t,
@@ -344,7 +361,7 @@ class AgentService:
             chat_id,
             chat_title,
             rounds_executed,
-            self.max_iterations,
+            effective_max,
             start_time,
             llm_t + final_llm_t,
             tool_t,
@@ -370,6 +387,7 @@ class AgentService:
         image_data_url: str | None = None,
         tts_config: ResolvedTTSConfig | None = None,
         scene_instruction: str | None = None,
+        max_iterations: int | None = None,
     ) -> AgentChatResponse:
         """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
@@ -402,6 +420,7 @@ class AgentService:
                 llm_config,
                 tracker,
                 time.perf_counter(),
+                max_iterations=max_iterations,
             )
         except Exception as exc:
             tracker.attach_partial_usage(exc)

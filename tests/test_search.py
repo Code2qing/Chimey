@@ -39,7 +39,9 @@ async def test_search_first_stage_and_rerank():
 
     search_service = HybridSearchService(
         embedding_service=mock_embedding,
+        rerank_api_base="https://api.siliconflow.cn/v1",
         rerank_api_key="fake-key",
+        rerank_model="siliconflow/BAAI/bge-reranker-v2-m3",
         rerank_enabled=True,
     )
 
@@ -468,6 +470,7 @@ async def test_hybrid_search_timing_logs(caplog):
         embedding_service=mock_embedding,
         chunk_repo=mock_chunk_repo,
         rerank_enabled=True,
+        rerank_api_base="https://api.siliconflow.cn/v1",
         rerank_api_key="test-key",
         rerank_model="test-reranker",
     )

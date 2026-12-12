@@ -36,6 +36,7 @@ from src.db.session import SessionFactory
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
+from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
 from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
@@ -200,12 +201,14 @@ async def _load_proxy_context(
     str,
     str | None,
     ResolvedTTSConfig | None,
+    int | None,
     str | None,
 ]:
-    """短只读事务：实时读取最新群配置（时区、标题、生效人设）、解析按群 LLM/TTS 配置并构建工作记忆。"""
+    """短只读事务：实时读取最新群配置（时区、标题、生效人设、最大迭代轮数）、解析按群 LLM/TTS 配置并构建工作记忆。"""
     live_tz = fallback_timezone
     live_title = fallback_title
     live_prompt = fallback_prompt
+    live_max_iter: int | None = None
     async with session_factory() as session:
         chat_rec = await chat_repo.get_chat(session, target_chat_id)
         if chat_rec is not None and isinstance(getattr(chat_rec, "chat_id", None), int):
@@ -216,15 +219,18 @@ async def _load_proxy_context(
             if isinstance(raw_title, str) and raw_title.strip():
                 live_title = raw_title
             live_prompt = resolve_effective_system_prompt(chat_rec)
+            live_max_iter = normalize_chat_max_iterations(
+                getattr(chat_rec, "agent_max_iterations", None)
+            )
         try:
             llm_cfg = await resolve_chat_llm_config(session, target_chat_id, chat_repo)
         except LLMConfigError as exc:
-            return None, [], live_tz, live_title, live_prompt, None, f"⚠️ {exc}"
+            return None, [], live_tz, live_title, live_prompt, None, None, f"⚠️ {exc}"
         tts_cfg = await resolve_chat_tts_config(session, target_chat_id, chat_record=chat_rec)
         recent_context = await memory_service.build_working_memory(
             session=session, chat_id=target_chat_id, timezone_str=live_tz
         )
-    return llm_cfg, recent_context, live_tz, live_title, live_prompt, tts_cfg, None
+    return llm_cfg, recent_context, live_tz, live_title, live_prompt, tts_cfg, live_max_iter, None
 
 
 async def _handle_proxy_turn_error(
@@ -308,6 +314,7 @@ async def _execute_proxy_turn(
     llm_repo: LLMRepository = default_llm_repo,
     tts_cfg: ResolvedTTSConfig | None = None,
     typing_task: asyncio.Task[Any] | None = None,
+    max_iterations: int | None = None,
 ) -> None:
     """在无长事务状态下执行代理 Agent 对话、记录流水并返回给管理员私聊。"""
     sender = message.from_user
@@ -330,6 +337,8 @@ async def _execute_proxy_turn(
         }
         if tts_cfg is not None:
             chat_kwargs["tts_config"] = tts_cfg
+        if max_iterations is not None:
+            chat_kwargs["max_iterations"] = max_iterations
         reply_content = await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_proxy_turn_error(
@@ -390,6 +399,7 @@ async def handle_proxy_chat_message(
         live_title,
         live_prompt,
         tts_cfg,
+        live_max_iter,
         err_text,
     ) = await _load_proxy_context(
         session_factory,
@@ -409,7 +419,7 @@ async def handle_proxy_chat_message(
             message, bot, session_factory, llm_cfg, target_chat_id,
             live_title, live_tz, live_prompt,
             user_query, image_data_url, recent_context, llm_repo=llm_repo,
-            tts_cfg=tts_cfg, typing_task=typing_task,
+            tts_cfg=tts_cfg, typing_task=typing_task, max_iterations=live_max_iter,
         )
     finally:
         await _stop_typing_task(typing_task)

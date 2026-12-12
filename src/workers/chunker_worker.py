@@ -61,6 +61,20 @@ class ChunkerWorker:
         self.chat_repo = chat_repo
         self._recent_days_override = recent_days
         self.running = True
+        self._warned_unconfigured = False
+
+    def _ensure_embedding_configured(self) -> bool:
+        """检查 Embedding 服务是否已配置，未配置时仅首次记录告警并跳过切片。"""
+        if getattr(self.embedding_service, "is_configured", True):
+            self._warned_unconfigured = False
+            return True
+        if not self._warned_unconfigured:
+            logger.warning(
+                "⏸️ [ChunkerWorker] Embedding 模型或 API Base 尚未配置，暂跳过长期记忆分块；"
+                "请在超管私聊控制台【⚙️ 全局配置 -> 🧠 向量与检索】完成配置。"
+            )
+            self._warned_unconfigured = True
+        return False
 
     @property
     def recent_days(self) -> int | None:
@@ -81,6 +95,8 @@ class ChunkerWorker:
 
     async def run_once(self) -> int:
         """执行一次全量群组切片扫描与处理，返回成功切片的分块数量"""
+        if not self._ensure_embedding_configured():
+            return 0
         start_time = self._get_cutoff_time()
         async with self.session_factory() as session:
             chat_ids = await self.message_repo.get_unchunked_chat_ids(
@@ -180,6 +196,8 @@ class ChunkerWorker:
 
     async def process_chat_chunks(self, chat_id: int) -> int:
         """检查特定群组是否满足切片触发条件并执行分块（读/计算/写三段隔离）"""
+        if not self._ensure_embedding_configured():
+            return 0
         candidates = await self._fetch_chunk_candidates(chat_id, self._get_cutoff_time())
         if not candidates:
             return 0

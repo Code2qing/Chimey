@@ -37,6 +37,7 @@ from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
 from src.services.global_config import get_global_config
+from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
@@ -226,6 +227,9 @@ class ProactiveWorker:
                     return None
                 cfg.chat_title = chat_rec.title or cfg.chat_title
                 cfg.custom_system_prompt = resolve_effective_system_prompt(chat_rec)
+                cfg.agent_max_iterations = normalize_chat_max_iterations(
+                    getattr(chat_rec, "agent_max_iterations", None)
+                )
                 tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
                 return recent_context, llm_cfg, tts_cfg
         if stale_reason is not None:
@@ -345,6 +349,8 @@ class ProactiveWorker:
                 chat_kwargs["tts_config"] = tts_cfg
             if prompts.scene_instruction:
                 chat_kwargs["scene_instruction"] = prompts.scene_instruction
+            if cfg.agent_max_iterations is not None:
+                chat_kwargs["max_iterations"] = cfg.agent_max_iterations
             reply_content = await agent_service.chat(**chat_kwargs)
         except Exception as exc:
             await self._handle_generation_error(exc, parsed, decision_type)
