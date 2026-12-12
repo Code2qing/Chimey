@@ -314,8 +314,10 @@ async def push_reply_chunks_to_stream(
     user_message_id: int,
     sent_messages: list[Any],
     source_chunks: list[str],
+    bot_id: int | None = None,
 ) -> None:
     """将已发送的机器人回复按发送前原文分段推入 Redis Stream 管道。"""
+    resolved_bot_id = bot_id if isinstance(bot_id, int) and not isinstance(bot_id, bool) else None
     for idx, sent_msg in enumerate(sent_messages[: len(source_chunks)]):
         await push_message_to_stream(
             redis_client=redis_client,
@@ -323,6 +325,7 @@ async def push_reply_chunks_to_stream(
             is_self=True,
             reply_to_message_id=user_message_id if idx == 0 else None,
             text_override=source_chunks[idx],
+            bot_id=resolved_bot_id,
         )
 
 

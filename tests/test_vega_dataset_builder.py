@@ -371,3 +371,35 @@ def test_export_splits_drop_low_confidence(tmp_path):
     assert len(review_rows) == 2
     assert len(train_rows) + len(cal_rows) + len(eval_rows) == 10
     assert all(r["expected"]["intent"] == "chat" for r in train_rows + cal_rows + eval_rows)
+
+
+@pytest.mark.asyncio
+async def test_fetch_bot_usernames_uses_chats_and_users_pk(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from scripts.vega_dataset_sampler import _fetch_bot_usernames
+
+    chat_res = MagicMock()
+    chat_res.scalars.return_value.all.return_value = [1001]
+    user_res = MagicMock()
+    user_res.all.return_value = [
+        ("Alpha_Bot", ["Old_Alpha_Bot"]),
+        ("Beta_Bot", []),
+    ]
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[chat_res, user_res])
+
+    monkeypatch.setattr(
+        "scripts.vega_dataset_sampler.settings",
+        MagicMock(get_bot_tokens=lambda: ["1002:secret_tok"]),
+    )
+
+    usernames = await _fetch_bot_usernames(session)
+    assert usernames == {"alpha_bot", "old_alpha_bot", "beta_bot"}
+    assert session.execute.await_count == 2
+    # 确认两条查询只涉及 chats 和 users，不扫描 messages 表
+    sql_0 = str(session.execute.call_args_list[0].args[0])
+    sql_1 = str(session.execute.call_args_list[1].args[0])
+    assert "FROM chats" in sql_0 and "messages" not in sql_0
+    assert "FROM users" in sql_1 and "messages" not in sql_1
+

@@ -60,14 +60,13 @@ async def main() -> None:
 
     redis_client = get_redis_client()
 
-    # 2. 统一初始化并加载所有 Telegram Bot 实例
-    await bot_manager.load_all(
-        session_factory=async_session_factory,
-        fallback_tokens=tokens,
-    )
+    # 2. 统一初始化并加载 .env 声明的所有 Telegram Bot 实例
+    await bot_manager.load_all(tokens)
     active_bots = bot_manager.get_all_bots()
     if not active_bots:
-        logger.error("No active Telegram bots configured. Please configure .env or DB.")
+        logger.error(
+            "No valid Telegram bots loaded. Please configure TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKENS in .env."
+        )
         sys.exit(1)
     logger.info("Loaded %d active Telegram bots.", len(active_bots))
 

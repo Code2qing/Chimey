@@ -5,6 +5,7 @@ import html
 import redis.asyncio as aioredis
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.bot.manager import bot_manager
 from src.bot.utils.throttler import (
     DEFAULT_DAILY_LIMIT,
     DEFAULT_MAX_CONCURRENCY,
@@ -12,8 +13,7 @@ from src.bot.utils.throttler import (
 )
 from src.db.models import ChatLLMConfig, ChatTTSConfig
 from src.db.redis import get_redis_client
-from src.db.repositories import BotRepository, ChatRepository
-from src.db.repositories import bot_repo as default_bot_repo
+from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
@@ -105,7 +105,7 @@ def _render_root_text(
         f"{overview}"
         "📋 <b>群组管理</b>：群组启停、人设、主动讨论、流控与 LLM\n"
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
-        "🤖 <b>机器人管理</b>：多 Bot 实例状态与在线纳管\n"
+        "🤖 <b>机器人管理</b>：查看已加载的在线 Bot 与管辖群组\n"
         "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n"
         "⚙️ <b>全局配置</b>：统一管理模型与供应商、向量检索、语音 TTS、网络搜索、主动引擎与运维参数\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
@@ -115,7 +115,6 @@ def _render_root_text(
 async def _load_root_overview(
     session_factory: SessionFactory | None,
     chat_repo: ChatRepository = default_chat_repo,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> tuple[int | None, int | None, int | None]:
     """短只读事务查询控制台首页全局计数；未传 session_factory 时跳过。"""
     if session_factory is None:
@@ -123,8 +122,7 @@ async def _load_root_overview(
     try:
         async with session_factory() as session:
             chats = await chat_repo.list_all_chats(session)
-            bots = await bot_repo.list_active_bots(session)
-        return len(chats), sum(1 for c in chats if c.is_active), len(bots)
+        return len(chats), sum(1 for c in chats if c.is_active), len(bot_manager.get_all_bots())
     except Exception:
         return None, None, None
 
@@ -214,11 +212,12 @@ def _render_chat_menu_text(
     )
     llm_tag = f"按群 <code>{html.escape(llm_model)}</code>" if llm_model else "全局默认"
     raw_bot_id = getattr(chat, "bot_id", None)
-    bot_id_disp = (
+    assigned_bot_id = (
         raw_bot_id
         if isinstance(raw_bot_id, int) and not isinstance(raw_bot_id, bool)
-        else "自动绑定"
+        else None
     )
+    bot_id_disp = html.escape(bot_manager.format_bot_label(assigned_bot_id))
     safe_title = html.escape(chat.title or "未知群组")
     safe_tz = html.escape(str(chat.timezone))
     safe_source = html.escape(str(chat.ingestion_source))
@@ -373,22 +372,18 @@ async def _load_basic_settings_parts(
     session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> tuple:
     """读取群组及负责 Bot 显示名称，返回 (chat, 文本, 键盘)。"""
     async with session_factory() as session:
         chat = await repo.get_chat(session, chat_id)
         if not chat:
-            return None, None, None, False
-        bot_label = None
-        assigned_id = getattr(chat, "bot_id", None)
-        if isinstance(assigned_id, int) and not isinstance(assigned_id, bool):
-            try:
-                bot_acc = await bot_repo.get_bot(session, assigned_id)
-                if bot_acc and getattr(bot_acc, "username", None):
-                    bot_label = f"@{bot_acc.username}"
-            except Exception:
-                bot_label = None
+            return None, None, None
+    assigned_id = getattr(chat, "bot_id", None)
+    bot_label = (
+        bot_manager.format_bot_label(assigned_id)
+        if isinstance(assigned_id, int) and not isinstance(assigned_id, bool)
+        else None
+    )
     return (
         chat,
         _render_basic_settings_text(chat, bot_label=bot_label),
@@ -401,10 +396,9 @@ async def _refresh_basic_settings(
     session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> bool:
     """原地刷新「⚙️ 基础设置」二级子面板；群组不存在时已弹窗提示并返回 False。"""
-    chat, text, kb = await _load_basic_settings_parts(session_factory, chat_id, repo, bot_repo)
+    chat, text, kb = await _load_basic_settings_parts(session_factory, chat_id, repo)
     if not chat:
         await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
         return False

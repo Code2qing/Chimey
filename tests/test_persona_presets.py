@@ -527,7 +527,7 @@ async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatc
     _install_sqlite_async_module(monkeypatch)
     db_path = tmp_path / "persona_s3_m14.db"
     sync_engine = create_engine(f"sqlite:///{db_path}")
-    for tbl in ("bot_accounts", "persona_presets", "chats"):
+    for tbl in ("persona_presets", "chats"):
         Base.metadata.tables[tbl].create(sync_engine)
     sync_engine.dispose()
 

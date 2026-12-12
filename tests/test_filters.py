@@ -315,12 +315,12 @@ async def test_inactive_group_bare_ask_does_not_trigger_election(mock_bot, fake_
 
 
 @pytest.mark.asyncio
-async def test_inactive_group_bare_ask_skips_deactivated_bot(mock_bot, fake_redis):
-    """未激活群组收到裸 /ask 时，已停用 Bot 不应匹配未激活提示。"""
+async def test_inactive_group_bare_ask_skips_unloaded_bot(mock_bot, fake_redis):
+    """未激活群组收到裸 /ask 时，未在 bot_manager 在线池中的 Bot 不应匹配未激活提示。"""
     inactive_filt = BotInvokedInactiveFilter()
     chat_id = -100555777
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "0")
-    bot_manager.set_bot_active(mock_bot.id, False)
+    bot_manager.register_bot_instance(MagicMock(), 999888, "other_bot")
 
     msg = _make_invoke_msg(chat_id)
     msg.text = "/ask"

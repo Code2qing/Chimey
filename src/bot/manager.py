@@ -1,49 +1,47 @@
 import asyncio
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.bot.commands import setup_bot_commands
 from src.bot.request_middlewares import TelegramFloodRetryMiddleware
-from src.db.models import BotAccount
-from src.db.repositories.bot import BotRepository
-from src.db.repositories.bot import bot_repo as default_bot_repo
-from src.db.session import SessionFactory
-from src.services.llm_config import (
-    LLMConfigError,
-    LLMConfigValidationError,
-    decrypt_api_key,
-    encrypt_api_key,
-)
 
 logger = logging.getLogger("memoflow.bot.manager")
 
 
+@dataclass(frozen=True, slots=True)
+class BotInfo:
+    """运行期已加载 Telegram Bot 的只读身份信息。"""
+
+    bot_id: int
+    username: str
+    display_name: str
+
+
 def extract_bot_id_from_token(token: str) -> int | None:
-    """从 Telegram Bot Token 中快速解析 bot_id (Token 规范为 <bot_id>:<secret>)"""
+    """从 Telegram Bot Token 中快速解析 bot_id（Token 规范为 <bot_id>:<secret>）。"""
     parts = token.strip().split(":", 1)
-    return int(parts[0]) if parts[0].isdigit() else None
+    if len(parts) == 2 and parts[0].isascii() and parts[0].isdigit() and bool(parts[1].strip()):
+        return int(parts[0])
+    return None
 
 
 class BotManager:
-    """管理系统内所有 Telegram Bot 实例的生命周期、注册与反查中心"""
+    """管理系统内所有由 .env 声明的 Telegram Bot 实例的生命周期与身份查询。"""
 
-    def __init__(self, repository: BotRepository = default_bot_repo) -> None:
-        self.repo = repository
+    def __init__(self) -> None:
         self._bots: dict[int, Bot] = {}
-        self._identities: dict[int, str] = {}
-        self._inactive_bot_ids: set[int] = set()
-        self._default_bot_id: int | None = None
+        self._infos: dict[int, BotInfo] = {}
         self._lock = asyncio.Lock()
 
     @staticmethod
     def create_bot(token: str) -> Bot:
-        """根据 Token 创建统一默认配置的 Bot 客户端实例（内置 429 退避重试中间件）"""
+        """根据 Token 创建统一默认配置的 Bot 客户端实例（内置 429 退避重试中间件）。"""
         session = AiohttpSession()
         session.middleware(TelegramFloodRetryMiddleware())
         return Bot(
@@ -52,193 +50,6 @@ class BotManager:
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
 
-    def get_bot(self, bot_id: int | None = None) -> Bot | None:
-        """根据 bot_id 获取 Bot 实例；缺省时返回默认主控 Bot 或首个可用活跃 Bot"""
-        if bot_id and bot_id in self._bots and bot_id not in self._inactive_bot_ids:
-            return self._bots[bot_id]
-        if (
-            self._default_bot_id
-            and self._default_bot_id in self._bots
-            and self._default_bot_id not in self._inactive_bot_ids
-        ):
-            return self._bots[self._default_bot_id]
-        active_bots = [b for bid, b in self._bots.items() if bid not in self._inactive_bot_ids]
-        return active_bots[0] if active_bots else None
-
-    def get_all_bots(self) -> list[Bot]:
-        """获取当前内存中所有已挂载的 Bot 客户端实例"""
-        return list(self._bots.values())
-
-    def get_active_bot_ids(self) -> list[int]:
-        """获取所有在线活跃 Bot 的 ID 列表"""
-        return [bid for bid in self._bots if bid not in self._inactive_bot_ids]
-
-    def get_active_bot_usernames(self) -> list[str]:
-        """获取所有在线活跃机器人的小写用户名列表（过滤空值）"""
-        return [
-            self._identities[bid]
-            for bid in self._bots
-            if bid not in self._inactive_bot_ids and self._identities.get(bid)
-        ]
-
-    def set_bot_active(self, bot_id: int, is_active: bool) -> None:
-        """动态更新机器人的内存激活调度状态"""
-        if is_active:
-            self._inactive_bot_ids.discard(bot_id)
-        else:
-            self._inactive_bot_ids.add(bot_id)
-
-    def is_bot_active(self, bot_id: int) -> bool:
-        """判定指定 bot_id 是否处于已挂载且未被停用的运行状态"""
-        if bot_id in self._inactive_bot_ids:
-            return False
-        if not self._bots:
-            return True
-        return bot_id in self._bots
-
-    def set_default_bot_id(self, bot_id: int) -> None:
-        """同步更新内存全局默认主控 Bot ID"""
-        self._default_bot_id = bot_id
-
-    def get_bot_username(self, bot_id: int) -> str:
-        """获取指定 Bot 的小写 username (不带 @)"""
-        return self._identities.get(bot_id, "")
-
-    def is_known_bot(self, user_id: int) -> bool:
-        """O(1) 判定指定 user_id 是否为系统内纳管的任一机器人"""
-        return user_id in self._identities
-
-    def get_known_usernames(self) -> list[str]:
-        """返回所有已纳管机器人的小写用户名列表（过滤空值）"""
-        return [u for u in self._identities.values() if u]
-
-    def register_bot_instance(
-        self, bot: Bot, bot_id: int, username: str, is_default: bool = False
-    ) -> None:
-        """将校验通过的 Bot 实例注册到内存字典中"""
-        self._bots[bot_id] = bot
-        self._identities[bot_id] = (username or "").lower()
-        self._inactive_bot_ids.discard(bot_id)
-        if is_default or self._default_bot_id is None:
-            self._default_bot_id = bot_id
-
-    async def _fetch_db_accounts(
-        self, session_factory: SessionFactory | async_sessionmaker
-    ) -> list[BotAccount]:
-        """在短只读会话内拉取数据库中所有纳管的 Bot 账号"""
-        async with session_factory() as session:
-            return await self.repo.list_all_bots(session)
-
-    async def _mount_db_accounts(self, accounts: Sequence[BotAccount]) -> set[int]:
-        """在无 DB 事务状态下校验并挂载数据库中的 Bot 实例"""
-        known_ids: set[int] = set()
-        for acc in accounts:
-            if not acc.token_enc:
-                continue
-            known_ids.add(acc.bot_id)
-            if not acc.is_active:
-                self._inactive_bot_ids.add(acc.bot_id)
-                continue
-            bot: Bot | None = None
-            try:
-                token = decrypt_api_key(acc.token_enc)
-                bot = self.create_bot(token)
-                me = await bot.me()
-                self.register_bot_instance(bot, me.id, me.username or "", acc.is_default)
-            except Exception as e:
-                if bot is not None:
-                    await self._safe_close_bot(bot)
-                logger.error("Failed to mount bot account %s (%s): %s", acc.bot_id, acc.username, e)
-        return known_ids
-
-    async def _sync_fallback_token(
-        self, token: str, session_factory: SessionFactory | async_sessionmaker | None
-    ) -> None:
-        """校验并注册单个环境变量回退 Token，必要时同步至数据库"""
-        bot = self.create_bot(token)
-        try:
-            me = await bot.me()
-            if me.id in self._bots:
-                await bot.session.close()
-                return
-            self.register_bot_instance(bot, me.id, me.username or "")
-            await self._persist_token_if_possible(
-                me.id, token, me.username, me.full_name, session_factory
-            )
-        except Exception as e:
-            logger.error("Failed to initialize fallback bot token: %s", e)
-            try:
-                await bot.session.close()
-            except Exception:
-                pass
-
-    async def _persist_token_if_possible(
-        self,
-        bot_id: int,
-        token: str,
-        username: str | None,
-        display_name: str | None,
-        session_factory: SessionFactory | async_sessionmaker | None,
-    ) -> None:
-        """当 DB 会话可用时，先只读检查再以独立写事务持久化 fallback bot"""
-        if not session_factory:
-            return
-        try:
-            token_enc = encrypt_api_key(token)
-        except (LLMConfigValidationError, LLMConfigError):
-            token_enc = ""
-        try:
-            async with session_factory() as session:
-                if await self.repo.get_bot(session, bot_id) is not None:
-                    return
-            is_first = len(self._bots) == 1
-            async with session_factory.begin() as session:
-                await self.repo.upsert_bot(
-                    session=session,
-                    bot_id=bot_id,
-                    token_enc=token_enc,
-                    username=(username or "").lower(),
-                    display_name=display_name or username or "Bot",
-                    is_active=True,
-                    is_default=is_first,
-                )
-        except Exception as e:
-            logger.warning("Could not persist fallback bot %s to database: %s", bot_id, e)
-
-    async def load_all(
-        self,
-        session_factory: SessionFactory | async_sessionmaker | None = None,
-        fallback_tokens: Sequence[str] | None = None,
-    ) -> None:
-        """从数据库与环境变量双源加载并注册所有 Bot 实例"""
-        async with self._lock:
-            known_db_bot_ids: set[int] = set()
-            if session_factory:
-                try:
-                    accounts = await self._fetch_db_accounts(session_factory)
-                    known_db_bot_ids = await self._mount_db_accounts(accounts)
-                except Exception as e:
-                    logger.warning("Could not load bots from database: %s", e)
-
-            for token in fallback_tokens or []:
-                bid = extract_bot_id_from_token(token)
-                if bid is not None and (bid in known_db_bot_ids or bid in self._bots):
-                    continue
-                await self._sync_fallback_token(token, session_factory)
-
-    async def _verify_new_bot(self, token: str) -> tuple[Bot, object]:
-        """验活新 Bot Token 并拦截重复添加"""
-        bot = self.create_bot(token)
-        try:
-            me = await bot.me()
-        except Exception:
-            await self._safe_close_bot(bot)
-            raise
-        if me.id in self._bots:
-            await self._safe_close_bot(bot)
-            raise ValueError(f"机器人 @{me.username} (ID: {me.id}) 已经在管理列表中，请勿重复添加。")
-        return bot, me
-
     @staticmethod
     async def _safe_close_bot(bot: Bot) -> None:
         try:
@@ -246,80 +57,129 @@ class BotManager:
         except Exception:
             pass
 
-    async def _save_new_bot_account(
+    def register_bot_instance(
         self,
-        session_factory: SessionFactory | async_sessionmaker,
+        bot: Bot,
         bot_id: int,
-        token: str,
         username: str,
-        display_name: str,
-        is_default: bool,
-    ) -> BotAccount:
-        """以独立短写事务落库并回读新 Bot 账号"""
-        token_enc = encrypt_api_key(token)
-        async with session_factory.begin() as session:
-            await self.repo.upsert_bot(
-                session=session,
-                bot_id=bot_id,
-                token_enc=token_enc,
-                username=username,
-                display_name=display_name,
-                is_active=True,
-                is_default=is_default,
-            )
-            acc = await self.repo.get_bot(session, bot_id)
-        if acc is None:
-            raise RuntimeError(f"Bot {bot_id} registered but failed to reload from DB")
-        return acc
+        display_name: str = "",
+    ) -> None:
+        """将校验通过的 Bot 实例与身份元数据注册到内存池。"""
+        clean_username = (username or "").lower()
+        clean_name = display_name.strip() if display_name else (username or f"Bot {bot_id}")
+        self._bots[bot_id] = bot
+        self._infos[bot_id] = BotInfo(
+            bot_id=bot_id,
+            username=clean_username,
+            display_name=clean_name,
+        )
 
-    async def register_new_bot(
-        self,
-        session_factory: SessionFactory | async_sessionmaker,
-        token: str,
-        is_default: bool = False,
-    ) -> BotAccount:
-        """超管后台在线录入新 Bot：验活、事务持久化、挂载内存池并配置菜单"""
-        bot, me = await self._verify_new_bot(token)
-        clean_user = (me.username or "").lower()
-        disp_name = me.full_name or me.username or f"Bot_{me.id}"
+    def get_bot(self, bot_id: int | None = None) -> Bot | None:
+        """精确获取指定 bot_id 的 Bot 实例（不在线返回 None）；未指定时返回首个已加载 Bot。"""
+        if bot_id is not None:
+            return self._bots.get(bot_id)
+        return next(iter(self._bots.values()), None)
+
+    def get_all_bots(self) -> list[Bot]:
+        """获取当前内存中所有已加载的 Bot 客户端实例。"""
+        return list(self._bots.values())
+
+    def get_bot_info(self, bot_id: int) -> BotInfo | None:
+        """获取指定 Bot 的身份元数据。"""
+        return self._infos.get(bot_id)
+
+    def list_bot_infos(self) -> list[BotInfo]:
+        """按加载顺序返回所有在线 Bot 的身份元数据列表。"""
+        return list(self._infos.values())
+
+    def get_active_bot_ids(self) -> list[int]:
+        """获取所有在线 Bot 的 ID 列表。"""
+        return list(self._bots.keys())
+
+    def get_active_bot_usernames(self) -> list[str]:
+        """获取所有在线机器人的小写用户名列表（过滤空值）。"""
+        return [info.username for info in self._infos.values() if info.username]
+
+    def get_known_usernames(self) -> list[str]:
+        """返回所有已加载机器人的小写用户名列表（过滤空值）。"""
+        return self.get_active_bot_usernames()
+
+    def get_bot_username(self, bot_id: int) -> str:
+        """获取指定 Bot 的小写 username（不带 @）。"""
+        info = self._infos.get(bot_id)
+        return info.username if info else ""
+
+    def format_bot_label(self, bot_id: int | None) -> str:
+        """统一格式化群组负责 Bot 的可读展示标签。"""
+        if bot_id is None:
+            return "未指定（自动绑定）"
+        info = self._infos.get(bot_id)
+        if info is None:
+            return f"已下线 ({bot_id})"
+        return f"@{info.username}" if info.username else f"{info.display_name} ({bot_id})"
+
+    def is_known_bot(self, user_id: int) -> bool:
+        """O(1) 判定指定 user_id 是否为系统已加载的任一机器人。"""
+        return user_id in self._bots
+
+    def is_bot_active(self, bot_id: int) -> bool:
+        """判定指定 bot_id 是否在线（内存池为空时兼容单测默认放行）。"""
+        if not self._bots:
+            return True
+        return bot_id in self._bots
+
+    async def _mount_token(self, token: str) -> None:
+        """校验并挂载单个 Token，失败时安全关闭会话且不影响其他 Bot。"""
+        clean_token = token.strip()
+        if not clean_token:
+            return
+        parsed_id = extract_bot_id_from_token(clean_token)
+        if parsed_id is not None and parsed_id in self._bots:
+            return
+        bot: Bot | None = None
         try:
-            acc = await self._save_new_bot_account(
-                session_factory, me.id, token, clean_user, disp_name, is_default
-            )
-        except Exception:
-            await self._safe_close_bot(bot)
-            raise
-        async with self._lock:
+            bot = self.create_bot(clean_token)
+            me = await bot.me()
             if me.id in self._bots:
                 await self._safe_close_bot(bot)
-                raise ValueError(
-                    f"机器人 @{me.username} (ID: {me.id}) 已经在管理列表中，请勿重复添加。"
-                )
-            self.register_bot_instance(bot, me.id, clean_user, is_default)
-        try:
-            await setup_bot_commands(bot)
-        except Exception as e:
-            logger.warning("Registered bot %s but setup_bot_commands failed: %s", me.id, e)
-        return acc
+                return
+            self.register_bot_instance(
+                bot,
+                bot_id=me.id,
+                username=me.username or "",
+                display_name=me.full_name or me.username or f"Bot {me.id}",
+            )
+        except Exception as exc:
+            if bot is not None:
+                await self._safe_close_bot(bot)
+            logger.error("Failed to initialize bot token (id=%s): %s", parsed_id, exc)
+
+    async def load_all(self, tokens: Sequence[str] | None = None) -> None:
+        """从环境变量 Token 列表验活并加载所有可用 Bot 实例。"""
+        async with self._lock:
+            for token in tokens or []:
+                await self._mount_token(token)
 
     async def setup_all_commands(self) -> None:
-        """为所有在线活跃的 Bot 注册 Telegram 命令菜单"""
+        """为所有在线 Bot 注册 Telegram 命令菜单。"""
         for bot in self._bots.values():
             try:
                 await setup_bot_commands(bot)
-            except Exception as e:
-                logger.warning("Failed to setup commands for bot: %s", e)
+            except Exception as exc:
+                logger.warning("Failed to setup commands for bot: %s", exc)
+
+    def reset(self) -> None:
+        """同步重置内存状态（供单元测试隔离清理使用）。"""
+        self._bots.clear()
+        self._infos.clear()
 
     async def close_all(self) -> None:
-        """优雅关闭所有活跃 Bot 的网络会话"""
+        """优雅关闭所有在线 Bot 的网络会话。"""
         async with self._lock:
             tasks = [bot.session.close() for bot in self._bots.values() if bot.session]
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            self._bots.clear()
-            self._identities.clear()
-            self._inactive_bot_ids.clear()
-            self._default_bot_id = None
+            self.reset()
             logger.info("All Bot sessions have been closed.")
 
 

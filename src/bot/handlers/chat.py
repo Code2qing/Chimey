@@ -298,7 +298,11 @@ async def _send_and_stream_reply(
     )
     if text_messages:
         await push_reply_chunks_to_stream(
-            r, message.message_id, text_messages, split_message_text(clean_reply.rstrip())
+            r,
+            message.message_id,
+            text_messages,
+            split_message_text(clean_reply.rstrip()),
+            bot_id=getattr(bot, "id", None),
         )
 
 
@@ -378,6 +382,31 @@ async def handle_agent_chat(
     )
 
 
+def _resolve_reaction_actor_key(event: MessageReactionUpdated) -> str:
+    """提取点踩主体标识（兼容普通用户与匿名管理员/频道身份）。"""
+    actor = getattr(event, "user", None)
+    uid = getattr(actor, "id", None)
+    if isinstance(uid, int) and not isinstance(uid, bool):
+        return f"u:{uid}"
+    actor_chat = getattr(event, "actor_chat", None)
+    cid = getattr(actor_chat, "id", None)
+    if isinstance(cid, int) and not isinstance(cid, bool):
+        return f"c:{cid}"
+    return "anon:0"
+
+
+async def _claim_negative_reaction_dedupe(
+    r: aioredis.Redis, event: MessageReactionUpdated
+) -> bool:
+    """多 Bot 同群收到同一条点踩 Reaction 时原子去重，避免一次点踩重复扣罚。"""
+    actor_key = _resolve_reaction_actor_key(event)
+    dedupe_key = f"tg:proactive:neg_react:{event.chat.id}:{event.message_id}:{actor_key}"
+    try:
+        return bool(await r.set(dedupe_key, "1", ex=30, nx=True))
+    except Exception:
+        return True
+
+
 @chat_router.message_reaction()
 async def handle_message_reaction(
     event: MessageReactionUpdated,
@@ -398,4 +427,6 @@ async def handle_message_reaction(
     if not is_self_msg:
         return
     r = redis_client or get_redis_client()
+    if not await _claim_negative_reaction_dedupe(r, event):
+        return
     await apply_negative_feedback_penalty(session_factory, chat_repo, r, event.chat.id)

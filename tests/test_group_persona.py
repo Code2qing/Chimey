@@ -275,21 +275,12 @@ async def test_group_persona_toctou_race_integrity_error_and_locked_reset():
 
 
 @pytest.mark.asyncio
-async def test_group_persona_inaccessible_message_deactivated_bot_and_close():
+async def test_group_persona_inaccessible_message_and_close():
     factory = FakeSessionFactory()
     mock_chat_repo = AsyncMock()
     mock_persona_repo = AsyncMock()
 
-    # 1) 运行时已停用的 Bot 忽略群内旧面板回调
-    bot_manager.set_bot_active(777, False)
-    cb_inactive_bot = make_group_callback("grp_persona:set:1:0", bot_id=777)
-    await cb_group_persona_set(
-        cb_inactive_bot, factory, chat_repo=mock_chat_repo, persona_repo=mock_persona_repo
-    )
-    cb_inactive_bot.answer.assert_not_awaited()
-    mock_chat_repo.get_chat.assert_not_awaited()
-
-    # 2) InaccessibleMessage（过期旧面板）优雅提示不抛 AttributeError
+    # 1) InaccessibleMessage（过期旧面板）优雅提示不抛 AttributeError
     cb_expired = make_group_callback("grp_persona:page:1", bot_id=123456)
     cb_expired.message = InaccessibleMessage.model_construct(
         chat=MagicMock(id=-100456, type="supergroup"), message_id=1, date=0
@@ -300,7 +291,7 @@ async def test_group_persona_inaccessible_message_deactivated_bot_and_close():
     assert cb_expired.answer.call_args.kwargs.get("show_alert") is True
     assert "过期" in cb_expired.answer.call_args.args[0]
 
-    # 3) 关闭按钮权限校验与删除失败降级
+    # 2) 关闭按钮权限校验与删除失败降级
     cb_close_ok = make_group_callback("grp_persona:close")
     cb_close_ok.bot.get_chat_member.return_value = SimpleNamespace(
         status="administrator", can_change_info=True, is_anonymous=False

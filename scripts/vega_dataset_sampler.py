@@ -21,7 +21,9 @@ from scripts.vega_dataset_helpers import (
     row_identity,
     write_jsonl,
 )
-from src.db.models import BotAccount, Chat, Message
+from src.bot.manager import extract_bot_id_from_token
+from src.config import settings
+from src.db.models import Chat, Message, User
 from src.db.session import async_session_factory
 
 logger = logging.getLogger("memoflow.vega_sampler")
@@ -46,9 +48,33 @@ def _to_record(msg: Message) -> MessageRecord:
 
 
 async def _fetch_bot_usernames(session: AsyncSession) -> set[str]:
-    stmt = select(BotAccount.username).where(BotAccount.is_active.is_(True))
-    rows = (await session.execute(stmt)).scalars().all()
-    return {str(u).strip().lower() for u in rows if u and str(u).strip()}
+    """从 chats.bot_id 与 .env Token 收集 bot_id，再走 users 主键查用户名（避免全表扫描 messages）。"""
+    chat_bot_ids = (
+        await session.execute(select(Chat.bot_id).where(Chat.bot_id.is_not(None)).distinct())
+    ).scalars().all()
+    bot_ids = {int(bid) for bid in chat_bot_ids if bid is not None}
+    for token in settings.get_bot_tokens():
+        parsed = extract_bot_id_from_token(token)
+        if parsed is not None:
+            bot_ids.add(parsed)
+    if not bot_ids:
+        return set()
+
+    stmt = select(User.current_username, User.historical_usernames).where(User.user_id.in_(bot_ids))
+    rows = (await session.execute(stmt)).all()
+    usernames: set[str] = set()
+    for cur_u, hist_u in rows:
+        if cur_u:
+            cleaned = str(cur_u).strip().lstrip("@").lower()
+            if cleaned:
+                usernames.add(cleaned)
+        if isinstance(hist_u, list):
+            for u in hist_u:
+                if u:
+                    cleaned = str(u).strip().lstrip("@").lower()
+                    if cleaned:
+                        usernames.add(cleaned)
+    return usernames
 
 
 async def _fetch_candidate_chats(

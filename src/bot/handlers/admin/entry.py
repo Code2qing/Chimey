@@ -6,19 +6,23 @@
 
 import redis.asyncio as aioredis
 from aiogram import F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
+from src.bot.manager import bot_manager
 from src.bot.states import AdminProxyChatState
-from src.bot.utils.chat_status import set_chat_active
+from src.bot.utils.chat_status import (
+    invalidate_chat_proactive_config,
+    set_chat_active,
+    sync_redis_cache_value,
+)
 from src.bot.utils.sender import safe_send_message
 from src.db.redis import get_redis_client
-from src.db.repositories import BotRepository, ChatRepository
-from src.db.repositories import bot_repo as default_bot_repo
+from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
 
@@ -37,12 +41,11 @@ async def cmd_admin_start(
     state: FSMContext,
     session_factory: SessionFactory | None = None,
     chat_repo: ChatRepository = default_chat_repo,
-    bot_repo: BotRepository = default_bot_repo,
 ) -> None:
     # 打开控制台即视为离开其他流程，清理可能残留的文本输入/代理会话状态
     await state.clear()
     total_chats, active_chats, active_bots = await _load_root_overview(
-        session_factory, chat_repo=chat_repo, bot_repo=bot_repo
+        session_factory, chat_repo=chat_repo
     )
     text = _render_root_text(total_chats, active_chats, active_bots)
     await _send_panel_message(
@@ -100,10 +103,68 @@ async def cmd_cancel_input(message: Message, state: FSMContext) -> None:
         )
 
 
+async def _is_candidate_in_group(candidate, chat_id: int) -> bool:
+    """校验跨 Bot 探测到的候选 Bot 确实仍在目标群内（非 left/kicked）。"""
+    bot_id = getattr(candidate, "id", None)
+    if not isinstance(bot_id, int) or isinstance(bot_id, bool):
+        return True
+    try:
+        member = await candidate.get_chat_member(chat_id, bot_id)
+    except (TelegramBadRequest, TelegramForbiddenError):
+        return False
+    return getattr(member, "status", None) not in ("left", "kicked")
+
+
+async def _probe_group_across_bots(primary_bot, chat_id: int) -> tuple[object | None, int | None]:
+    """优先用当前私聊 Bot 探测目标群组；失败时遍历其余在线 Bot，返回 (tg_chat, 命中的跨 Bot ID)。"""
+    candidates = [primary_bot]
+    for b in bot_manager.get_all_bots():
+        if b is not primary_bot and getattr(b, "id", None) != getattr(primary_bot, "id", None):
+            candidates.append(b)
+    for idx, candidate in enumerate(candidates):
+        try:
+            tg_chat = await candidate.get_chat(chat_id)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            continue
+        chat_type = getattr(tg_chat, "type", None)
+        if isinstance(chat_type, str) and chat_type not in ("group", "supergroup"):
+            continue
+        if idx > 0 and not await _is_candidate_in_group(candidate, chat_id):
+            continue
+        matched_other_id = getattr(candidate, "id", None) if idx > 0 else None
+        return tg_chat, matched_other_id
+    return None, None
+
+
+async def _activate_and_bind_if_needed(
+    redis_client: aioredis.Redis,
+    session_factory: SessionFactory,
+    chat_id: int,
+    title: str,
+    candidate_bot_id: int,
+    chat_repo: ChatRepository = default_chat_repo,
+) -> bool:
+    """单事务激活群组并在未绑定或原绑定已下线时原子绑定候选 Bot；返回是否写入了新绑定。"""
+    async with session_factory.begin() as session:
+        existing = await chat_repo.get_chat(session, chat_id)
+        existing_bot_id = getattr(existing, "bot_id", None) if existing is not None else None
+        should_bind = existing_bot_id is None or not bot_manager.is_bot_active(existing_bot_id)
+        await chat_repo.update_is_active(session, chat_id=chat_id, is_active=True, title=title)
+        if should_bind:
+            await chat_repo.update_bot_id(
+                session, chat_id=chat_id, bot_id=candidate_bot_id, title=title
+            )
+    if should_bind:
+        await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:bot_id", str(candidate_bot_id))
+    await sync_redis_cache_value(redis_client, f"tg:chat:{chat_id}:is_active", "1")
+    await invalidate_chat_proactive_config(redis_client, chat_id)
+    return should_bind
+
+
 async def _resolve_activate_target(
     message: Message, command: CommandObject
-) -> tuple[int, str] | None:
-    """解析 /activate 参数并向 Telegram 拉取群信息；失败时直接回复并返回 None。"""
+) -> tuple[int, str, int | None] | None:
+    """解析 /activate 参数并向在线 Bot 拉取群信息；失败时直接回复并返回 None。"""
     bot = message.bot
     raw = (command.args or "").strip().split()
     if not raw:
@@ -123,16 +184,15 @@ async def _resolve_activate_target(
             parse_mode=None,
         )
         return None
-    try:
-        chat = await bot.get_chat(chat_id)
-    except TelegramBadRequest:
+    chat, matched_other_bot_id = await _probe_group_across_bots(bot, chat_id)
+    if chat is None:
         await safe_send_message(
-            bot, message.chat.id, "❌ 无法获取该群组信息，请确认 ID 正确且 Bot 已在群内。",
+            bot, message.chat.id, "❌ 无法获取该群组信息，请确认 ID 正确且至少有一个在线 Bot 已在群内。",
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
         return None
-    return chat_id, getattr(chat, "title", None) or "Telegram Group"
+    return chat_id, getattr(chat, "title", None) or "Telegram Group", matched_other_bot_id
 
 
 @admin_router.message(Command("activate"), SuperAdminFilter(), F.chat.type == "private")
@@ -141,18 +201,27 @@ async def cmd_activate_group(
     command: CommandObject,
     session_factory: SessionFactory,
     redis_client: aioredis.Redis | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
-    """私聊激活指定群组：/activate <chat_id>。"""
+    """私聊激活指定群组：/activate <chat_id>（自动跨在线 Bot 查找所在群，且不覆盖已有在线绑定）。"""
     resolved = await _resolve_activate_target(message, command)
     if resolved is None:
         return
-    chat_id, title = resolved
+    chat_id, title, matched_other_bot_id = resolved
     r = redis_client or get_redis_client()
-    await set_chat_active(r, session_factory, chat_id, True, title=title)
+    bot_hint = ""
+    if isinstance(matched_other_bot_id, int) and not isinstance(matched_other_bot_id, bool):
+        bound = await _activate_and_bind_if_needed(
+            r, session_factory, chat_id, title, matched_other_bot_id, chat_repo=chat_repo
+        )
+        if bound:
+            bot_hint = f"\n🤖 已自动绑定所在 Bot：{bot_manager.format_bot_label(matched_other_bot_id)}"
+    else:
+        await set_chat_active(r, session_factory, chat_id, True, title=title, chat_repo=chat_repo)
     await safe_send_message(
         message.bot,
         message.chat.id,
-        f"✅ 群组「{title}」({chat_id}) 已激活，消息开始入库。",
+        f"✅ 群组「{title}」({chat_id}) 已激活，消息开始入库。{bot_hint}",
         reply_to_message_id=message.message_id,
         parse_mode=None,
     )
