@@ -206,37 +206,12 @@ MemoFlow/
      python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
      ```
 
-3. **编辑 `.env` 填入启动参数**：
-   ```dotenv
-   # Telegram Bot Token（单 Bot 填 TELEGRAM_BOT_TOKEN；多 Bot 用逗号分隔填入 TELEGRAM_BOT_TOKENS）
-   TELEGRAM_BOT_TOKEN=1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ
-   # TELEGRAM_BOT_TOKENS=1234567890:token1,9876543210:token2
-
-   # 超级管理员 Telegram User ID（必填，多个用逗号分隔）
-   SUPER_ADMIN_IDS=12345678,87654321
-
-   # 数据库敏感凭据（LLM/TTS/搜索 API Key）的 Fernet 对称加密主密钥（必填）
-   LLM_CONFIG_ENCRYPTION_KEY=your-32-bytes-base64-fernet-key
-
-   # PostgreSQL & Redis 连接（Docker Compose 模式下 HOST 会自动覆盖为容器服务名，保持默认即可）
-   POSTGRES_USER=postgres
-   POSTGRES_PASSWORD=postgres
-   POSTGRES_HOST=localhost
-   POSTGRES_PORT=5432
-   POSTGRES_DB=memoflow
-
-   REDIS_HOST=localhost
-   REDIS_PORT=6379
-   REDIS_PASSWORD=
-
-   # 可选：Telethon Userbot 旁路监听（默认关闭，需在 my.telegram.org 申请）
-   TELETHON_ENABLED=false
-   TELETHON_API_ID=
-   TELETHON_API_HASH=
-   TELETHON_SESSION=memoflow_userbot
-   TELETHON_PHONE=
-   ```
-   > 💡 其他运行期调优参数（如 `POLLING_TASKS_CONCURRENCY_LIMIT`、`REDIS_MAX_CONNECTIONS`、`REDIS_STREAM_KEY` 等）均为可选高级项，详见 [`.env.example`](.env.example)。
+3. **参考 [`.env.example`](.env.example) 注释完成 `.env` 编辑**：
+   - **必填项**：填入上一步获取的 `TELEGRAM_BOT_TOKEN`（或逗号分隔的多 Bot `TELEGRAM_BOT_TOKENS`）、`SUPER_ADMIN_IDS`、`LLM_CONFIG_ENCRYPTION_KEY`；
+   - **数据库与 Redis 连接**：
+     - **Docker Compose 部署**：`POSTGRES_HOST` / `REDIS_HOST` 会在编排文件中自动覆盖为容器服务名，保持模板默认（或仅按需修改数据库密码）即可；
+     - **本地源码运行**：将 `POSTGRES_*` 与 `REDIS_*` 指向你本地已启动的 PostgreSQL 16+ 与 Redis 7.2+ 实例；
+   - **可选项**：如需开启 Telethon Userbot 旁路监听，或调整轮询并发/连接池/Stream 键名等启动参数，取消 [`.env.example`](.env.example) 中对应注释并填写即可。
 
 ---
 
