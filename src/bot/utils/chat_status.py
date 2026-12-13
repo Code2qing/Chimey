@@ -21,7 +21,7 @@ from src.bot.utils.proactive_snapshot import (
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory, async_session_factory
 
-logger = logging.getLogger("memoflow.chat_status")
+logger = logging.getLogger("chimey.chat_status")
 
 CHAT_CACHE_TTL_SECONDS = 3600
 

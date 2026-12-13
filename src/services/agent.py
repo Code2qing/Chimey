@@ -23,7 +23,7 @@ from src.services.tts.types import ResolvedTTSConfig
 from src.services.vision import resolve_effective_vision_mode, vision_service
 from src.utils import format_duration
 
-logger = logging.getLogger("memoflow.agent")
+logger = logging.getLogger("chimey.agent")
 
 __all__ = ["AgentChatResponse", "AgentService", "agent_service"]
 
@@ -383,7 +383,7 @@ class AgentService:
         sender_name: str | None = None,
         current_message_id: int | None = None,
         quoted_message_info: dict[str, Any] | None = None,
-        bot_name: str = "Memoflow",
+        bot_name: str = "Chimey",
         image_data_url: str | None = None,
         tts_config: ResolvedTTSConfig | None = None,
         scene_instruction: str | None = None,

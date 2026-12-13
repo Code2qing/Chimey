@@ -37,7 +37,7 @@ from .tts_keyboards import (
 )
 from .utils import _build_confirm_keyboard, _edit_panel, _parse_cb_entity_id
 
-logger = logging.getLogger("memoflow.admin.tts")
+logger = logging.getLogger("chimey.admin.tts")
 
 _TTS_SYNTAX_ORDER = tuple(EMOTION_SYNTAX_LABELS.keys())
 

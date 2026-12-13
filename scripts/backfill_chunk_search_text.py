@@ -37,7 +37,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("memoflow.backfill_search_text")
+logger = logging.getLogger("chimey.backfill_search_text")
 
 _shutdown_requested = False
 

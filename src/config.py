@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     POSTGRES_PASSWORD: str = "postgres"
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
-    POSTGRES_DB: str = "memoflow"
+    POSTGRES_DB: str = "chimey"
 
     @property
     def DATABASE_URL(self) -> str:
@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     TELETHON_ENABLED: bool = False
     TELETHON_API_ID: int | None = None
     TELETHON_API_HASH: str | None = None
-    TELETHON_SESSION: str = "memoflow_userbot"
+    TELETHON_SESSION: str = "chimey_userbot"
     TELETHON_PHONE: str | None = None
 
     def get_bot_tokens(self) -> list[str]:

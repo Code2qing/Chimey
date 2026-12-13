@@ -66,7 +66,7 @@ from src.workers.proactive_prompts import (
 )
 from src.workers.proactive_stream import ProactiveStreamEvaluator
 
-logger = logging.getLogger("memoflow.proactive.worker")
+logger = logging.getLogger("chimey.proactive.worker")
 
 
 def _build_proactive_media_meta(
@@ -488,7 +488,7 @@ class ProactiveWorker:
             return False
         return await self._execute_and_send(
             sender_bot,
-            bot_info.full_name or bot_info.username or "Memoflow",
+            bot_info.full_name or bot_info.username or "Chimey",
             parsed,
             cfg,
             recent_context_msgs,

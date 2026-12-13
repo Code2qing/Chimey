@@ -249,7 +249,7 @@ def test_vega_sidecar_protocol_roundtrip_and_strict_mode():
 
     assert SIDECAR_QUESTIONS == STAGE1_UTILITY_QUESTIONS
 
-    # 1. 常规非严格模式：vegaml 原始响应 -> /v1/systemone -> MemoFlow 解析
+    # 1. 常规非严格模式：vegaml 原始响应 -> /v1/systemone -> Chimey 解析
     raw_vegaml = {
         "answers": {
             "intent": {
@@ -281,7 +281,7 @@ def test_vega_sidecar_protocol_roundtrip_and_strict_mode():
     assert parsed.matched is True
     assert is_utility_triggered(raw_vegaml["answers"]["intent"], threshold=0.90) is True
 
-    # 2. outbound=True OOD 样本透传并被 MemoFlow 否决
+    # 2. outbound=True OOD 样本透传并被 Chimey 否决
     raw_ood = {
         "answers": {
             "intent": {

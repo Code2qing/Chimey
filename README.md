@@ -1,8 +1,8 @@
 <div align="center">
 
-# Memoflow (忆流)
+# Chimey (轻铃)
 
-**具备精准时空感知、分级长程记忆、全模态视听交互与双轨主动协同的 Telegram AI 群聊智能体系统**
+**有记忆、懂气氛的 Telegram AI 群友 —— 记得住几年群史，看得懂图、发得出语音，聊到点上才插话**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![aiogram](https://img.shields.io/badge/aiogram-3.17%2B-2CA5E0?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
@@ -16,7 +16,7 @@
 
 ---
 
-**Memoflow（忆流）** 专为 Telegram 群组 / 超级群打造，致力于解决传统群聊机器人“失忆、幻觉、刷屏、配置繁琐”等核心痛点。
+**Chimey（轻铃）** 是一款专为 Telegram 群组 / 超级群打造的 AI 群友，致力于解决传统群聊机器人“失忆、幻觉、刷屏、配置繁琐”等核心痛点。
 
 群成员可通过 `@机器人`、`/ask`、直接回复机器人消息或发送/引用图片进行深度对话、历史事实溯源与情感语音互动；群管理员可通过 `/persona` 在群内一键切换预设人设；超级管理员则可在私聊的**全图形化内联控制台**中完成模型与供应商、向量检索、语音 TTS、流控与 Credits 配额、主动讨论、多 Bot 分配等全流程在线热更新配置。
 
@@ -26,7 +26,7 @@
 
 ### 1. 记忆与检索的确定性工程解法
 
-| 群聊痛点 | 传统 RAG 缺陷 | Memoflow 的工程解法 |
+| 群聊痛点 | 传统 RAG 缺陷 | Chimey 的工程解法 |
 | :--- | :--- | :--- |
 | **时间范围模糊** | 问“昨天张三说了什么”，纯向量检索难以按自然日精准截断 | **绝对时空注入 + Tool Calling**：动态注入当前基准时间与群时区，LLM 自动换算 ISO-8601 时间戳调用 `search_chat_history`。 |
 | **动作统计失真** | 问“今天大家吃了几次饭”，向量碎片导致频次严重幻觉 | **SQL 聚合 + LLM 语义二次校验**：SQL 先行聚合频次并抽样，LLM 结合语境区分“口头提及”与“真实行为”。 |
@@ -130,7 +130,7 @@
 <summary>📂 <b>点击展开项目目录结构</b></summary>
 
 ```text
-MemoFlow/
+Chimey/
 ├── pyproject.toml                     # uv 项目依赖与 Ruff / Pytest 配置
 ├── Dockerfile                         # 生产容器镜像构建文件
 ├── docker-compose.example.yml         # Docker Compose 一键编排模板（含历史导入工具容器）
@@ -193,13 +193,13 @@ MemoFlow/
 
 1. **克隆项目并创建环境变量文件**：
    ```bash
-   git clone https://github.com/Code2qing/MemoFlow.git
-   cd MemoFlow
+   git clone https://github.com/Code2qing/Chimey.git
+   cd Chimey
    cp .env.example .env
    ```
 
 2. **获取 3 项必填凭据**：
-   - **Bot Token (`TELEGRAM_BOT_TOKEN`)**：在 Telegram 搜索并进入 `@BotFather` ➔ 发送 `/newbot` ➔ 按提示依次设置机器人昵称和以 `bot` 结尾的用户名（如 `my_memoflow_bot`）➔ 复制返回的 `HTTP API Token`（多 Bot 集群可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
+   - **Bot Token (`TELEGRAM_BOT_TOKEN`)**：在 Telegram 搜索并进入 `@BotFather` ➔ 发送 `/newbot` ➔ 按提示依次设置机器人昵称和以 `bot` 结尾的用户名（如 `my_chimey_bot`）➔ 复制返回的 `HTTP API Token`（多 Bot 集群可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
    - **超管 User ID (`SUPER_ADMIN_IDS`)**：向 `@userinfobot` 或 `@RawDataBot` 发送任意消息，复制你的纯数字 `Id`。
    - **加密主密钥 (`LLM_CONFIG_ENCRYPTION_KEY`)**：用于对数据库中的模型/TTS/搜索 API Key 进行 Fernet 对称加密，可执行以下命令生成（或填入任意 32 字节 URL-safe Base64 字符串）：
      ```bash
@@ -226,7 +226,7 @@ docker compose -f docker-compose.example.yml up -d
 编排模板已内置：
 - **PostgreSQL 18**（基于 `docker/postgres/Dockerfile` 自动构建，预装 `pgvector`、`pg_textsearch`、`pg_bigm` 扩展及健康检查；老版本 PG 16 存量数据升级请参考 [PostgreSQL 16 → 18 迁移指南](docs/pg18-migration-guide.md)）；
 - **Redis 7.2**（开启 AOF 持久化）；
-- **Memoflow 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
+- **Chimey 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
 
 ---
 
@@ -361,7 +361,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 ### 1. Telegram Desktop 历史聊天记录导入 (`import_history_json.py`)
 
-支持直接读取 Telegram Desktop 导出的 `result.json`，将存量历史快速注入 Memoflow（内置 Checkpoint **断点续传**，`Ctrl+C` 安全退出后再次运行自动续跑，加 `--fresh` 可从头执行）：
+支持直接读取 Telegram Desktop 导出的 `result.json`，将存量历史快速注入 Chimey（内置 Checkpoint **断点续传**，`Ctrl+C` 安全退出后再次运行自动续跑，加 `--fresh` 可从头执行）：
 
 ```bash
 # 全量导入（消息落库 + 纯规则切片 + 单次整块向量化）

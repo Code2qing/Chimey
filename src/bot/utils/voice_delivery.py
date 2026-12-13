@@ -18,7 +18,7 @@ from src.services.tts.script import parse_tts_directive
 from src.services.tts.service import tts_service
 from src.services.tts.types import ResolvedTTSConfig, TTSAudioResult
 
-logger = logging.getLogger("memoflow.voice_delivery")
+logger = logging.getLogger("chimey.voice_delivery")
 
 TELEGRAM_CAPTION_MAX_LENGTH = 1024
 _MAX_VOICE_ATTEMPTS = 3

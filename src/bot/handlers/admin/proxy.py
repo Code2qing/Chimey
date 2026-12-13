@@ -46,7 +46,7 @@ from src.services.tts.types import ResolvedTTSConfig
 from .keyboards import _build_proxy_chat_keyboard
 from .utils import _edit_panel
 
-logger = logging.getLogger("memoflow.admin.proxy")
+logger = logging.getLogger("chimey.admin.proxy")
 
 
 async def _safe_log_proxy_usage(
@@ -332,7 +332,7 @@ async def _execute_proxy_turn(
             "llm_config": llm_cfg,
             "custom_system_prompt": custom_system_prompt,
             "sender_name": sender_name,
-            "bot_name": bot_info.full_name or bot_info.username or "Memoflow",
+            "bot_name": bot_info.full_name or bot_info.username or "Chimey",
             "image_data_url": image_data_url,
         }
         if tts_cfg is not None:
@@ -429,7 +429,7 @@ async def handle_proxy_chat_message(
 async def fallback_private(message: Message) -> None:
     bot = message.bot
     text = (
-        "👋 您好！我是 **Memoflow** 群聊时空记忆智能体。\n\n"
+        "👋 您好！我是 **Chimey（轻铃）**，有记忆、懂气氛的 Telegram AI 群友。\n\n"
         "💡 请将我添加到群组中并在群聊中使用。\n"
         "⚠️ 私聊管理功能仅对超级管理员开放。"
     )

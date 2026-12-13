@@ -22,12 +22,12 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 setup_event_logger()
-logger = logging.getLogger("memoflow")
+logger = logging.getLogger("chimey")
 
 
 async def main() -> None:
     tokens = settings.get_bot_tokens()
-    logger.info("Starting Memoflow system...")
+    logger.info("Starting Chimey system...")
 
     # 启动期检测 .env / 环境中残留的已废弃运行期环境变量并告警（不自动导入）
     deprecated_envs = find_deprecated_env_vars()
@@ -153,7 +153,7 @@ async def main() -> None:
         await close_redis_client()
         await close_db_engine()
         await litellm.close_litellm_async_clients()
-        logger.info("Memoflow gracefully stopped.")
+        logger.info("Chimey gracefully stopped.")
 
 
 if __name__ == "__main__":

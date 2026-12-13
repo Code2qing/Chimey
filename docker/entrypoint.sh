@@ -1,5 +1,5 @@
 #!/bin/bash
-# MemoFlow 容器入口脚本
+# Chimey 容器入口脚本
 #
 # 1. 把容器内所有控制台输出（stdout/stderr，包括 logging、print、
 #    traceback、第三方库直写）同时分流到宿主机挂载的日志文件，

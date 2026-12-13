@@ -15,7 +15,7 @@ from src.services.global_config import get_global_config
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.state import ProactiveStateManager, is_in_quiet_hours
 
-logger = logging.getLogger("memoflow.proactive.stream")
+logger = logging.getLogger("chimey.proactive.stream")
 
 
 @dataclass(slots=True)

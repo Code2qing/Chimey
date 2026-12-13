@@ -26,7 +26,7 @@ from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.llm_types import ResolvedScorerConfig
 
-logger = logging.getLogger("memoflow.vega_labeler")
+logger = logging.getLogger("chimey.vega_labeler")
 
 
 async def _resolve_teacher_config(args: argparse.Namespace) -> ResolvedScorerConfig:

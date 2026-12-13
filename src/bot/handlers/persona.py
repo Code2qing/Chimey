@@ -27,7 +27,7 @@ from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
 from src.services.persona import resolve_chat_persona
 
-logger = logging.getLogger("memoflow.persona")
+logger = logging.getLogger("chimey.persona")
 
 persona_router = Router(name="persona_router")
 

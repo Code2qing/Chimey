@@ -55,7 +55,7 @@ from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.global_config import get_global_config
 
-logger = logging.getLogger("memoflow.chat")
+logger = logging.getLogger("chimey.chat")
 
 chat_router = Router(name="chat_router")
 
@@ -175,7 +175,7 @@ async def handle_inactive_group_prompt(
         else "请联系 BOT 管理员激活本群后再试～"
     )
     text = (
-        "👋 您好！我是 **Memoflow**\n\n"
+        "👋 您好！我是 **Chimey**\n\n"
         "❗️本群尚未激活，我不会对任何消息进行回复，也不会存储索引本群消息\n\n"
         f"🆔 群组 ID：`{chat_id}`\n\n"
         + contact_line
@@ -332,7 +332,7 @@ async def _invoke_and_reply_agent(
         if err_text:
             await safe_send_message(bot=bot, chat_id=message.chat.id, text=err_text, reply_to_message_id=message.message_id)
         return
-    bot_name = bot_info.full_name or bot_info.username or "Memoflow"
+    bot_name = bot_info.full_name or bot_info.username or "Chimey"
     typing_task = asyncio.create_task(_keep_typing_alive(bot, message.chat.id))
     try:
         reply_content = await _run_agent_chat_turn(

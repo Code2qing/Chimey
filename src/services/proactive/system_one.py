@@ -9,7 +9,7 @@ import httpx
 
 from src.services.global_config import get_global_config
 
-logger = logging.getLogger("memoflow.proactive.system_one")
+logger = logging.getLogger("chimey.proactive.system_one")
 
 STAGE1_QUESTION_ID = "intent"
 

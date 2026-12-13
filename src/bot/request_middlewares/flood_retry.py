@@ -16,7 +16,7 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import GetUpdates, SendChatAction, TelegramMethod
 from aiogram.methods.base import Response, TelegramType
 
-logger = logging.getLogger("memoflow.telegram.flood_retry")
+logger = logging.getLogger("chimey.telegram.flood_retry")
 
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_RETRY_AFTER = 30.0

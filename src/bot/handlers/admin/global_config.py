@@ -34,7 +34,7 @@ from .global_config_keyboards import (
 from .tts_hub import _load_ttshub_panel, _refresh_ttshub
 from .utils import _edit_panel, _send_panel_message
 
-logger = logging.getLogger("memoflow.admin.global_config")
+logger = logging.getLogger("chimey.admin.global_config")
 
 
 def _extract_tail_key(data: str | None) -> str:

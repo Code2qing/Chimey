@@ -127,8 +127,8 @@ def test_extract_self_bot_reply():
     event.chat.title = "Test Group"
     event.message_id = 105
     event.from_user.id = 99999
-    event.from_user.username = "memoflow_bot"
-    event.from_user.full_name = "Memoflow"
+    event.from_user.username = "chimey_bot"
+    event.from_user.full_name = "Chimey"
     event.from_user.is_bot = True
     event.reply_to_message = MagicMock(message_id=101)
     event.text = "Hello, this is my answer"

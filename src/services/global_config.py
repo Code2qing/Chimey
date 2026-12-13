@@ -31,7 +31,7 @@ from src.utils.crypto import (
     encrypt_secret,
 )
 
-logger = logging.getLogger("memoflow.global_config")
+logger = logging.getLogger("chimey.global_config")
 
 
 def _get_spec_or_raise(key: str) -> ConfigSpec:

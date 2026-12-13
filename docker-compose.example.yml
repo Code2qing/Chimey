@@ -6,8 +6,8 @@ services:
     build:
       context: ./docker/postgres
       dockerfile: Dockerfile
-    image: memoflow-postgres:pg18
-    container_name: memoflow-postgres
+    image: chimey-postgres:pg18
+    container_name: chimey-postgres
     restart: unless-stopped
     # 并行建索引（HNSW / GIN / BM25）需较大共享内存，避免触发 Docker 默认 64MB /dev/shm 上限
     shm_size: 512m
@@ -19,12 +19,12 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-memoflow}
+      POSTGRES_DB: ${POSTGRES_DB:-chimey}
     volumes:
       # PostgreSQL 18+ 官方镜像默认 PGDATA=/var/lib/postgresql/18/docker，挂载点必须为 /var/lib/postgresql
       - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-memoflow}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-chimey}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -34,7 +34,7 @@ services:
   # =================================================================
   redis:
     image: redis:7-alpine
-    container_name: memoflow-redis
+    container_name: chimey-redis
     restart: unless-stopped
     command: redis-server --appendonly yes
     # 仅在 Docker 内部网络通信，不向宿主机暴露端口
@@ -49,13 +49,13 @@ services:
       retries: 5
 
   # =================================================================
-  # 3. Memoflow 核心主服务 (Bot 轮询 + IngestionWorker + ChunkerWorker)
+  # 3. Chimey 核心主服务 (Bot 轮询 + IngestionWorker + ChunkerWorker)
   # =================================================================
   app:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: memoflow-app
+    container_name: chimey-app
     restart: unless-stopped
     # 用 tini 做 PID 1：转发 SIGTERM/SIGINT 给应用进程并回收僵尸进程，
     # docker stop 时应用能收到停止信号而非卡 10 秒后被 SIGKILL
@@ -86,7 +86,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: memoflow-importer
+    container_name: chimey-importer
     profiles:
       - tools
     env_file:
@@ -108,6 +108,6 @@ services:
 volumes:
   # 全新 PG 18 部署直接使用即可；若是从老版本 PG 16 升级，请勿复用旧卷，参考 docs/pg18-migration-guide.md 改用独立新卷名
   postgres_data:
-    name: memoflow_postgres_data
+    name: chimey_postgres_data
   redis_data:
-    name: memoflow_redis_data
+    name: chimey_redis_data

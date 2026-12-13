@@ -26,7 +26,7 @@ from src.config import settings
 from src.db.models import Chat, Message, User
 from src.db.session import async_session_factory
 
-logger = logging.getLogger("memoflow.vega_sampler")
+logger = logging.getLogger("chimey.vega_sampler")
 
 
 def _to_record(msg: Message) -> MessageRecord:

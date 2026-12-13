@@ -1,5 +1,5 @@
 # ==============================================================================
-# MemoFlow Custom PostgreSQL 18 Image
+# Chimey Custom PostgreSQL 18 Image
 # Base: pgvector/pgvector:pg18 (PostgreSQL 18 + pgvector + btree_gin)
 # Added OSS Extensions (100% Pure C, PostgreSQL License):
 #   - pg_textsearch (PostgreSQL License): BM25 full-text search (Block-Max WAND)

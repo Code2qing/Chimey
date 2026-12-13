@@ -52,8 +52,8 @@ async def test_push_message_to_stream_helper_with_self():
     event.chat.title = "Service Test Group"
     event.message_id = 556
     event.from_user.id = 999
-    event.from_user.username = "memoflow_bot"
-    event.from_user.full_name = "Memoflow"
+    event.from_user.username = "chimey_bot"
+    event.from_user.full_name = "Chimey"
     event.from_user.is_bot = True
     event.reply_to_message = None
     event.text = "Bot answer via helper"
@@ -93,8 +93,8 @@ async def test_push_message_to_stream_helper_with_text_override():
     event.chat.title = "Service Test Group"
     event.message_id = 557
     event.from_user.id = 999
-    event.from_user.username = "memoflow_bot"
-    event.from_user.full_name = "Memoflow"
+    event.from_user.username = "chimey_bot"
+    event.from_user.full_name = "Chimey"
     event.from_user.is_bot = True
     event.reply_to_message = None
     event.text = "Rendered Plain Text"

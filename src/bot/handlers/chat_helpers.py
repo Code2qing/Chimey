@@ -27,7 +27,7 @@ from src.services.proactive.state import ProactiveStateManager
 from src.services.tts.config import resolve_chat_tts_config
 from src.services.tts.types import ResolvedTTSConfig
 
-logger = logging.getLogger("memoflow.chat")
+logger = logging.getLogger("chimey.chat")
 
 NEGATIVE_FEEDBACK_PATTERN = re.compile(
     r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import InstanceState
 
-logger = logging.getLogger("memoflow.persona")
+logger = logging.getLogger("chimey.persona")
 
 PERSONA_NAME_MAX_LEN = 64
 PERSONA_DESC_MAX_LEN = 256

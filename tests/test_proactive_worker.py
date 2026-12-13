@@ -1052,7 +1052,7 @@ async def test_worker_hot_velocity_bot_reply_target_falls_back_to_direct_speakin
         "trigger_time": time.time(),
     }
     memory_with_bots = _wm(
-        {"message_id": 75, "speaker": "Memoflow", "text": "刚才查过记录了", "is_bot": True, "is_self": True},
+        {"message_id": 75, "speaker": "Chimey", "text": "刚才查过记录了", "is_bot": True, "is_self": True},
         {"message_id": 76, "speaker": "GroupBot", "text": "欢迎新人", "is_bot": True, "is_self": False},
         (88, "Charlie", "哈哈哈哈"),
     )
@@ -1084,7 +1084,7 @@ def test_build_working_memory_index_uses_structured_metadata_and_ignores_plain_l
 
     structured = _wm(
         (10, "Alice:Bob", "hello: world"),
-        {"message_id": 11, "speaker": "Memoflow", "text": "hi", "is_bot": True, "is_self": True},
+        {"message_id": 11, "speaker": "Chimey", "text": "hi", "is_bot": True, "is_self": True},
         {"message_id": 12, "speaker": "Helper", "text": "", "is_bot": True, "is_self": False},
         {"message_id": 13, "speaker": "Bot: Helper", "text": "welcome", "is_bot": True, "is_self": False},
     )
@@ -1092,7 +1092,7 @@ def test_build_working_memory_index_uses_structured_metadata_and_ignores_plain_l
     assert idx[10].speaker == "Alice:Bob"
     assert idx[10].text == "hello: world"
     assert idx[10].is_bot is False
-    assert idx[11].speaker == "Memoflow"
+    assert idx[11].speaker == "Chimey"
     assert idx[11].is_bot is True
     assert idx[11].is_self is True
     assert idx[12].speaker == "Helper"

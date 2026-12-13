@@ -9,7 +9,7 @@ import redis.asyncio as aioredis
 
 from src.utils.timezone import get_safe_zone_info
 
-logger = logging.getLogger("memoflow.proactive.state")
+logger = logging.getLogger("chimey.proactive.state")
 
 LUA_POP_DUE_TASKS = """
 local queue_key = KEYS[1]

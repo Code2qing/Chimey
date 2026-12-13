@@ -24,7 +24,7 @@ from src.utils.crypto import (
     mask_secret,
 )
 
-logger = logging.getLogger("memoflow.llm_config")
+logger = logging.getLogger("chimey.llm_config")
 
 REASONING_EFFORT_CHOICES = ("low", "medium", "high")
 TEST_CALL_TIMEOUT = 15.0

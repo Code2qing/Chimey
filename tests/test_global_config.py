@@ -644,7 +644,7 @@ async def test_pr39_review_fixes_deprecated_env_required_str_default_delete_and_
     mock_repo.get_all.return_value = [
         SystemConfig(key="embedding_api_key", value="bad-token", is_secret=True),
     ]
-    with caplog.at_level(logging.ERROR, logger="memoflow.global_config"):
+    with caplog.at_level(logging.ERROR, logger="chimey.global_config"):
         await store.load(sf)
     assert any(
         r.levelno == logging.ERROR and "embedding_api_key" in r.getMessage()

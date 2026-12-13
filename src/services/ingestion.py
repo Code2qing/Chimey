@@ -10,7 +10,7 @@ from src.db.redis import get_redis_client
 from src.services.global_config import get_global_config
 from src.utils.stream import retention_minid
 
-logger = logging.getLogger("memoflow.services.ingestion")
+logger = logging.getLogger("chimey.services.ingestion")
 
 
 class IngestionService:

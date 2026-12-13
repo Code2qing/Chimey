@@ -8,7 +8,7 @@ from PIL import Image
 
 from src.services.global_config import get_global_config
 
-logger = logging.getLogger("memoflow.media")
+logger = logging.getLogger("chimey.media")
 
 
 def extract_target_photo(message: Message) -> PhotoSize | None:

@@ -27,7 +27,7 @@ from src.services.global_config_specs import DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_
 from src.utils.timezone import format_datetime_for_chat
 from src.utils.tokenizer import tokenize_messages_for_search
 
-logger = logging.getLogger("memoflow.chunker")
+logger = logging.getLogger("chimey.chunker")
 
 MAX_SINGLE_MESSAGE_LENGTH = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 SILENCE_TRIGGER_SECONDS = 300  # 5 分钟

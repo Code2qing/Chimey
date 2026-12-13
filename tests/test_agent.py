@@ -289,7 +289,7 @@ async def test_agent_strips_mimicked_prefix():
 
     choice_mock = MagicMock()
     choice_mock.message.tool_calls = None
-    choice_mock.message.content = "[2026-09-18 10:05:00] Memoflow (本助手): 这是干净的回答正文。"
+    choice_mock.message.content = "[2026-09-18 10:05:00] Chimey (本助手): 这是干净的回答正文。"
     choice_mock.message.to_dict.return_value = {
         "role": "assistant",
         "content": choice_mock.message.content,
@@ -383,7 +383,7 @@ async def test_agent_tool_and_llm_timing_logging(caplog):
     choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
     response2 = MagicMock(choices=[choice2])
 
-    with caplog.at_level(logging.INFO, logger="memoflow.agent"):
+    with caplog.at_level(logging.INFO, logger="chimey.agent"):
         with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
             with patch(
                 "src.services.agent.dispatch_tool_call",
@@ -530,7 +530,7 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
 
     with patch("litellm.acompletion", new=AsyncMock(return_value=resp)):
         agent = AgentService()
-        with caplog.at_level(logging.INFO, logger="memoflow.agent"):
+        with caplog.at_level(logging.INFO, logger="chimey.agent"):
             reply = await agent.chat(
                 session_factory=session_factory,
                 chat_id=123,

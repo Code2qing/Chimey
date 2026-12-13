@@ -61,7 +61,7 @@ async def test_flood_retry_retries_send_message_and_succeeds(caplog):
     err = TelegramRetryAfter(method=method, message="Too Many Requests: retry after 8", retry_after=8)
 
     make_request = AsyncMock(side_effect=[err, "ok_msg"])
-    with caplog.at_level(logging.WARNING, logger="memoflow.telegram.flood_retry"):
+    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
         result = await mw(make_request, bot, method)
 
     assert result == "ok_msg"
@@ -153,7 +153,7 @@ async def test_flood_retry_respects_max_retries_limit(caplog):
     err = TelegramRetryAfter(method=method, message="retry after 1", retry_after=1)
 
     make_request = AsyncMock(side_effect=[err, err, err, err])
-    with caplog.at_level(logging.WARNING, logger="memoflow.telegram.flood_retry"):
+    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
         with pytest.raises(TelegramRetryAfter):
             await mw(make_request, bot, method)
 
@@ -177,7 +177,7 @@ async def test_flood_retry_aborts_when_retry_after_exceeds_single_cap(caplog):
     err = TelegramRetryAfter(method=method, message="retry after 31", retry_after=31)
 
     make_request = AsyncMock(side_effect=err)
-    with caplog.at_level(logging.WARNING, logger="memoflow.telegram.flood_retry"):
+    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
         with pytest.raises(TelegramRetryAfter):
             await mw(make_request, bot, method)
 
@@ -212,7 +212,7 @@ async def test_flood_retry_aborts_when_total_wait_budget_exceeded(caplog):
 
     # 第 1 次等 20.5s，第 2 次等 20.5s (累计 41.0s)，第 3 次需再等 10.5s -> 超 45s 预算直接放弃
     make_request = AsyncMock(side_effect=[e20, e20, e10])
-    with caplog.at_level(logging.WARNING, logger="memoflow.telegram.flood_retry"):
+    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
         with pytest.raises(TelegramRetryAfter):
             await mw(make_request, bot, method)
 
@@ -445,7 +445,7 @@ async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch, caplog
 
     with (
         patch("src.bot.utils.typing.asyncio.sleep", side_effect=_fake_sleep),
-        caplog.at_level(logging.WARNING, logger="memoflow.typing"),
+        caplog.at_level(logging.WARNING, logger="chimey.typing"),
     ):
         task = asyncio.create_task(typing_mod.keep_typing_alive(bot, -1002))
         await asyncio.wait_for(resumed.wait(), timeout=1.0)
@@ -467,7 +467,7 @@ async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch, caplog
             retry_after=60,
         )
     )
-    with caplog.at_level(logging.WARNING, logger="memoflow.typing"):
+    with caplog.at_level(logging.WARNING, logger="chimey.typing"):
         t_a = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
         t_b = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
         await asyncio.wait_for(asyncio.gather(t_a, t_b), timeout=1.0)

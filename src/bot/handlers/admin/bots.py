@@ -28,7 +28,7 @@ from .keyboards import (
 )
 from .utils import _edit_panel, _get_chat_or_alert, _parse_cb_chat_id, _parse_cb_int
 
-logger = logging.getLogger("memoflow.admin.bots")
+logger = logging.getLogger("chimey.admin.bots")
 
 _LEGACY_BOT_TOKEN_STATE = "AdminBotInputState:waiting_token"
 _LEGACY_MIGRATION_NOTICE = (

@@ -11,7 +11,7 @@ from aiogram.enums import ParseMode
 from src.bot.commands import setup_bot_commands
 from src.bot.request_middlewares import TelegramFloodRetryMiddleware
 
-logger = logging.getLogger("memoflow.bot.manager")
+logger = logging.getLogger("chimey.bot.manager")
 
 
 @dataclass(frozen=True, slots=True)

@@ -16,7 +16,7 @@ from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import is_in_quiet_hours
 
-logger = logging.getLogger("memoflow.proactive.worker")
+logger = logging.getLogger("chimey.proactive.worker")
 
 BANTER_SYSTEM_INSTRUCTION = (
     "【当前场景特殊指令 - 高情商机智搭子模式】\n"

@@ -8,7 +8,7 @@ from src.services.billing import LLMCallUsage, build_call_usage
 from src.services.global_config import get_global_config
 from src.services.llm_types import ResolvedVisionConfig, normalize_model_name
 
-logger = logging.getLogger("memoflow.vision")
+logger = logging.getLogger("chimey.vision")
 
 VISION_PROMPT = """你是一个专业的群聊多模态视觉解析专家。
 请仔细观察用户提供的图片，并结合用户的提问或讨论意图，客观、详尽、结构化地提取以下信息：

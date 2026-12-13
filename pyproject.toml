@@ -1,7 +1,7 @@
 [project]
-name = "memoflow"
+name = "chimey"
 version = "0.1.0"
-description = "AI Telegram Group Memory Agent with Spatiotemporal Awareness and Hierarchical Memory"
+description = "A Telegram AI groupmate with long-term memory, vision, voice, and social awareness."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
