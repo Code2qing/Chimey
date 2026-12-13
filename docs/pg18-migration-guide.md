@@ -50,7 +50,7 @@ docker compose stop app
 ### 2. 核对并记录旧库关键行数（用于迁移后对账）
 
 ```bash
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 SELECT 'chats' AS tbl, count(*) FROM chats
 UNION ALL SELECT 'users', count(*) FROM users
 UNION ALL SELECT 'messages', count(*) FROM messages
@@ -243,7 +243,7 @@ docker compose run --rm --no-deps --entrypoint python app \
 在所有 `dialogue_chunks` 更新与 `VACUUM ANALYZE` 完成后，再一次性构建 HNSW 索引：
 
 ```bash
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 CREATE INDEX IF NOT EXISTS idx_chunks_embedding
 ON dialogue_chunks USING hnsw (embedding vector_cosine_ops)
 WITH (m = 16, ef_construction = 64);
@@ -265,7 +265,7 @@ docker compose exec postgres sh -c 'vacuumdb -U "$POSTGRES_USER" -d "$POSTGRES_D
 ### 1. 行数对账
 
 ```bash
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 SELECT 'chats' AS tbl, count(*) FROM chats
 UNION ALL SELECT 'users', count(*) FROM users
 UNION ALL SELECT 'messages', count(*) FROM messages
@@ -279,7 +279,7 @@ SQL
 ### 2. 校验扩展、回填完成度与新索引状态
 
 ```bash
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 SELECT extname, extversion
 FROM pg_extension
 WHERE extname IN ('vector', 'btree_gin', 'pg_textsearch', 'pg_bigm')
@@ -300,7 +300,7 @@ SQL
 ### 3. 真实业务 SQL 执行计划验证（替换为你自己的 `chat_id`）
 
 ```bash
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 -- 1) dialogue_chunks 2 字中文 BM25 检索（预期：Index Scan using idx_chunks_search_bm25）
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT id, (search_text <@> to_bm25query('预算', 'idx_chunks_search_bm25')) AS bm25_score
