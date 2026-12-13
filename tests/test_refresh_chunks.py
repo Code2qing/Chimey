@@ -156,7 +156,9 @@ async def test_refresh_chunks_lifecycle():
         assert stats["total_scanned"] == 2
         assert stats["updated"] == 1
         assert stats["skipped"] == 1
-        # chunk1 成功被更新为包含 [message_id: 1] 的新格式
+        # chunk1 成功被更新为包含 [message_id: 1] 的新格式，且同步刷新了 search_text
         assert chunk1.raw_content.startswith("[message_id: 1]")
+        assert chunk1.search_text
+        assert "message_id" not in chunk1.search_text
         # 验证调用了 commit
         mock_session.commit.assert_called_once()

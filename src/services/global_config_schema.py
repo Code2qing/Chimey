@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from src.services.global_config_specs import (
     DEFAULT_AGENT_MAX_ITERATIONS,
+    DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH,
     GLOBAL_CONFIG_CATEGORIES,
     GLOBAL_CONFIG_SPECS,
     MAX_AGENT_MAX_ITERATIONS,
@@ -23,6 +24,7 @@ CLEAR_TOKENS = frozenset({"-", "无", "none", "None", "NONE"})
 __all__ = [
     "CLEAR_TOKENS",
     "DEFAULT_AGENT_MAX_ITERATIONS",
+    "DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH",
     "GLOBAL_CONFIG_CATEGORIES",
     "GLOBAL_CONFIG_SPECS",
     "MAX_AGENT_MAX_ITERATIONS",
@@ -98,6 +100,7 @@ class GlobalConfigSnapshot:
     redis_stream_retention_days: int = 3
     stream_pending_sweep_seconds: float = 60.0
     chunker_recent_days: int | None = None
+    chunker_single_message_max_length: int = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 
 
 def _check_numeric_bounds(spec: ConfigSpec, num: int | float) -> None:

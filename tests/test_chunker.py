@@ -117,6 +117,69 @@ async def test_chunker_long_text_truncation():
     # 验证传递给 embedding 的 raw_content 包含了截断标记 "...[已截断]"
     embedded_content = mock_embedding.get_embedding.call_args[0][0]
     assert "...[已截断]" in embedded_content
+    # 验证写入的 DialogueChunk.search_text 与 raw_content 单条截断一致且不含元数据/截断后缀噪声
+    added_chunk = mock_session.add.call_args[0][0]
+    assert added_chunk.search_text
+    assert "已截断" not in added_chunk.search_text
+    assert "message_id" not in added_chunk.search_text
+    assert "a" * 500 in added_chunk.search_text
+    assert "a" * 501 not in added_chunk.search_text
+
+
+@pytest.mark.asyncio
+async def test_chunker_global_single_message_max_length_override():
+    """验证全局配置 chunker_single_message_max_length 同步控制 raw_content 与 search_text 单条截断"""
+    from src.services.global_config import global_config_store
+
+    chat_id = -100999
+    mock_session = AsyncMock()
+    mock_session.add = MagicMock()
+    mock_session.execute = AsyncMock()
+    mock_session.commit = AsyncMock()
+
+    long_msg_text = "预算表" + ("测试" * 40) + "超限尾部经费"
+    messages = [
+        MagicMock(
+            id=i,
+            chat_id=chat_id,
+            message_id=i,
+            user_id=1,
+            full_name="Alice",
+            username="alice",
+            text=long_msg_text if i == 1 else "短消息",
+            created_at=datetime(2026, 9, 18, 10, i, 0, tzinfo=UTC),
+            chunked=False,
+            reply_to_message_id=None,
+        )
+        for i in range(1, 26)
+    ]
+
+    count_result = MagicMock()
+    count_result.fetchone.return_value = (25, messages[-1].created_at)
+    messages_result = MagicMock()
+    messages_result.scalars.return_value.all.return_value = messages
+    chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
+
+    mock_embedding = AsyncMock()
+    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
+    worker = ChunkerWorker(
+        session_factory=FakeSessionFactory(mock_session),
+        embedding_service=mock_embedding,
+    )
+
+    global_config_store.override_for_test(chunker_single_message_max_length=60)
+    try:
+        created = await worker.process_chat_chunks(chat_id)
+    finally:
+        global_config_store.reset_cache()
+
+    assert created == 1
+    added_chunk = mock_session.add.call_args[0][0]
+    assert "...[已截断]" in added_chunk.raw_content
+    assert "超限尾部经费" not in added_chunk.raw_content
+    assert "预算" in added_chunk.search_text
+    assert "经费" not in added_chunk.search_text
 
 
 @pytest.mark.asyncio

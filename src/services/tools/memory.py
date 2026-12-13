@@ -29,20 +29,18 @@ def _format_episodic_chunks(
     ]
 
 
-async def _resolve_episodic_user(
+async def _resolve_episodic_user_id(
     session: AsyncSession,
     speaker_name: str | None,
     user_repo: UserRepository,
-) -> tuple[int | None, list[str] | None]:
-    """解析长期记忆检索中的发言人 user_id 与历史别名"""
+) -> int | None:
+    """解析长期记忆检索中的发言人不可变 user_id"""
     if not speaker_name:
-        return None, None
+        return None
     resolved_users = await user_repo.resolve_user_by_name(session, speaker_name)
     if not resolved_users:
-        return None, None
-    target_user = resolved_users[0]
-    aliases = [target_user.current_full_name, *(target_user.historical_names or [])]
-    return target_user.user_id, aliases
+        return None
+    return resolved_users[0].user_id
 
 
 async def exec_search_episodic_memory(
@@ -66,7 +64,7 @@ async def exec_search_episodic_memory(
         ``tests/test_search.py:226`` 仍在使用而保留，行为不变，未来删除前需先
         迁移该测试。
     """
-    user_id, alias_names = await _resolve_episodic_user(session, speaker_name, user_repo)
+    user_id = await _resolve_episodic_user_id(session, speaker_name, user_repo)
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
     et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
 
@@ -78,7 +76,6 @@ async def exec_search_episodic_memory(
         chat_id=chat_id,
         query=query,
         participant_user_id=user_id,
-        alias_names=alias_names,
         first_stage_limit=first_stage_limit,
         final_limit=actual_limit,
         start_time=st_dt,
@@ -109,7 +106,7 @@ async def exec_search_episodic_memory_uow(
 
     query_vector, embed_elapsed = await search_service.compute_query_embedding(query)
     async with session_factory() as session:
-        user_id, alias_names = await _resolve_episodic_user(session, speaker_name, user_repo)
+        user_id = await _resolve_episodic_user_id(session, speaker_name, user_repo)
         candidates = await search_service.retrieve_stage1(
             session=session,
             chat_id=chat_id,
@@ -117,7 +114,6 @@ async def exec_search_episodic_memory_uow(
             query_vector=query_vector,
             embed_elapsed=embed_elapsed,
             participant_user_id=user_id,
-            alias_names=alias_names,
             candidate_limit=first_stage_limit,
             start_time=st_dt,
             end_time=et_dt,

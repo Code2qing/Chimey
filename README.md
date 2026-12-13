@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![aiogram](https://img.shields.io/badge/aiogram-3.17%2B-2CA5E0?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20pgvector%20%2B%20BM25-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
 [![Redis](https://img.shields.io/badge/Redis-7.2%2B%20Stream-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 
@@ -93,7 +93,7 @@
                                  [ IngestionWorker (独立常驻进程) ]
                                                   │
                                                   ▼ (批量 INSERT ON CONFLICT)
-                               [ PostgreSQL 16+ (messages / configs) ]
+                               [ PostgreSQL 18 (messages / configs) ]
                                                   │
              ┌────────────────────────────────────┼─────────────────────────────────────────┐
              ▼                                    ▼                                         ▼
@@ -119,7 +119,7 @@
 | :--- | :--- | :--- |
 | **运行环境** | Python 3.12+ · `uv` | 现代化高速依赖管理与全异步运行 |
 | **Bot 接入** | `aiogram 3.17+` · `Telethon 1.38+`（可选） | 多 Bot 轮询、429 退避重试、可选 MTProto 旁路监听 |
-| **数据与检索** | PostgreSQL 16+ (`pgvector`, `pg_trgm`) | 结构化消息存储、HNSW 向量索引、全文三元组索引、递归 CTE |
+| **数据与检索** | PostgreSQL 18 (`pgvector`, `pg_textsearch`, `pg_bigm`) + `jieba` | 结构化消息存储、HNSW 向量索引、本地中文分词 + BM25 排序、2-gram 复合索引、递归 CTE |
 | **缓存与总线** | Redis 7.2+ (AOF + Stream) | 毫秒级消息缓冲、阻塞连接池、多 Bot 原子选举与流控计数 |
 | **数据访问** | SQLAlchemy 2.0 (AsyncIO) · `asyncpg` · Alembic | 异步仓储分层与平滑数据库版本迁移 |
 | **AI 与多模态** | `LiteLLM` · `Pillow` · `httpx` | 统一 OpenAI 兼容模型路由、Prompt Cache 复用、视觉压缩与 TTS 语音合成 |
@@ -210,7 +210,7 @@ MemoFlow/
    - **必填项**：填入上一步获取的 `TELEGRAM_BOT_TOKEN`（或逗号分隔的多 Bot `TELEGRAM_BOT_TOKENS`）、`SUPER_ADMIN_IDS`、`LLM_CONFIG_ENCRYPTION_KEY`；
    - **数据库与 Redis 连接**：
      - **Docker Compose 部署**：`POSTGRES_HOST` / `REDIS_HOST` 会在编排文件中自动覆盖为容器服务名，保持模板默认（或仅按需修改数据库密码）即可；
-     - **本地源码运行**：将 `POSTGRES_*` 与 `REDIS_*` 指向你本地已启动的 PostgreSQL 16+ 与 Redis 7.2+ 实例；
+     - **本地源码运行**：将 `POSTGRES_*` 与 `REDIS_*` 指向你本地已启动的 PostgreSQL 18 与 Redis 7.2+ 实例；
    - **可选项**：如需开启 Telethon Userbot 旁路监听，或调整轮询并发/连接池/Stream 键名等启动参数，取消 [`.env.example`](.env.example) 中对应注释并填写即可。
 
 ---
@@ -224,15 +224,37 @@ docker compose -f docker-compose.example.yml up -d
 ```
 
 编排模板已内置：
-- **PostgreSQL 16**（预装 `pgvector` 与 `pg_trgm` 扩展及健康检查）；
+- **PostgreSQL 18**（基于 `docker/postgres/Dockerfile` 自动构建，预装 `pgvector`、`pg_textsearch`、`pg_bigm` 扩展及健康检查；老版本 PG 16 存量数据升级请参考 [PostgreSQL 16 → 18 迁移指南](docs/pg18-migration-guide.md)）；
 - **Redis 7.2**（开启 AOF 持久化）；
 - **Memoflow 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
 
 ---
 
-### 方式 B：本地源码运行
+### 方式 B：本地源码运行 / 连接自建或云服务 PostgreSQL
 
-确保本地已启动 **PostgreSQL 16+**（安装 `vector` 与 `pg_trgm` 扩展）和 **Redis 7.2+**，且 `.env` 中连接参数已指向对应实例：
+如果不用内置 Compose 数据库，而是连接**本地自建或云托管 PostgreSQL**（以及 **Redis 7.2+**），请先确保数据库满足 **PostgreSQL 17+（推荐 18）** 并预装以下扩展：
+
+| 扩展名 | 来源 / 协议 | 用途 | 备注 |
+| :--- | :--- | :--- | :--- |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.7（支持 HNSW） |
+| **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch)（PostgreSQL License） | `dialogue_chunks` BM25 全文相关性排序（配合本地 `jieba` 分词） | **必须在 `postgresql.conf` 配置 `shared_preload_libraries = 'pg_textsearch'` 并重启生效**；需 PG 17/18/19 |
+| **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm)（PostgreSQL License） | `messages` 表 `(chat_id, lower(text))` 1~2 字中文与大小写不敏感子串加速 | 需 `v1.2` 及以上以支持 PG 18 |
+| **`btree_gin`** | PostgreSQL 内置 `contrib` | 支持标量 `chat_id` 与 `pg_bigm` 联合建立复合 GIN 索引 | 标准 PG 发行版自带 |
+| **`pg_trgm`** | PostgreSQL 内置 `contrib` | 仅历史初始化迁移 `0001` 执行时需要（`0019` 迁移会自动清理旧索引） | 标准 PG 发行版自带 |
+
+> **云服务提示**：大部分托管云 PG（如 RDS / Supabase / Neon）默认可能尚未提供 `pg_textsearch` 或 `pg_bigm`；如目标云实例不支持安装第三方 C 扩展，建议直接使用**方式 A**（仓库内置 [docker/postgres/Dockerfile](docker/postgres/Dockerfile) 已完成编译打包），或在自有服务器部署 PostgreSQL 18。中文分词已改为应用侧本地 `jieba` 实现，**无需在数据库端安装 `pg_jieba` 或 `zhparser`**。
+
+数据库就绪后，可在目标库快速校验预加载与扩展安装状态：
+
+```sql
+SHOW shared_preload_libraries; -- 需包含 pg_textsearch
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+CREATE EXTENSION IF NOT EXISTS pg_textsearch;
+CREATE EXTENSION IF NOT EXISTS pg_bigm;
+```
+
+确认 `.env` 中连接参数已指向对应实例后，按以下步骤启动：
 
 1. **安装 `uv` 包管理器**（如已安装可跳过，`uv` 会自动管理 Python 3.12+ 运行环境）：
    ```bash
@@ -271,7 +293,7 @@ docker compose -f docker-compose.example.yml up -d
 3. **在超管私聊控制台完成全局能力初始化**：
    - `.env` 仅管理启动基础设施。请使用 `SUPER_ADMIN_IDS` 账号私聊 Bot 发送 `/start` ➔ **「⚙️ 全局配置」**：
      - 进入 **「🌐 模型与供应商」**：添加供应商 API Base/Key 及旗下模型，绑定全局默认主模型（及可选的打分模型、视觉模型）。
-     - 进入 **「🧠 向量与检索」**：Embedding 与 Rerank 默认留空（未配置时检索自动降级纯 `pg_trgm`，`ChunkerWorker` 跳过切片）。按需填入对应模型、接口地址与密钥后即刻生效，**无需重启**。
+     - 进入 **「🧠 向量与检索」**：Embedding 与 Rerank 默认留空（未配置时检索自动降级纯 `pg_textsearch` BM25 全文检索，`ChunkerWorker` 跳过切片）。按需填入对应模型、接口地址与密钥后即刻生效，**无需重启**。
      - 按需配置 **「🔊 语音与 TTS」**、**「🌐 网络搜索」** 与 **「📣 主动发言引擎」**。
 4. **激活目标群组**：
    - 出于成本保护，新加入的群组默认处于**未激活状态**。
