@@ -15,10 +15,16 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.base import Base
+from src.db.search_constants import (
+    BIGM_MESSAGES_INDEX_NAME,
+    BM25_CHUNKS_INDEX_NAME,
+    BM25_TEXT_CONFIG,
+)
 from src.db.tts_models import ChatTTSConfig, TTSProvider, TTSVoice  # noqa: F401
 
 
@@ -332,10 +338,10 @@ class Message(Base):
         Index("idx_messages_reply", "chat_id", "reply_to_message_id"),
         Index("idx_messages_media_type", "chat_id", "media_type"),
         Index(
-            "idx_messages_text_trgm",
-            "text",
+            BIGM_MESSAGES_INDEX_NAME,
+            "chat_id",
+            sa_text("lower(text) gin_bigm_ops"),
             postgresql_using="gin",
-            postgresql_ops={"text": "gin_trgm_ops"},
         ),
     )
 
@@ -351,7 +357,10 @@ class DialogueChunk(Base):
     )
     raw_content: Mapped[str] = mapped_column(
         Text, nullable=False
-    )  # 对话片段原始内容拼接: "[时间] 发言人: 内容\n..."
+    )  # 对话片段原始内容拼接: "[message_id: ...] [时间] 发言人: 内容\n..."
+    search_text: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )  # 清洗元数据后的本地 jieba 预分词文本（空格分隔，供 pg_textsearch simple BM25 索引）
     start_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     end_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -378,10 +387,9 @@ class DialogueChunk(Base):
         Index("idx_chunks_chat_time", "chat_id", "start_time", "end_time"),
         Index("idx_chunks_participants_gin", "participant_user_ids", postgresql_using="gin"),
         Index(
-            "idx_chunks_chat_raw_trgm",
-            "chat_id",
-            "raw_content",
-            postgresql_using="gin",
-            postgresql_ops={"raw_content": "gin_trgm_ops"},
+            BM25_CHUNKS_INDEX_NAME,
+            "search_text",
+            postgresql_using="bm25",
+            postgresql_with={"text_config": f"'{BM25_TEXT_CONFIG}'"},
         ),
     )

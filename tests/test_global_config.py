@@ -137,6 +137,12 @@ def test_global_config_specs_validation_and_parsing():
     # optional_int 支持 '-' 清空
     assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_recent_days"], "30") == 30
     assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_recent_days"], "-") is None
+    assert (
+        parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_single_message_max_length"], "800")
+        == 800
+    )
+    with pytest.raises(GlobalConfigValidationError):
+        parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_single_message_max_length"], "10")
 
 
 @pytest.mark.asyncio

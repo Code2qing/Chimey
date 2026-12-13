@@ -6,16 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import DialogueChunk
 from src.db.repositories.base import BaseRepository
+from src.db.search_constants import BM25_CHUNKS_INDEX_NAME
+from src.utils.tokenizer import tokenize_chunk_for_search, tokenize_query_for_search
 
 
-def _build_trgm_filters(
+def _build_bm25_filters(
     participant_user_id: int | None,
     start_time: datetime | None,
     end_time: datetime | None,
-    alias_names: list[str] | None,
     params: dict[str, Any],
-) -> tuple[str, str, str]:
-    """构造 trgm 检索的过滤条件子句及绑定参数"""
+) -> tuple[str, str]:
+    """构造 BM25 检索的参与者与时间区间过滤子句及绑定参数"""
     user_filter = ""
     if participant_user_id is not None:
         user_filter = "AND participant_user_ids @> ARRAY[:p_uid]::bigint[]"
@@ -29,17 +30,18 @@ def _build_trgm_filters(
         time_filter += " AND start_time <= :end_time"
         params["end_time"] = end_time
 
-    alias_filter = ""
-    if alias_names:
-        clauses = []
-        for i, a in enumerate(alias_names):
-            param_key = f"alias_{i}"
-            params[param_key] = f"%{a}%"
-            clauses.append(f"raw_content ILIKE :{param_key}")
-        if clauses:
-            alias_filter = f"OR ({' OR '.join(clauses)})"
+    return user_filter, time_filter
 
-    return user_filter, time_filter, alias_filter
+
+def _filter_bm25_hits(rows: list[Any]) -> list[Any]:
+    """仅保留 BM25 有效命中行（pg_textsearch 命中得分为负数；过滤 NULL/0.0/正数/NaN）"""
+    return [
+        row
+        for row in rows
+        if isinstance((score := getattr(row, "bm25_score", None)), (int, float))
+        and not isinstance(score, bool)
+        and score < 0
+    ]
 
 
 class DialogueChunkRepository(BaseRepository[DialogueChunk]):
@@ -59,11 +61,16 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         end_time: datetime,
         embedding: list[float],
         participant_user_ids: list[int] | None = None,
+        search_text: str | None = None,
     ) -> DialogueChunk:
-        """创建并插入会话分块（记录不可变参与者 ID 列表）"""
+        """创建并插入会话分块（自动生成清洗并分词后的 search_text 与不可变参与者 ID 列表）"""
+        resolved_search_text = (
+            search_text if search_text is not None else tokenize_chunk_for_search(raw_content)
+        )
         chunk = DialogueChunk(
             chat_id=chat_id,
             raw_content=raw_content,
+            search_text=resolved_search_text,
             start_message_id=start_message_id,
             end_message_id=end_message_id,
             start_time=start_time,
@@ -107,41 +114,45 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         res = await session.execute(stmt)
         return list(res.fetchall())  # type: ignore
 
-    async def trgm_search(
+    async def bm25_search(
         self,
         session: AsyncSession,
         chat_id: int,
         query: str,
         limit: int = 15,
         participant_user_id: int | None = None,
-        alias_names: list[str] | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
     ) -> list[Any]:
-        """基于 pg_trgm 进行全文与模糊关键词召回，支持别名展开、user_id 过滤与时间范围过滤（快速布尔召回，不排序）"""
+        """基于 pg_textsearch (BM25 + 本地 jieba 预分词 search_text) 进行相关性 Top-K 召回"""
+        clean_query = tokenize_query_for_search(query)
+        if not clean_query:
+            return []
+
         params: dict[str, Any] = {
             "chat_id": chat_id,
-            "kw": f"%{query}%",
-            "query": query,
+            "query": clean_query,
             "limit": limit,
         }
-        user_sql, time_sql, alias_sql = _build_trgm_filters(
-            participant_user_id, start_time, end_time, alias_names, params
+        user_sql, time_sql = _build_bm25_filters(
+            participant_user_id, start_time, end_time, params
         )
 
-        trgm_stmt = text(
+        # 显式传入字面量索引名以确保 asyncpg generic plan 稳定命中 BM25 索引扫描
+        bm25_expr = f"search_text <@> to_bm25query(:query, '{BM25_CHUNKS_INDEX_NAME}')"
+        bm25_stmt = text(
             f"""
-            SELECT id, raw_content, start_time, end_time
+            SELECT id, raw_content, start_time, end_time, ({bm25_expr}) AS bm25_score
             FROM dialogue_chunks
             WHERE chat_id = :chat_id
               {user_sql}
               {time_sql}
-              AND (raw_content ILIKE :kw OR raw_content % :query {alias_sql})
+            ORDER BY {bm25_expr}
             LIMIT :limit;
             """
         )
-        res = await session.execute(trgm_stmt, params)
-        return list(res.fetchall())
+        res = await session.execute(bm25_stmt, params)
+        return _filter_bm25_hits(list(res.fetchall()))
 
     async def count_chunks_by_chat(self, session: AsyncSession, chat_id: int) -> int:
         """统计某群的分块总数"""

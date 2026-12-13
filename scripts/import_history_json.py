@@ -37,8 +37,9 @@ from src.db.repositories import (
 )
 from src.db.session import async_session_factory
 from src.services.embedding import EmbeddingService
-from src.services.global_config import global_config_store
+from src.services.global_config import get_global_config, global_config_store
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
+from src.utils.tokenizer import tokenize_messages_for_search
 
 # 强制开启 Python 标准输出无缓冲，确保在 Docker 容器及日志重定向中实时刷新
 if hasattr(sys.stdout, "reconfigure"):
@@ -366,13 +367,14 @@ async def run_chunking_from_db(
         if not messages:
             break
 
+        max_msg_len = get_global_config().chunker_single_message_max_length
         content_lines: list[str] = []
         msg_db_ids: list[int] = []
         for m in messages:
             msg_db_ids.append(m.id)
             txt = m.text or ""
-            if len(txt) > 500:
-                txt = txt[:500] + "...[已截断]"
+            if max_msg_len > 0 and len(txt) > max_msg_len:
+                txt = txt[:max_msg_len] + "...[已截断]"
             t_str = format_datetime_for_chat(m.created_at, timezone_str)
             reply_prefix = (
                 f" [reply_to: {m.reply_to_message_id}]"
@@ -384,6 +386,7 @@ async def run_chunking_from_db(
             )
 
         raw_content = "\n".join(content_lines)
+        search_text = tokenize_messages_for_search(messages, max_message_length=max_msg_len)
         embedding_vec = await embedding_service.get_embedding(raw_content)
         participant_user_ids = list({m.user_id for m in messages})
 
@@ -392,6 +395,7 @@ async def run_chunking_from_db(
                 session=session,
                 chat_id=chat_id,
                 raw_content=raw_content,
+                search_text=search_text,
                 start_message_id=messages[0].message_id,
                 end_message_id=messages[-1].message_id,
                 start_time=messages[0].created_at,
@@ -470,11 +474,12 @@ async def run_chunking_from_json(
         users_in_chunk = [u for u, _ in chunk_slice]
         msgs_in_chunk = [m for _, m in chunk_slice]
 
+        max_msg_len = get_global_config().chunker_single_message_max_length
         content_lines: list[str] = []
         for m in msgs_in_chunk:
             txt = m["text"] or ""
-            if len(txt) > 500:
-                txt = txt[:500] + "...[已截断]"
+            if max_msg_len > 0 and len(txt) > max_msg_len:
+                txt = txt[:max_msg_len] + "...[已截断]"
             t_str = format_datetime_for_chat(m["created_at"], timezone_str)
             reply_prefix = (
                 f" [reply_to: {m['reply_to_message_id']}]"
@@ -486,6 +491,7 @@ async def run_chunking_from_json(
             )
 
         raw_content = "\n".join(content_lines)
+        search_text = tokenize_messages_for_search(msgs_in_chunk, max_message_length=max_msg_len)
         embedding_vec = await embedding_service.get_embedding(raw_content)
         participant_user_ids = list({m["user_id"] for m in msgs_in_chunk})
 
@@ -495,6 +501,7 @@ async def run_chunking_from_json(
                 session=session,
                 chat_id=chat_id,
                 raw_content=raw_content,
+                search_text=search_text,
                 start_message_id=msgs_in_chunk[0]["message_id"],
                 end_message_id=msgs_in_chunk[-1]["message_id"],
                 start_time=msgs_in_chunk[0]["created_at"],

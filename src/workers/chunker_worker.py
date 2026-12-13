@@ -23,11 +23,13 @@ from src.db.session import SessionFactory
 from src.services.embedding import EmbeddingService
 from src.services.embedding import embedding_service as default_embedding_service
 from src.services.global_config import get_global_config
+from src.services.global_config_specs import DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 from src.utils.timezone import format_datetime_for_chat
+from src.utils.tokenizer import tokenize_messages_for_search
 
 logger = logging.getLogger("memoflow.chunker")
 
-MAX_SINGLE_MESSAGE_LENGTH = 500
+MAX_SINGLE_MESSAGE_LENGTH = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 SILENCE_TRIGGER_SECONDS = 300  # 5 分钟
 SILENCE_MIN_MESSAGES = 8       # 静默期最少 8 条
 CAPACITY_TRIGGER_COUNT = 25    # 容量上限强制分块
@@ -127,13 +129,22 @@ class ChunkerWorker:
         return None
 
     @staticmethod
-    def _format_chunk_content(messages: list, timezone_str: str) -> str:
-        """按规范化格式拼接消息为分块文本并截断超长单条"""
+    def _format_chunk_content(
+        messages: list,
+        timezone_str: str,
+        max_single_message_length: int | None = None,
+    ) -> str:
+        """按规范化格式拼接消息为分块文本并按全局配置截断超长单条"""
+        max_len = (
+            get_global_config().chunker_single_message_max_length
+            if max_single_message_length is None
+            else max_single_message_length
+        )
         content_lines: list[str] = []
         for m in messages:
             text_content = m.text or ""
-            if len(text_content) > MAX_SINGLE_MESSAGE_LENGTH:
-                text_content = text_content[:MAX_SINGLE_MESSAGE_LENGTH] + "...[已截断]"
+            if max_len > 0 and len(text_content) > max_len:
+                text_content = text_content[:max_len] + "...[已截断]"
             time_str = format_datetime_for_chat(m.created_at, timezone_str)
             speaker = m.full_name or m.username or "Unknown"
             reply_prefix = f" [reply_to: {m.reply_to_message_id}]" if m.reply_to_message_id else ""
@@ -175,6 +186,7 @@ class ChunkerWorker:
         chat_id: int,
         messages: list,
         raw_content: str,
+        search_text: str,
         embedding_vec: list[float],
     ) -> None:
         """短原子写事务：写入向量分块并批量标记消息已分块"""
@@ -185,6 +197,7 @@ class ChunkerWorker:
                 session=session,
                 chat_id=chat_id,
                 raw_content=raw_content,
+                search_text=search_text,
                 start_message_id=messages[0].message_id,
                 end_message_id=messages[-1].message_id,
                 start_time=messages[0].created_at,
@@ -202,13 +215,17 @@ class ChunkerWorker:
         if not candidates:
             return 0
         messages, timezone_str, trigger_reason = candidates
-        raw_content = self._format_chunk_content(messages, timezone_str)
+        max_msg_len = get_global_config().chunker_single_message_max_length
+        raw_content = self._format_chunk_content(
+            messages, timezone_str, max_single_message_length=max_msg_len
+        )
+        search_text = tokenize_messages_for_search(messages, max_message_length=max_msg_len)
 
         embed_start = time.perf_counter()
         embedding_vec = await self.embedding_service.get_embedding(raw_content)
         embed_time = time.perf_counter() - embed_start
 
-        await self._persist_chunk(chat_id, messages, raw_content, embedding_vec)
+        await self._persist_chunk(chat_id, messages, raw_content, search_text, embedding_vec)
 
         start_str = format_datetime_for_chat(messages[0].created_at, timezone_str)
         end_str = format_datetime_for_chat(messages[-1].created_at, timezone_str)

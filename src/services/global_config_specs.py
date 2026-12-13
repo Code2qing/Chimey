@@ -20,6 +20,7 @@ ValueType = Literal[
 MIN_AGENT_MAX_ITERATIONS = 1
 MAX_AGENT_MAX_ITERATIONS = 20
 DEFAULT_AGENT_MAX_ITERATIONS = 8
+DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,6 +469,17 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         min_val=1,
         max_val=3650,
         hint="请输入 ChunkerWorker 仅处理最近 N 天消息（1 ~ 3650 整数），发送 <code>-</code> 处理全量历史",
+    ),
+    ConfigSpec(
+        key="chunker_single_message_max_length",
+        category="pipeline",
+        label="切片单条最大字数",
+        value_type="int",
+        default=DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH,
+        unit="字",
+        min_val=50,
+        max_val=10000,
+        hint="请输入会话分块中单条消息写入 raw_content 与 search_text 时的截断上限字数（50 ~ 10000 整数，默认 500）",
     ),
 )
 

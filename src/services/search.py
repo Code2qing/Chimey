@@ -39,7 +39,7 @@ def _accumulate_rrf_rows(
 class HybridSearchService:
     """两阶段混合检索与 Rerank 精排服务
 
-    第一阶段：pgvector 余弦向量距离 + pg_trgm 关键词检索，通过 RRF (Reciprocal Rank Fusion) 融合初筛 Top-15
+    第一阶段：pgvector 余弦向量距离 + pg_textsearch (BM25 + 本地 jieba 分词) 关键词检索，通过 RRF (Reciprocal Rank Fusion) 融合初筛 Top-15
     第二阶段：Cross-Encoder Reranker 精排获取 Top-3，网络异常或未配置时平滑降级回退
     """
 
@@ -93,13 +93,12 @@ class HybridSearchService:
         chat_id: int,
         query: str,
         participant_user_id: int | None = None,
-        alias_names: list[str] | None = None,
         first_stage_limit: int = 25,
         final_limit: int = 5,
         start_time: Any | None = None,
         end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
-        """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤、别名展开与时间范围过滤）"""
+        """执行两阶段检索返回最相关的会话分块（支持特定发言人 user_id 过滤与时间范围过滤）"""
         if not query.strip():
             return []
         t_total_start = time.perf_counter()
@@ -112,7 +111,6 @@ class HybridSearchService:
             query_vector=query_vector,
             embed_elapsed=embed_elapsed,
             participant_user_id=participant_user_id,
-            alias_names=alias_names,
             candidate_limit=first_stage_limit,
             start_time=start_time,
             end_time=end_time,
@@ -132,7 +130,7 @@ class HybridSearchService:
             return None, 0.0
         if not getattr(self.embedding_service, "is_configured", True):
             logger.info(
-                "[HybridSearch Degradation] Embedding is not configured, degrading to pure pg_trgm keyword search."
+                "[HybridSearch Degradation] Embedding is not configured, degrading to pure pg_textsearch BM25 keyword search."
             )
             return None, 0.0
         t_start = time.perf_counter()
@@ -141,7 +139,7 @@ class HybridSearchService:
             return vec, time.perf_counter() - t_start
         except Exception as e:
             logger.warning(
-                "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_trgm keyword search.",
+                "[HybridSearch Degradation] Embedding API failed (%s), degrading to pure pg_textsearch BM25 keyword search.",
                 e,
             )
             return None, time.perf_counter() - t_start
@@ -213,13 +211,13 @@ class HybridSearchService:
             return fallback
 
     def _merge_rrf(
-        self, vec_rows: list[Any], trgm_rows: list[Any], candidate_limit: int
+        self, vec_rows: list[Any], bm25_rows: list[Any], candidate_limit: int
     ) -> list[dict[str, Any]]:
-        """基于 RRF 算法将向量与文本两路召回结果无参数加权合并"""
+        """基于 RRF 算法将向量与 BM25 文本两路召回结果无参数加权合并"""
         rrf_scores: dict[int, float] = {}
         chunk_data: dict[int, dict[str, Any]] = {}
         _accumulate_rrf_rows(vec_rows, self.rrf_k, rrf_scores, chunk_data)
-        _accumulate_rrf_rows(trgm_rows, self.rrf_k, rrf_scores, chunk_data)
+        _accumulate_rrf_rows(bm25_rows, self.rrf_k, rrf_scores, chunk_data)
         sorted_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
         return [chunk_data[cid] for cid in sorted_ids[:candidate_limit]]
 
@@ -231,29 +229,28 @@ class HybridSearchService:
         query_vector: list[float] | None,
         embed_elapsed: float = 0.0,
         participant_user_id: int | None = None,
-        alias_names: list[str] | None = None,
         candidate_limit: int = 15,
         start_time: Any | None = None,
         end_time: Any | None = None,
     ) -> list[dict[str, Any]]:
-        """纯 DB Stage-1 检索：执行 pgvector 向量检索（若有向量）与 pg_trgm 检索并融合排序"""
+        """纯 DB Stage-1 检索：执行 pgvector 向量检索（若有向量）与 pg_textsearch BM25 检索并融合排序"""
         t_stage1_start = time.perf_counter()
         vec_rows, pgvec_elapsed = await self._run_vector_branch(
             session, chat_id, query_vector, candidate_limit, participant_user_id, start_time, end_time
         )
-        trgm_start = time.perf_counter()
-        trgm_rows = await self.chunk_repo.trgm_search(
+        bm25_start = time.perf_counter()
+        bm25_rows = await self.chunk_repo.bm25_search(
             session=session, chat_id=chat_id, query=query, limit=candidate_limit,
-            participant_user_id=participant_user_id, alias_names=alias_names,
+            participant_user_id=participant_user_id,
             start_time=start_time, end_time=end_time,
         )
-        trgm_elapsed = time.perf_counter() - trgm_start
-        candidates = self._merge_rrf(vec_rows, trgm_rows, candidate_limit)
+        bm25_elapsed = time.perf_counter() - bm25_start
+        candidates = self._merge_rrf(vec_rows, bm25_rows, candidate_limit)
         logger.info(
-            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Embed: %s, PgVector: %s [%d], Trgm: %s [%d]) | Merged Candidates: %d",
+            "🔍 [HybridSearch Stage-1] Chat: %s | Total: %s (Embed: %s, PgVector: %s [%d], BM25: %s [%d]) | Merged Candidates: %d",
             chat_id, format_duration(time.perf_counter() - t_stage1_start + embed_elapsed),
             format_duration(embed_elapsed), format_duration(pgvec_elapsed), len(vec_rows),
-            format_duration(trgm_elapsed), len(trgm_rows), len(candidates),
+            format_duration(bm25_elapsed), len(bm25_rows), len(candidates),
         )
         return candidates
 

@@ -111,7 +111,7 @@ async def test_unconfigured_embedding_and_rerank_guard_and_chunker_skip():
     global_config_store.override_for_test(embedding_model="openai/@cf/qwen/qwen3-embedding-0.6b")
     assert emb.is_configured is False
 
-    # 混合检索跳过 Embedding 降级 pg_trgm；Rerank 即使开启但缺 Base/Model 也平滑降级 RRF
+    # 混合检索跳过 Embedding 降级 BM25；Rerank 即使开启但缺 Base/Model 也平滑降级 RRF
     global_config_store.override_for_test(rerank_enabled=True, rerank_api_key="sk-rk")
     search = HybridSearchService(embedding_service=emb, chunk_repo=AsyncMock())
     vec, elapsed = await search.compute_query_embedding("测试查询")

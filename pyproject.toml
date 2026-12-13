@@ -20,6 +20,7 @@ dependencies = [
     "ddgs>=9.16.0",
     "pillow>=10.4.0",
     "cryptography>=50.0.2",
+    "jieba>=0.42.1",
 ]
 
 [dependency-groups]

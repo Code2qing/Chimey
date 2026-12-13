@@ -66,7 +66,7 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     chunk_repo = AsyncMock()
     row = MagicMock(id=1, raw_content="c1", start_time=datetime(2026, 1, 1, tzinfo=UTC), end_time=datetime(2026, 1, 1, tzinfo=UTC))
     chunk_repo.vector_search.side_effect = lambda **kw: timeline.append("db:vector") or [row]
-    chunk_repo.trgm_search.side_effect = lambda **kw: timeline.append("db:trgm") or [MagicMock(id=2, raw_content="c2", start_time=row.start_time, end_time=row.end_time)]
+    chunk_repo.bm25_search.side_effect = lambda **kw: timeline.append("db:bm25") or [MagicMock(id=2, raw_content="c2", start_time=row.start_time, end_time=row.end_time)]
 
     search_svc = HybridSearchService(
         embedding_service=_FakeEmbed(),

@@ -1,11 +1,18 @@
 services:
   # =================================================================
-  # 1. PostgreSQL 16+ (预装 pgvector 与 pg_trgm 扩展)
+  # 1. PostgreSQL 18 (预装 pgvector、pg_textsearch、pg_bigm 扩展)
   # =================================================================
   postgres:
-    image: pgvector/pgvector:pg16
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    image: memoflow-postgres:pg18
     container_name: memoflow-postgres
     restart: unless-stopped
+    # 并行建索引（HNSW / GIN / BM25）需较大共享内存，避免触发 Docker 默认 64MB /dev/shm 上限
+    shm_size: 512m
+    # 注意：Dockerfile 默认 CMD 已设置 -c shared_preload_libraries=pg_textsearch；
+    # 若在此自定义 command 调优参数，务必保留该项，否则 pg_textsearch 无法加载
     # 仅在 Docker 内部网络通信，不向宿主机暴露端口（如需宿主机客户端调试直连可取消注释）
     # ports:
     #   - "5432:5432"
@@ -14,7 +21,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-memoflow}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ 官方镜像默认 PGDATA=/var/lib/postgresql/18/docker，挂载点必须为 /var/lib/postgresql
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-memoflow}"]
       interval: 5s
@@ -98,6 +106,7 @@ services:
     entrypoint: ["python", "scripts/import_history_json.py"]
 
 volumes:
+  # 全新 PG 18 部署直接使用即可；若是从老版本 PG 16 升级，请勿复用旧卷，参考 docs/pg18-migration-guide.md 改用独立新卷名
   postgres_data:
     name: memoflow_postgres_data
   redis_data:

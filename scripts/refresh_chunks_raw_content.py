@@ -31,7 +31,10 @@ from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from src.db.models import Chat, DialogueChunk, Message  # noqa: E402
 from src.db.session import async_session_factory  # noqa: E402
+from src.services.global_config import get_global_config, global_config_store  # noqa: E402
+from src.services.global_config_specs import DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH  # noqa: E402
 from src.utils.timezone import format_datetime_for_chat  # noqa: E402
+from src.utils.tokenizer import tokenize_messages_for_search  # noqa: E402
 
 # 强制开启标准输出行缓冲
 if hasattr(sys.stdout, "reconfigure"):
@@ -40,7 +43,7 @@ if hasattr(sys.stdout, "reconfigure"):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("memoflow.refresh_chunks")
 
-MAX_SINGLE_MESSAGE_LENGTH = 500
+MAX_SINGLE_MESSAGE_LENGTH = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 
 
 class GracefulInterruptHandler:
@@ -69,13 +72,19 @@ interrupt_handler = GracefulInterruptHandler()
 def format_chunk_messages(
     messages: Sequence[Message],
     timezone_str: str = "Asia/Shanghai",
+    max_single_message_length: int | None = None,
 ) -> str:
     """按最新全局规范组装分块的 raw_content 文本"""
+    max_len = (
+        get_global_config().chunker_single_message_max_length
+        if max_single_message_length is None
+        else max_single_message_length
+    )
     content_lines: list[str] = []
     for m in messages:
         txt = m.text or ""
-        if len(txt) > MAX_SINGLE_MESSAGE_LENGTH:
-            txt = txt[:MAX_SINGLE_MESSAGE_LENGTH] + "...[已截断]"
+        if max_len > 0 and len(txt) > max_len:
+            txt = txt[:max_len] + "...[已截断]"
 
         time_str = format_datetime_for_chat(m.created_at, timezone_str)
         speaker = m.full_name or m.username or "Unknown"
@@ -182,9 +191,15 @@ async def refresh_chunks(
                     continue
 
                 tz_str = await get_chat_timezone(session, chunk.chat_id, timezone_cache)
-                new_raw_content = format_chunk_messages(messages, tz_str)
+                max_msg_len = get_global_config().chunker_single_message_max_length
+                new_raw_content = format_chunk_messages(
+                    messages, tz_str, max_single_message_length=max_msg_len
+                )
 
                 chunk.raw_content = new_raw_content
+                chunk.search_text = tokenize_messages_for_search(
+                    messages, max_message_length=max_msg_len
+                )
                 stats["updated"] += 1
 
                 if dry_run and stats["updated"] == 1:
@@ -230,14 +245,16 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    asyncio.run(
-        refresh_chunks(
+    async def _runner() -> None:
+        await global_config_store.load(async_session_factory)
+        await refresh_chunks(
             chat_id=args.chat_id,
             batch_size=args.batch_size,
             dry_run=args.dry_run,
             force=args.force,
         )
-    )
+
+    asyncio.run(_runner())
 
 
 if __name__ == "__main__":

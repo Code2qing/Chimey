@@ -10,6 +10,12 @@ from src.db.repositories.base import BaseRepository
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 
+def _escape_like_pattern(keyword: str) -> str:
+    """转义 LIKE 通配符并转小写，配合 (chat_id, lower(text) gin_bigm_ops) 复合索引加速。"""
+    escaped = keyword.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 class MessageRepository(BaseRepository[Message]):
     """原始消息事实表仓储"""
 
@@ -157,8 +163,9 @@ class MessageRepository(BaseRepository[Message]):
                 )
             )
 
-        if keywords:
-            conditions.append(Message.text.ilike(f"%{keywords}%"))
+        clean_kw = keywords.strip() if keywords else ""
+        if clean_kw:
+            conditions.append(func.lower(Message.text).like(_escape_like_pattern(clean_kw)))
 
         order_dir = order.strip().lower() if isinstance(order, str) else "asc"
         order_clauses = (
@@ -235,7 +242,18 @@ class MessageRepository(BaseRepository[Message]):
                 )
             )
 
-        kw_conditions = [Message.text.ilike(f"%{kw}%") for kw in keywords if kw]
+        clean_keywords = [kw.strip() for kw in keywords if kw and kw.strip()]
+        if keywords and not clean_keywords:
+            return {
+                "matching_count": 0,
+                "keywords": keywords,
+                "samples": [],
+                "note": "请仔细核查 samples 列表中的真实语境，区分'口头谈论'与'实际动作发生'。",
+            }
+
+        kw_conditions = [
+            func.lower(Message.text).like(_escape_like_pattern(kw)) for kw in clean_keywords
+        ]
         if kw_conditions:
             base_conditions.append(or_(*kw_conditions))
 

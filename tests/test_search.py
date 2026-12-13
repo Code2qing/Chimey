@@ -21,17 +21,18 @@ async def test_search_first_stage_and_rerank():
     vec_res = MagicMock()
     vec_res.fetchall.return_value = [vec_row]
 
-    # 模拟文本模糊检索结果
-    trgm_row = MagicMock(
+    # 模拟 BM25 文本检索结果
+    bm25_row = MagicMock(
         id=2,
         raw_content="Chunk 2 content",
         start_time=datetime(2026, 9, 18, 11, 0),
         end_time=datetime(2026, 9, 18, 11, 5),
+        bm25_score=-3.2,
     )
-    trgm_res = MagicMock()
-    trgm_res.fetchall.return_value = [trgm_row]
+    bm25_res = MagicMock()
+    bm25_res.fetchall.return_value = [bm25_row]
 
-    mock_session.execute.side_effect = [vec_res, trgm_res]
+    mock_session.execute.side_effect = [vec_res, bm25_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -96,10 +97,10 @@ async def test_search_rerank_degradation():
     vec_res = MagicMock()
     vec_res.fetchall.return_value = [vec_row]
 
-    trgm_res = MagicMock()
-    trgm_res.fetchall.return_value = []
+    bm25_res = MagicMock()
+    bm25_res.fetchall.return_value = []
 
-    mock_session.execute.side_effect = [vec_res, trgm_res]
+    mock_session.execute.side_effect = [vec_res, bm25_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -129,7 +130,7 @@ async def test_search_rerank_degradation():
 
 @pytest.mark.asyncio
 async def test_embedding_failure_graceful_degradation():
-    """高可用测试：当外部 Embedding API 发生故障或配额耗尽时，系统自动优雅降级为纯 pg_trgm 全文检索"""
+    """高可用测试：当外部 Embedding API 发生故障或配额耗尽时，系统自动优雅降级为纯 pg_textsearch BM25 全文检索"""
     mock_session = AsyncMock()
     mock_chunk_repo = AsyncMock()
     mock_embedding = AsyncMock()
@@ -142,13 +143,13 @@ async def test_embedding_failure_graceful_degradation():
         "Embedding provider 500 error / Quota exceeded"
     )
 
-    # 模拟 pg_trgm 关键词检索依然能找到结果
-    trgm_chunk = MagicMock()
-    trgm_chunk.id = 100
-    trgm_chunk.raw_content = "PostgreSQL pg_trgm 正常命中的内容"
-    trgm_chunk.start_time = datetime(2026, 9, 15, 10, 0)
-    trgm_chunk.end_time = datetime(2026, 9, 15, 10, 15)
-    mock_chunk_repo.trgm_search.return_value = [trgm_chunk]
+    # 模拟 BM25 关键词检索依然能找到结果
+    bm25_chunk = MagicMock()
+    bm25_chunk.id = 100
+    bm25_chunk.raw_content = "PostgreSQL pg_textsearch BM25 正常命中的内容"
+    bm25_chunk.start_time = datetime(2026, 9, 15, 10, 0)
+    bm25_chunk.end_time = datetime(2026, 9, 15, 10, 15)
+    mock_chunk_repo.bm25_search.return_value = [bm25_chunk]
 
     search_service = HybridSearchService(
         embedding_service=mock_embedding,
@@ -164,13 +165,13 @@ async def test_embedding_failure_graceful_degradation():
         final_limit=5,
     )
 
-    # 验证降级成功：成功拿到了 pg_trgm 返回的候选，业务完全不受影响
+    # 验证降级成功：成功拿到了 BM25 返回的候选，业务完全不受影响
     assert len(results) == 1
     assert results[0]["id"] == 100
-    assert "pg_trgm" in results[0]["raw_content"]
+    assert "BM25" in results[0]["raw_content"]
     # 验证 vector_search 在 embedding 失败时被跳过
     mock_chunk_repo.vector_search.assert_not_called()
-    mock_chunk_repo.trgm_search.assert_called_once()
+    mock_chunk_repo.bm25_search.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -183,7 +184,7 @@ async def test_search_with_time_range_filter():
     mock_embedding.get_query_embedding = AsyncMock(return_value=[0.1] * 1024)
 
     mock_chunk_repo.vector_search.return_value = []
-    mock_chunk_repo.trgm_search.return_value = []
+    mock_chunk_repo.bm25_search.return_value = []
 
     search_service = HybridSearchService(
         embedding_service=mock_embedding,
@@ -211,13 +212,12 @@ async def test_search_with_time_range_filter():
         start_time=st,
         end_time=et,
     )
-    mock_chunk_repo.trgm_search.assert_called_once_with(
+    mock_chunk_repo.bm25_search.assert_called_once_with(
         session=mock_session,
         chat_id=999,
         query="Docker 优化",
         limit=25,
         participant_user_id=None,
-        alias_names=None,
         start_time=st,
         end_time=et,
     )
@@ -260,7 +260,7 @@ async def test_search_calls_get_query_embedding():
     mock_session = AsyncMock()
     mock_chunk_repo = AsyncMock()
     mock_chunk_repo.vector_search.return_value = []
-    mock_chunk_repo.trgm_search.return_value = []
+    mock_chunk_repo.bm25_search.return_value = []
 
     mock_embedding = AsyncMock()
     mock_embedding.get_query_embedding.return_value = [0.2] * 1024
@@ -461,7 +461,7 @@ async def test_hybrid_search_timing_logs(caplog):
     chunk1 = MagicMock(id=1, raw_content="向量召回结果", start_time=datetime(2026, 9, 15, 10, 0), end_time=datetime(2026, 9, 15, 10, 5))
     chunk2 = MagicMock(id=2, raw_content="文本召回结果", start_time=datetime(2026, 9, 15, 11, 0), end_time=datetime(2026, 9, 15, 11, 5))
     mock_chunk_repo.vector_search.return_value = [chunk1]
-    mock_chunk_repo.trgm_search.return_value = [chunk2]
+    mock_chunk_repo.bm25_search.return_value = [chunk2]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_query_embedding.return_value = [0.1] * 1024
@@ -510,7 +510,7 @@ async def test_hybrid_search_timing_logs(caplog):
     assert "🔍 [HybridSearch Stage-1] Chat: 12345" in log_text
     assert "Embed:" in log_text
     assert "PgVector:" in log_text
-    assert "Trgm:" in log_text
+    assert "BM25:" in log_text
     assert "🎯 [HybridSearch Stage-2] Chat: 12345" in log_text
     assert "Model: test-reranker" in log_text
     assert "🏁 [HybridSearch Done] Chat: 12345" in log_text
