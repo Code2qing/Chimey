@@ -562,7 +562,7 @@ async def test_review_m2_l1_embedding_hot_clear_mid_retry_chunker_state_and_rera
         embedding_service=emb,
         message_repo=msg_repo,
     )
-    with caplog.at_level(logging.WARNING, logger="memoflow.chunker"):
+    with caplog.at_level(logging.WARNING, logger="yiliu.chunker"):
         assert await chunker.run_once() == 0
         assert await chunker.run_once() == 0
     warn_count_1 = sum("Embedding 模型或 API Base 尚未配置" in r.getMessage() for r in caplog.records)
@@ -573,7 +573,7 @@ async def test_review_m2_l1_embedding_hot_clear_mid_retry_chunker_state_and_rera
     msg_repo.get_unchunked_chat_ids.assert_awaited_once()
 
     global_config_store.override_for_test(embedding_api_base=None)
-    with caplog.at_level(logging.WARNING, logger="memoflow.chunker"):
+    with caplog.at_level(logging.WARNING, logger="yiliu.chunker"):
         assert await chunker.run_once() == 0
     warn_count_2 = sum("Embedding 模型或 API Base 尚未配置" in r.getMessage() for r in caplog.records)
     assert warn_count_2 == 2

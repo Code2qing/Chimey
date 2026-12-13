@@ -1,4 +1,4 @@
-"""从 MemoFlow PostgreSQL 百万级 `messages` 表分层抽样、离线 LLM 打标并生成 Vega 训练集。
+"""从 Yiliu PostgreSQL 百万级 `messages` 表分层抽样、离线 LLM 打标并生成 Vega 训练集。
 
 典型三步工作流（支持断点续跑与人工复核边界样本）:
     1. 从远端 Postgres 按时间片索引扫描，分层抽取最易踩坑的边界样本（不锁表、不扫全表）:
@@ -37,7 +37,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build Vega Stage 1 dataset from MemoFlow PostgreSQL messages"
+        description="Build Vega Stage 1 dataset from Yiliu PostgreSQL messages"
     )
     parser.add_argument(
         "--mode",

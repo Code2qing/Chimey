@@ -20,7 +20,7 @@ from src.services.tts.types import (
     TTSValidationError,
 )
 
-logger = logging.getLogger("memoflow.tts.config")
+logger = logging.getLogger("yiliu.tts.config")
 
 DEFAULT_TTS_AUTO_MAX_CHARS = 80
 DEFAULT_TTS_EXPLICIT_MAX_CHARS = 300

@@ -1,8 +1,8 @@
-# MemoFlow Vega Sidecar (`sidecars/vega`)
+# Yiliu Vega Sidecar (`sidecars/vega`)
 
-基于原生 [`vegaml`](https://github.com/NandhaKishorM/vegaml)（`>=0.16.5`）独立部署的 System-One Sidecar 服务，直接利用 Vega-U（冻结 LLM 读取器 + 14.3M 物理决策引擎 + TTT 线性头 + 校准/Review Band + `outbound` OOD 分布外拒识），并对外暴露兼容 TypeSafe Jev 标准的 `POST /v1/systemone` HTTP 接口，供 MemoFlow Stage 1 作为可选语义兜底节点调用。
+基于原生 [`vegaml`](https://github.com/NandhaKishorM/vegaml)（`>=0.16.5`）独立部署的 System-One Sidecar 服务，直接利用 Vega-U（冻结 LLM 读取器 + 14.3M 物理决策引擎 + TTT 线性头 + 校准/Review Band + `outbound` OOD 分布外拒识），并对外暴露兼容 TypeSafe Jev 标准的 `POST /v1/systemone` HTTP 接口，供 Yiliu Stage 1 作为可选语义兜底节点调用。
 
-与 MemoFlow 主容器完全解耦，不向主项目 `pyproject.toml` 引入 `torch` / `transformers` / `vegaml` 等重型依赖。
+与 Yiliu 主容器完全解耦，不向主项目 `pyproject.toml` 引入 `torch` / `transformers` / `vegaml` 等重型依赖。
 
 ---
 
@@ -24,10 +24,10 @@ uv pip install --torch-backend=cpu -e .
 
 ### 拟合与校准（生成 `Policy` 策略目录）
 
-如果你已在 MemoFlow 主库中积累了大量历史群聊消息，可直接运行主项目提供的离线抽样打标脚本（自动对齐 Stage 1 过滤规则、4 条上文窗口和 4 桶边界抽样，并附带后文反应供强 LLM 辅助打标）：
+如果你已在 Yiliu 主库中积累了大量历史群聊消息，可直接运行主项目提供的离线抽样打标脚本（自动对齐 Stage 1 过滤规则、4 条上文窗口和 4 桶边界抽样，并附带后文反应供强 LLM 辅助打标）：
 
 ```bash
-# 在 MemoFlow 项目根目录执行（第 1 步抽样 + 第 2 步利用已配置 LLM 自动打标并按时间切分）
+# 在 Yiliu 项目根目录执行（第 1 步抽样 + 第 2 步利用已配置 LLM 自动打标并按时间切分）
 uv run python scripts/build_vega_stage1_dataset.py --mode all --target-total 2400
 
 # 完成后将生成 data/vega_stage1/{train,cal,eval}.jsonl 与 low_confidence_review.jsonl
@@ -76,7 +76,7 @@ state,intent
 | --- | --- | --- |
 | `--train` | **必填** | 训练集文件路径（支持 `.jsonl` 或 `.csv`）。未传 `--calibration-rows` 时，内部自动按 25% 分层切出校准集，其余 75% 用于拟合 TTT 线性头。 |
 | `--out` | **必填** | 策略导出目录（如 `./policy`），会写入 `heads.npz`、`calibration.json`、`questions.json` 与 `manifest.json`，供 `server.py` 的 `VEGA_POLICY_DIR` 加载。 |
-| `--eval` | 可选（`None`） | 独立留出验证集（`.jsonl` 或 `.csv`）。仅用于在导出前按与 MemoFlow 一致的判定口径打印离线 `acc` / `precision` / `recall` / `abstain` / `outbound` 统计，**不参与**拟合或校准。 |
+| `--eval` | 可选（`None`） | 独立留出验证集（`.jsonl` 或 `.csv`）。仅用于在导出前按与 Yiliu 一致的判定口径打印离线 `acc` / `precision` / `recall` / `abstain` / `outbound` 统计，**不参与**拟合或校准。 |
 | `--calibration-rows` | 可选（`None`） | 独立的校准集文件（`.jsonl` 或 `.csv`，至少 10 条）。传入后，`--train` 会 100% 用于拟合 TTT 线性头，校准（温度、保形阈值、Review Band、OOD 残差上限）专门在这份数据上计算。 |
 | `--model` | 可选（留空=`0.8b`） | 指定 Vega 决策引擎 Checkpoint / 内置端口变体：`0.8b`（默认，配 `Qwen/Qwen3.5-0.8B`）、`4b`（配 `Qwen/Qwen3.5-4B`）、`gemma-1b`（配 `google/gemma-3-1b-it`）、其他 Vega Hub 仓库或 `vegaml.attach` 本地目录。**不能填纯 LLM 仓库**。 |
 | `--backbone` | 可选（`None`） | 显式覆盖冻结 LLM 底座路径或 Hub ID（交给 `AutoModelForCausalLM` 加载）。主要用于指定**本地已下载权重目录**或**镜像仓库**；若与内置 `--model` 同时传入，目录/仓库最后一段名必须与对应端口一致（见下方规则）。 |
@@ -86,7 +86,7 @@ state,intent
 | `--target-precision` | 默认 `0.90` | **写入策略**：拟合 Review Band 自动放行线时要求达到的目标精确率（按单侧 95% Wilson 置信下界计算）。值越高越保守（误触发更少，更多边界样本进入 `route="review"`）。 |
 | `--alpha` | 默认 `0.10` | **写入策略**：Split-Conformal 保形预测允许的最大误覆盖率（即保形预测集目标覆盖率为 `1 - alpha = 90%`），影响 `prediction_set` 宽度与 `abstain` 拒答敏感度。 |
 | `--folds` | 默认 `5` | 拟合 TTT 线性头时的分层交叉验证折数。仅当交叉验证准确率同时击败随机基线和原生零样本引擎时，该头才会被启用；同时决定最低样本数（二分类至少需 `2 * folds` 条训练 + 10 条校准）。 |
-| `--threshold` | 默认 `0.60` | **仅用于 `--eval` 离线预览**：当某条样本未进入 `route="auto"` 时的概率兜底阈值（对应 MemoFlow `.env` 的 `PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD`），**不会写入**导出的 `./policy` 文件。 |
+| `--threshold` | 默认 `0.60` | **仅用于 `--eval` 离线预览**：当某条样本未进入 `route="auto"` 时的概率兜底阈值（对应 Yiliu `.env` 的 `PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD`），**不会写入**导出的 `./policy` 文件。 |
 
 #### `--model` 与 `--backbone` 配合与冲突规则
 
@@ -149,24 +149,24 @@ VEGA_THREADS=1 \
 cd sidecars/vega
 
 # CPU 镜像（默认）
-docker build -t memoflow-vega:latest .
+docker build -t yiliu-vega:latest .
 
 # GPU CUDA 镜像（示例：--build-arg TORCH_BACKEND=cu124 或 auto）
-docker build --build-arg TORCH_BACKEND=auto -t memoflow-vega:cuda .
+docker build --build-arg TORCH_BACKEND=auto -t yiliu-vega:cuda .
 ```
 
 启动容器（挂载拟合好的 `./policy` 目录及 HuggingFace 缓存卷避免每次重启重复拉权重）：
 
 ```bash
 docker run -d \
-  --name memoflow-vega \
+  --name yiliu-vega \
   -p 8001:8001 \
   -e VEGA_POLICY_DIR=/app/policy \
   -e VEGA_THREADS=1 \
   -e VEGA_API_KEY=your-optional-token \
   -v "$(pwd)/policy:/app/policy:ro" \
-  -v memoflow_vega_hf_cache:/app/.cache/huggingface \
-  memoflow-vega:latest
+  -v yiliu_vega_hf_cache:/app/.cache/huggingface \
+  yiliu-vega:latest
 ```
 
 ---
@@ -180,7 +180,7 @@ docker run -d \
 | **① 决策引擎 + 端口**（14.3M `engine.safetensors` + `port.safetensors`） | `VEGA_MODEL` / `fit.py --model`（对应 `vegaml.load(repo_or_path)`） | 指定 Vega 引擎 Checkpoint：**留空/`0.8b`**（`nandakishorm/vega-U` 根目录）、**`4b`**（`Qwen3.5-4B/`）、**`gemma-1b`**（`gemma-3-1b-it/`）、其他 Vega Hub 仓库或 `vegaml.attach` 产物目录。**不可直接填纯 LLM 仓库（如 `Qwen/Qwen3.5-0.8B`）**。 |
 | **② 冻结 LLM 底座**（`AutoModelForCausalLM`） | `VEGA_BACKBONE` / `fit.py --backbone`（对应 `vegaml.load(..., backbone=...)`） | 指定实际读取文本的冻结语言模型（默认由引擎 `vega_config.json` 决定，即 `Qwen/Qwen3.5-0.8B`）。在 `vega-U` 通用引擎下，会同时用路径最后一段名（basename）去匹配 `port.safetensors` 子目录，因此本地镜像目录名须与端口名一致（如 `/data/Qwen3.5-0.8B`）；未内置端口的第三方 LLM 须先 `vegaml.attach` 生成引擎目录后再通过 `VEGA_MODEL` 加载。 |
 | **③ 业务策略层**（TTT 线性头 + 校准 + OOD 残差限制） | `VEGA_POLICY_DIR`、`VEGA_POLICY_VERIFY` | 指向 `fit.py` 导出的策略目录或 Studio `.zip`。**注意**：若策略基于 `gemma-1b` 等非 0.8B/4B 底座训练，启动服务时须同时显式指定 `VEGA_MODEL=gemma-1b`（或对应 `VEGA_BACKBONE`），否则 `server.py` 启动校验会直接报错拦截。 |
-| **④ HTTP 协议逻辑名** | MemoFlow `.env` 的 `PROACTIVE_STAGE1_SYSTEMONE_MODEL` | 仅用于 `/v1/systemone` 请求体与响应体中的 `"model"` 标识字段（对接 TypeSafe Jev 云端时选模型用），发给本 Sidecar 时**不会**切换引擎或底座。 |
+| **④ HTTP 协议逻辑名** | Yiliu `.env` 的 `PROACTIVE_STAGE1_SYSTEMONE_MODEL` | 仅用于 `/v1/systemone` 请求体与响应体中的 `"model"` 标识字段（对接 TypeSafe Jev 云端时选模型用），发给本 Sidecar 时**不会**切换引擎或底座。 |
 
 完整环境变量列表：
 
@@ -203,7 +203,7 @@ docker run -d \
 
 ---
 
-## 6. 在 MemoFlow `.env` 中接入
+## 6. 在 Yiliu `.env` 中接入
 
 ```dotenv
 PROACTIVE_STAGE1_SYSTEMONE_ENABLED=true
@@ -214,7 +214,7 @@ PROACTIVE_STAGE1_SYSTEMONE_TIMEOUT=5.0
 PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.60
 ```
 
-> 若未来切换为 TypeSafe 官方 Jev 或其他兼容 `/v1/systemone` 的服务，仅需修改上述 `.env` 中的 URL、Key 与模型名即可，MemoFlow 主体代码无需改动。
+> 若未来切换为 TypeSafe 官方 Jev 或其他兼容 `/v1/systemone` 的服务，仅需修改上述 `.env` 中的 URL、Key 与模型名即可，Yiliu 主体代码无需改动。
 
 ---
 
@@ -225,25 +225,25 @@ PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD=0.60
 ### 顶层字段
 
 - `model`：逻辑模型名，原样回显请求体的 `model`（默认 `"vega-stage1"`），仅用于协议标识。
-- `answers`：按问题 ID 索引的答案字典（MemoFlow Stage 1 固定为 `answers.intent`）。
+- `answers`：按问题 ID 索引的答案字典（Yiliu Stage 1 固定为 `answers.intent`）。
 - `usage`：`input_tokens` 透传 `vegaml` 返回的 `n_tokens`（输入上下文与题目总 token 数）；非自回归直出决策不生成文本，`output_tokens` 固定为 `0`。
 
 ### `answers.intent` 字段说明
 
-| 字段 | 类型/归属 | 含义与 MemoFlow 消费方式 |
+| 字段 | 类型/归属 | 含义与 Yiliu 消费方式 |
 | --- | --- | --- |
 | `type` | 标准 Jev | 题型，固定为 `"choice"`。 |
 | `choice` | 标准 Jev | 最高概率对应的类别标签：`"utility"` 或 `"chat"`。 |
 | `probabilities` | 标准 Jev | 各类别概率分布（保留 6 位小数），如 `{"chat": 0.15, "utility": 0.85}`。 |
 | `confidence` | 标准 Jev | 由 `probabilities` 按 `(n * p_max - 1) / (n - 1)` 计算的概率优势度；二分类（`n=2`）下等价于 `2 * p_max - 1`（即两类概率差，范围 `0 ~ 1`）。 |
-| `x_answer_confidence` | Vega 透传 | `vegaml` 原生输出的原始 `confidence`；与 Jev `confidence` 计算口径不同，**MemoFlow 线上判定不依赖这两个字段**。 |
+| `x_answer_confidence` | Vega 透传 | `vegaml` 原生输出的原始 `confidence`；与 Jev `confidence` 计算口径不同，**Yiliu 线上判定不依赖这两个字段**。 |
 | `x_vega_readout` | Vega 透传 | 实际使用的读出路径（如 `"engine"` 表示零样本/物理引擎路径，`"ttt"` 表示拟合后的 TTT 线性头）。 |
 | `x_vega_prediction_set` | Vega 透传 | Split-Conformal 保形预测集（如 `["utility"]` 或 `["chat", "utility"]`），体现风险水平 `alpha` 下的合理候选集合宽度。 |
-| `x_vega_route` | Policy 模式 | Review Band 路由结论（`"auto"` / `"review"`）；命中 `"auto"` 且 `choice == "utility"` 时，MemoFlow 会直接触发，不再额外卡概率阈值；为 `"review"` 时回退走 `probabilities.utility >= 0.60` 阈值并交由 Stage 3 强模型把关。 |
-| `x_vega_abstain` | Policy 模式 | 置信度低于拟合校准下限时的弃权标记；为 `true` 时 MemoFlow 强制否决触发。 |
-| `x_vega_outbound` | Policy 模式 | 输入相对校准集属于分布外（OOD）未知样本的拒识标记；为 `true` 时 MemoFlow 强制否决触发。 |
+| `x_vega_route` | Policy 模式 | Review Band 路由结论（`"auto"` / `"review"`）；命中 `"auto"` 且 `choice == "utility"` 时，Yiliu 会直接触发，不再额外卡概率阈值；为 `"review"` 时回退走 `probabilities.utility >= 0.60` 阈值并交由 Stage 3 强模型把关。 |
+| `x_vega_abstain` | Policy 模式 | 置信度低于拟合校准下限时的弃权标记；为 `true` 时 Yiliu 强制否决触发。 |
+| `x_vega_outbound` | Policy 模式 | 输入相对校准集属于分布外（OOD）未知样本的拒识标记；为 `true` 时 Yiliu 强制否决触发。 |
 
 ### 零样本调试关注点
 
-- 未挂载 `VEGA_POLICY_DIR`（零样本模式）时，MemoFlow `parse_system_one_response` 实际触发条件为：`choice == "utility"` 且 `probabilities.utility >= PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD`（默认 `0.60`）。
+- 未挂载 `VEGA_POLICY_DIR`（零样本模式）时，Yiliu `parse_system_one_response` 实际触发条件为：`choice == "utility"` 且 `probabilities.utility >= PROACTIVE_STAGE1_SYSTEMONE_THRESHOLD`（默认 `0.60`）。
 - 调试零样本时主要观察正样本与“带问号闲聊”边界样本在 `probabilities.utility` 上的区分度；边界粘连或概率偏低/偏高问题可在积累历史样本后通过 `fit.py` 拟合 `./policy` 校准解决。

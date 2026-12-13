@@ -85,7 +85,7 @@ async def test_group_persona_command_filter_routing(fake_redis, mock_bot):
         return m
 
     assert await flt(_msg("/persona"), mock_bot, redis_client=fake_redis) is True
-    assert await flt(_msg("/persona@memoflow_bot"), mock_bot, redis_client=fake_redis) is True
+    assert await flt(_msg("/persona@yiliu_bot"), mock_bot, redis_client=fake_redis) is True
     assert await flt(_msg("/persona@other_bot"), mock_bot, redis_client=fake_redis) is False
     assert (
         await flt(_msg("/persona", is_bot=True, sender_chat_id=-100456), mock_bot, redis_client=fake_redis)

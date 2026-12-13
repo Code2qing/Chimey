@@ -10,13 +10,13 @@ from src.services.tts.factory import get_tts_provider
 from src.services.tts.types import ResolvedTTSConfig, TTSAudioResult, TTSRequest
 from src.utils import format_duration
 
-logger = logging.getLogger("memoflow.tts")
+logger = logging.getLogger("yiliu.tts")
 
 DEFAULT_PREVIEW_TEXT_FISH_S3 = (
-    "[warm, cheerful tone] 你好呀！这是一条来自 Memoflow 的试听语音，"
+    "[warm, cheerful tone] 你好呀！这是一条来自 Yiliu 的试听语音，"
     "[playful, chuckling softly] 希望你喜欢我现在的声音哦。"
 )
-DEFAULT_PREVIEW_TEXT_PLAIN = "你好呀！这是一条来自 Memoflow 的试听语音，希望你喜欢我现在的声音。"
+DEFAULT_PREVIEW_TEXT_PLAIN = "你好呀！这是一条来自 Yiliu 的试听语音，希望你喜欢我现在的声音。"
 
 
 class TTSService:

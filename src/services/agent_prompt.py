@@ -8,7 +8,7 @@ from typing import Any
 from src.services.persona import PERSONA_PROMPT_MAX_LEN
 from src.utils.timezone import get_safe_zone_info
 
-logger = logging.getLogger("memoflow.agent_prompt")
+logger = logging.getLogger("yiliu.agent_prompt")
 
 _UNTRUSTED_CHAT_TAG_RE = re.compile(r"<(/?untrusted_chat_history)>", re.IGNORECASE)
 _RUNTIME_CLOCK_TAG_RE = re.compile(r"<(/?runtime_clock)>", re.IGNORECASE)

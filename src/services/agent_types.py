@@ -10,7 +10,7 @@ from src.services.billing import LLMCallUsage, build_call_usage
 from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.utils import format_duration
 
-logger = logging.getLogger("memoflow.agent")
+logger = logging.getLogger("yiliu.agent")
 
 
 class AgentChatResponse(str):

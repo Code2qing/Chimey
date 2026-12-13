@@ -32,7 +32,7 @@ async def test_filter_group_mention(mock_bot, fake_redis):
     msg.chat.id = chat_id
     msg.from_user.is_bot = False
     msg.chat.type = "supergroup"
-    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.text = "Hey @yiliu_bot what time is it?"
     msg.caption = None
     msg.reply_to_message = None
     msg.entities = None
@@ -52,7 +52,7 @@ async def test_filter_group_mention_inactive(mock_bot, fake_redis):
     msg.chat.id = chat_id
     msg.from_user.is_bot = False
     msg.chat.type = "supergroup"
-    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.text = "Hey @yiliu_bot what time is it?"
     msg.caption = None
     msg.reply_to_message = None
     msg.entities = None
@@ -103,8 +103,8 @@ async def test_filter_group_ask_command(mock_bot, fake_redis):
 
     assert await filt(msg, mock_bot, redis_client=fake_redis) is True
 
-    # 2. 带当前机器人 username 的 /ask@memoflow_bot
-    msg.text = "/ask@memoflow_bot 帮我总结一下"
+    # 2. 带当前机器人 username 的 /ask@yiliu_bot
+    msg.text = "/ask@yiliu_bot 帮我总结一下"
     assert await filt(msg, mock_bot, redis_client=fake_redis) is True
 
     # 3. 仅发送 /ask 无额外文本
@@ -143,7 +143,7 @@ async def test_filter_ignore_other_bots(mock_bot):
     msg = MagicMock()
     msg.from_user.is_bot = True  # 机器人发出的消息
     msg.chat.type = "group"
-    msg.text = "@memoflow_bot hello"
+    msg.text = "@yiliu_bot hello"
 
     assert await filt(msg, mock_bot) is False
 
@@ -200,7 +200,7 @@ def _make_invoke_msg(chat_id):
     msg.chat.id = chat_id
     msg.from_user.is_bot = False
     msg.chat.type = "supergroup"
-    msg.text = "Hey @memoflow_bot what time is it?"
+    msg.text = "Hey @yiliu_bot what time is it?"
     msg.caption = None
     msg.reply_to_message = None
     msg.entities = None

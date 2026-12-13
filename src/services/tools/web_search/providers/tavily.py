@@ -6,7 +6,7 @@ from tavily import AsyncTavilyClient
 from src.services.global_config import get_global_config
 from src.services.tools.web_search.base import BaseSearchProvider, SearchResult, WebSearchResponse
 
-logger = logging.getLogger("memoflow.tools.web_search.tavily")
+logger = logging.getLogger("yiliu.tools.web_search.tavily")
 
 
 class TavilySearchProvider(BaseSearchProvider):

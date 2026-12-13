@@ -6,7 +6,7 @@ from src.services.tools.web_search.base import BaseSearchProvider, WebSearchResp
 from src.services.tools.web_search.providers.duckduckgo import DuckDuckGoSearchProvider
 from src.services.tools.web_search.providers.tavily import TavilySearchProvider
 
-logger = logging.getLogger("memoflow.tools.web_search.factory")
+logger = logging.getLogger("yiliu.tools.web_search.factory")
 
 # 搜索引擎 Provider 注册表，支持未来任意扩展第三方服务商
 PROVIDER_REGISTRY: dict[str, type[BaseSearchProvider]] = {

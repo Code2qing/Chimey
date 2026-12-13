@@ -20,7 +20,7 @@ from src.bot.handlers.admin.utils import (
 )
 from src.services.persona import resolve_chat_persona, truncate_label
 
-logger = logging.getLogger("memoflow.persona")
+logger = logging.getLogger("yiliu.persona")
 
 GROUP_PERSONA_PAGE_SIZE = 6
 

@@ -201,7 +201,7 @@ def format_system_one_response(
 
 
 def is_utility_triggered(ans: dict[str, Any], threshold: float) -> bool:
-    """与 MemoFlow `parse_system_one_response` 保持一致的触发判定（兼容原始结果与格式化扩展字段）。"""
+    """与 Yiliu `parse_system_one_response` 保持一致的触发判定（兼容原始结果与格式化扩展字段）。"""
     abstain = ans.get("x_vega_abstain") if "x_vega_abstain" in ans else ans.get("abstain")
     outbound = ans.get("x_vega_outbound") if "x_vega_outbound" in ans else ans.get("outbound")
     if abstain is True or outbound is True:

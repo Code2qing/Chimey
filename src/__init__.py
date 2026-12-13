@@ -1,3 +1,3 @@
-"""Memoflow (忆流) - Telegram AI 群聊记忆智能体系统"""
+"""Yiliu (忆流) - 有记忆、懂气氛的 Telegram AI 群友"""
 
 __version__ = "0.1.0"

@@ -353,7 +353,7 @@ async def test_prepare_and_synthesize_tts_logs_skip_reason_when_over_limit(caplo
     bot = AsyncMock()
     cfg = _make_tts_cfg()  # auto_max_chars=80, explicit_max_chars=300
     long_auto = "哈" * 95
-    with caplog.at_level(logging.INFO, logger="memoflow.voice_delivery"):
+    with caplog.at_level(logging.INFO, logger="yiliu.voice_delivery"):
         res = await prepare_and_synthesize_tts(
             bot,
             -1001,

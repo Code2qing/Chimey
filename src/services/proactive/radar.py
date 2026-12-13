@@ -15,7 +15,7 @@ from src.services.global_config import get_global_config
 from src.services.proactive.state import ProactiveStateManager
 from src.services.proactive.system_one import SystemOneClient
 
-logger = logging.getLogger("memoflow.proactive.radar")
+logger = logging.getLogger("yiliu.proactive.radar")
 
 
 @dataclass

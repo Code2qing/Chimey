@@ -241,7 +241,7 @@ async def lifespan(_app: FastAPI):
         _infer_pool.shutdown(wait=False)
 
 
-app = FastAPI(title="MemoFlow Vega System-One Sidecar", lifespan=lifespan)
+app = FastAPI(title="Yiliu Vega System-One Sidecar", lifespan=lifespan)
 
 
 @app.get("/health")

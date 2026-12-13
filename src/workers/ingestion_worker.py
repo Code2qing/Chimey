@@ -25,7 +25,7 @@ from src.db.repositories import (
 )
 from src.services.global_config import get_global_config
 
-logger = logging.getLogger("memoflow.ingestion")
+logger = logging.getLogger("yiliu.ingestion")
 
 
 class StreamIngestionWorker:

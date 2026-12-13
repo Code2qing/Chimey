@@ -10,7 +10,7 @@ from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.billing import LLMCallUsage, build_call_usage
 from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 
-logger = logging.getLogger("memoflow.proactive.scorer")
+logger = logging.getLogger("yiliu.proactive.scorer")
 
 CANDIDATE_TRACK_EXPLANATIONS = {
     ("utility", "utility"): "群友提出了需要帮助的问题，或在打听/寻找群聊过去讨论过的历史线索、约定与资源",

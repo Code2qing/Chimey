@@ -101,7 +101,7 @@ def _render_root_text(
             f"（启用 <code>{active_chats}</code>）{bot_part}\n\n"
         )
     return (
-        "👑 <b>超级管理员控制台 (Memoflow)</b>\n\n"
+        "👑 <b>超级管理员控制台 (Yiliu)</b>\n\n"
         f"{overview}"
         "📋 <b>群组管理</b>：群组启停、人设、主动讨论、流控与 LLM\n"
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"

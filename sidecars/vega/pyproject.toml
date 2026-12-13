@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "memoflow-vega-sidecar"
+name = "yiliu-vega-sidecar"
 version = "0.1.0"
-description = "Optional vegaml System-One sidecar service for MemoFlow Stage 1"
+description = "Optional vegaml System-One sidecar service for Yiliu Stage 1"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

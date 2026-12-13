@@ -13,7 +13,7 @@ from src.config import settings
 from src.db.session import SessionFactory
 from src.services.ingestion import push_message_to_stream
 
-logger = logging.getLogger("memoflow.ingestion.middleware")
+logger = logging.getLogger("yiliu.ingestion.middleware")
 
 
 class RedisStreamIngestionMiddleware(BaseMiddleware):

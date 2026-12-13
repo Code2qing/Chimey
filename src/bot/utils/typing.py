@@ -8,7 +8,7 @@ from typing import Any
 
 from aiogram.exceptions import TelegramRetryAfter
 
-logger = logging.getLogger("memoflow.typing")
+logger = logging.getLogger("yiliu.typing")
 
 CHAT_ACTION_INTERVAL_SECONDS = 4.5
 CHAT_ACTION_MAX_RETRY_AFTER = 30.0

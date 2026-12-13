@@ -306,28 +306,28 @@ async def test_handle_agent_chat_trailing_spaces_alignment(fake_redis):
 def test_clean_query_text():
     from src.bot.handlers.chat import clean_query_text
 
-    bot_username = "memoflow_bot"
+    bot_username = "yiliu_bot"
 
     # 1. 常见 /ask 提问形式
     assert clean_query_text("/ask 帮我总结一下", bot_username) == "帮我总结一下"
-    assert clean_query_text("/ask@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
+    assert clean_query_text("/ask@yiliu_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert clean_query_text("/ASK 帮我总结一下", bot_username) == "帮我总结一下"
 
     # 2. 混合 @mention 提问（含前缀相似用户名与 URL 路径防误删）
-    assert clean_query_text("@memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
-    assert clean_query_text("/ask @memoflow_bot 帮我总结一下", bot_username) == "帮我总结一下"
+    assert clean_query_text("@yiliu_bot 帮我总结一下", bot_username) == "帮我总结一下"
+    assert clean_query_text("/ask @yiliu_bot 帮我总结一下", bot_username) == "帮我总结一下"
     assert (
-        clean_query_text("@memoflow_bot 评价一下 @memoflow_bot_2 的回答", bot_username)
-        == "评价一下 @memoflow_bot_2 的回答"
+        clean_query_text("@yiliu_bot 评价一下 @yiliu_bot_2 的回答", bot_username)
+        == "评价一下 @yiliu_bot_2 的回答"
     )
     assert (
-        clean_query_text("@memoflow_bot 总结 https://medium.com/@memoflow_bot/post", bot_username)
-        == "总结 https://medium.com/@memoflow_bot/post"
+        clean_query_text("@yiliu_bot 总结 https://medium.com/@yiliu_bot/post", bot_username)
+        == "总结 https://medium.com/@yiliu_bot/post"
     )
 
     # 3. 仅发送 /ask
     assert clean_query_text("/ask", bot_username) == ""
-    assert clean_query_text("/ask@memoflow_bot", bot_username) == ""
+    assert clean_query_text("/ask@yiliu_bot", bot_username) == ""
 
     # 4. 无 bot_username 场景
     assert clean_query_text("/ask 帮我总结一下", None) == "帮我总结一下"
@@ -474,8 +474,8 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
         assert send_kwargs["chat_id"] == -100123456789
         assert send_kwargs["reply_to_message_id"] == 111
         assert "尚未激活" in send_kwargs["text"]
-        # Memoflow 加粗（走 safe_send_message 的 Markdown 管道：**x** -> <b>x</b>）
-        assert "**Memoflow**" in send_kwargs["text"]
+        # Yiliu 加粗（走 safe_send_message 的 Markdown 管道：**x** -> <b>x</b>）
+        assert "**Yiliu**" in send_kwargs["text"]
         # 提示中带上群组 ID，方便超管复制去 /activate
         assert "-100123456789" in send_kwargs["text"]
 

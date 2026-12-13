@@ -61,7 +61,7 @@ async def cmd_admin_start(
 async def cmd_user_start(message: Message) -> None:
     bot = message.bot
     text = (
-        "👋 您好！我是 <b>Memoflow</b>，Telegram 群聊专属时空记忆智能体。\n\n"
+        "👋 您好！我是 <b>Yiliu（忆流）</b>，有记忆、懂气氛的 Telegram AI 群友。\n\n"
         "✨ <b>核心功能</b>：\n"
         "1. <b>精准时空感知</b>：支持相对时间推算、群聊记忆溯源；\n"
         "2. <b>分级长程记忆</b>：短期引用树溯源与长期会话分块检索；\n"

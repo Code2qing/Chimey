@@ -80,7 +80,7 @@ def _gold_intent(row: dict[str, Any]) -> str:
 
 
 def evaluate_rows(policy: Any, rows: list[dict[str, Any]], threshold: float) -> None:
-    """在独立留出集上评估 Policy（与 MemoFlow Stage 1 判定口径一致）。"""
+    """在独立留出集上评估 Policy（与 Yiliu Stage 1 判定口径一致）。"""
     total = len(rows)
     if total == 0:
         return

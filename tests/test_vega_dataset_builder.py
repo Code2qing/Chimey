@@ -51,7 +51,7 @@ def _make_record(
 
 
 def test_is_eligible_training_row_filters_noise_and_invocations():
-    bots = {"memoflow_bot"}
+    bots = {"yiliu_bot"}
     bot_msg_ids = {99}
 
     assert is_eligible_training_row(_make_record(), bots, bot_msg_ids) is True
@@ -68,7 +68,7 @@ def test_is_eligible_training_row_filters_noise_and_invocations():
     assert is_eligible_training_row(_make_record(text="/help"), bots, bot_msg_ids) is False
     assert is_eligible_training_row(_make_record(text="好的"), bots, bot_msg_ids) is False
     assert is_eligible_training_row(
-        _make_record(text="@MemoFlow_Bot 帮我看看"), bots, bot_msg_ids
+        _make_record(text="@Yiliu_Bot 帮我看看"), bots, bot_msg_ids
     ) is False
     assert is_eligible_training_row(
         _make_record(text="再帮我查一下", reply_to=99), bots, bot_msg_ids

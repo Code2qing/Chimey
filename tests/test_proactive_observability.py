@@ -20,12 +20,12 @@ async def test_passes_read_only_gates_logs_at_debug_level_only(fake_redis, caplo
     state = ProactiveStateManager(fake_redis)
     await fake_redis.set("tg:proactive:msg_counter:-1001", "2")
 
-    with caplog.at_level(logging.INFO, logger="memoflow.proactive.state"):
+    with caplog.at_level(logging.INFO, logger="yiliu.proactive.state"):
         assert await state._passes_read_only_gates(-1001, "utility", 1800, min_message_gap=20) is False
     assert caplog.records == []
 
     caplog.clear()
-    with caplog.at_level(logging.DEBUG, logger="memoflow.proactive.state"):
+    with caplog.at_level(logging.DEBUG, logger="yiliu.proactive.state"):
         assert await state._passes_read_only_gates(-1001, "utility", 1800, min_message_gap=20) is False
     assert any("发言间隔未达标" in r.getMessage() for r in caplog.records)
 
@@ -61,7 +61,7 @@ async def test_radar_and_system_one_emit_structured_logs_and_source(caplog):
     radar = ProactiveRadar(state, system_one_client=client, utility_delay_seconds=30.0)
 
     with (
-        caplog.at_level(logging.INFO, logger="memoflow.proactive.radar"),
+        caplog.at_level(logging.INFO, logger="yiliu.proactive.radar"),
         patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm),
     ):
         res_skip = await radar.scan(
@@ -77,7 +77,7 @@ async def test_radar_and_system_one_emit_structured_logs_and_source(caplog):
     assert "chat=-1001, message_id=10, choice=chat, p=0.200" in caplog.text
 
     caplog.clear()
-    with caplog.at_level(logging.INFO, logger="memoflow.proactive.radar"):
+    with caplog.at_level(logging.INFO, logger="yiliu.proactive.radar"):
         res_regex = await radar.scan(
             chat_id=-1001,
             message_id=11,
@@ -98,8 +98,8 @@ async def test_push_message_to_stream_merges_media_meta_extra():
     event.chat.title = "Test Chat"
     event.message_id = 999
     event.from_user.id = 888
-    event.from_user.username = "memoflow_bot"
-    event.from_user.full_name = "MemoFlow"
+    event.from_user.username = "yiliu_bot"
+    event.from_user.full_name = "Yiliu"
     event.from_user.is_bot = True
     event.reply_to_message = None
     event.text = "reply"
@@ -269,7 +269,7 @@ async def test_stream_enqueue_and_worker_persist_proactive_attribution(fake_redi
     chat_repo.get_chat.return_value = chat
     bot = MagicMock()
     bot.id = 8888
-    bot.me = AsyncMock(return_value=MagicMock(id=8888, full_name="MemoFlow"))
+    bot.me = AsyncMock(return_value=MagicMock(id=8888, full_name="Yiliu"))
     worker = ProactiveWorker(
         bot=bot,
         session_factory=FakeSessionFactory(),
@@ -280,7 +280,7 @@ async def test_stream_enqueue_and_worker_persist_proactive_attribution(fake_redi
     sent_msg = MagicMock(message_id=777)
 
     with (
-        caplog.at_level(logging.INFO, logger="memoflow.proactive.worker"),
+        caplog.at_level(logging.INFO, logger="yiliu.proactive.worker"),
         patch.object(worker, "_check_if_already_answered", AsyncMock(return_value=False)),
         patch("src.workers.proactive_worker.memory_service.build_working_memory", AsyncMock(return_value=[])),
         patch("src.workers.proactive_worker.resolve_chat_llm_config", AsyncMock(return_value=MagicMock(effective_scorer=MagicMock()))),

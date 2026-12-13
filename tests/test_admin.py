@@ -124,7 +124,7 @@ async def test_cmd_user_start_unchanged(mock_bot):
 
     await cmd_user_start(message)
     sent = mock_bot.send_message.call_args.kwargs["text"]
-    assert "Memoflow" in sent
+    assert "Yiliu" in sent
     assert "超级管理员在私聊中使用" in sent
 
 

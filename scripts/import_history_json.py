@@ -47,7 +47,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 抑制过量的第三方日志输出，保证终端进度条美观
 logging.basicConfig(level=logging.WARNING)
-logger = logging.getLogger("memoflow.import")
+logger = logging.getLogger("yiliu.import")
 
 
 class GracefulInterruptHandler:
@@ -725,7 +725,7 @@ async def import_json_history(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Memoflow - Telegram Desktop 历史聊天记录 (result.json) 全量导入与切片工具（支持随时暂停与断点续传）"
+        description="Yiliu - Telegram Desktop 历史聊天记录 (result.json) 全量导入与切片工具（支持随时暂停与断点续传）"
     )
     parser.add_argument(
         "json_file",
