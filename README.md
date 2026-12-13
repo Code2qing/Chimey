@@ -2,7 +2,7 @@
 
 # Chimey (轻铃)
 
-**有记忆、懂气氛的 Telegram AI 群友 —— 记得住几年群史，看得懂图、发得出语音，聊到点上才插话**
+**有记忆、懂气氛的 Telegram AI 群友 —— 百变人设与专属音色，记得住几年群史，看得懂图、发得出语音，聊到点上才插话**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![aiogram](https://img.shields.io/badge/aiogram-3.17%2B-2CA5E0?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
