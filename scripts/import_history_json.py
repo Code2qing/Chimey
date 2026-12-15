@@ -325,9 +325,18 @@ async def run_chunking_from_db(
     """从数据库中读取未分块消息并执行批量切片（默认纯本地文本分块，可选 --with-embedding 同步向量化）"""
     embedding_service = EmbeddingService() if with_embedding else None
 
+    if max_chunks is not None and max_chunks <= 0:
+        print(f"⏸️ 指定的 --max-chunks={max_chunks}，跳过数据库分块。")
+        return 0
+
+    bounded_stats_limit = (
+        max_chunks * batch_chunk_size
+        if max_chunks is not None and max_chunks > 0
+        else None
+    )
     async with async_session_factory() as session:
         unchunked_total, _ = await message_repo.get_unchunked_stats(
-            session, chat_id, start_time=start_time
+            session, chat_id, start_time=start_time, max_count=bounded_stats_limit
         )
 
     if unchunked_total == 0:

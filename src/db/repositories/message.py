@@ -1,12 +1,12 @@
-from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.models import Chat, Message
+from src.db.models import Message
 from src.db.repositories.base import BaseRepository
+from src.db.repositories.message_chunking import MessageChunkingMixin
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
 
@@ -16,7 +16,7 @@ def _escape_like_pattern(keyword: str) -> str:
     return f"%{escaped}%"
 
 
-class MessageRepository(BaseRepository[Message]):
+class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
     """原始消息事实表仓储"""
 
     MAX_CONTEXT_LIMIT = 50
@@ -306,68 +306,6 @@ class MessageRepository(BaseRepository[Message]):
         res = await session.execute(stmt)
         val = res.scalar_one_or_none()
         return bool(val)
-
-    async def get_unchunked_chat_ids(
-        self,
-        session: AsyncSession,
-        start_time: datetime | None = None,
-    ) -> list[int]:
-        """查询所有存在未分块消息的 chat_id（由 chats 驱动 EXISTS，避免大表全量去重扫描）。"""
-        exists_conditions = [Message.chat_id == Chat.chat_id, Message.chunked.is_(False)]
-        if start_time is not None:
-            exists_conditions.append(Message.created_at >= start_time)
-        stmt = select(Chat.chat_id).where(exists().where(*exists_conditions))
-        res = await session.execute(stmt)
-        return [row[0] for row in res.fetchall()]
-
-    async def get_unchunked_stats(
-        self,
-        session: AsyncSession,
-        chat_id: int,
-        start_time: datetime | None = None,
-        max_count: int | None = None,
-    ) -> tuple[int, datetime | None]:
-        """获取某群未分块消息数量与最新消息时间；指定 max_count 时仅倒序扫描前 N 条索引。"""
-        conditions = [Message.chat_id == chat_id, Message.chunked.is_(False)]
-        if start_time is not None:
-            conditions.append(Message.created_at >= start_time)
-
-        if max_count is not None and max_count > 0:
-            subq = (
-                select(Message.created_at.label("created_at"))
-                .where(*conditions)
-                .order_by(Message.created_at.desc())
-                .limit(max_count)
-                .subquery()
-            )
-            stmt = select(func.count(), func.max(subq.c.created_at))
-        else:
-            stmt = select(func.count(Message.id), func.max(Message.created_at)).where(*conditions)
-        res = await session.execute(stmt)
-        return res.fetchone() or (0, None)
-
-    async def get_unchunked_batch(
-        self,
-        session: AsyncSession,
-        chat_id: int,
-        limit: int = 30,
-        start_time: datetime | None = None,
-    ) -> list[Message]:
-        """获取某群未分块消息批次（可指定起始时间过滤）"""
-        conditions = [Message.chat_id == chat_id, Message.chunked.is_(False)]
-        if start_time is not None:
-            conditions.append(Message.created_at >= start_time)
-
-        stmt = select(Message).where(*conditions).order_by(Message.created_at.asc()).limit(limit)
-        res = await session.execute(stmt)
-        return list(res.scalars().all())
-
-    async def mark_messages_chunked(self, session: AsyncSession, message_db_ids: list[int]) -> None:
-        """批量标记消息已被分块处理"""
-        if not message_db_ids:
-            return
-        stmt = update(Message).where(Message.id.in_(message_db_ids)).values(chunked=True)
-        await session.execute(stmt)
 
     @staticmethod
     def _format_context_message(

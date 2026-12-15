@@ -304,33 +304,62 @@ async def test_count_messages_or_events_bigm_escaping_and_blank_keywords():
 
 
 @pytest.mark.asyncio
-async def test_unchunked_queries_use_exists_and_bounded_top_n():
-    """验证 get_unchunked_chat_ids 走 EXISTS 半连接，且 get_unchunked_stats(max_count) 走有界倒序索引探测。"""
+async def test_unchunked_queries_use_lateral_and_bounded_top_n():
+    """验证 get_unchunked_chat_ids 走 JOIN LATERAL (LIMIT 1)，get_unchunked_stats 严格校验边界并走有界倒序探测。"""
     from sqlalchemy.dialects import postgresql
 
     repo = MessageRepository()
     mock_session = AsyncMock()
+    cutoff = datetime(2026, 12, 1, tzinfo=UTC)
     mock_session.execute.return_value = MagicMock(
         fetchall=MagicMock(return_value=[(-1001,)]),
         fetchone=MagicMock(return_value=(30, datetime(2026, 12, 16, tzinfo=UTC))),
     )
 
-    chat_ids = await repo.get_unchunked_chat_ids(mock_session)
+    # 1. JOIN LATERAL (... LIMIT 1) + start_time 过滤
+    chat_ids = await repo.get_unchunked_chat_ids(mock_session, start_time=cutoff)
     assert chat_ids == [-1001]
-    ids_sql = str(mock_session.execute.call_args_list[0][0][0].compile(dialect=postgresql.dialect())).lower()
+    ids_sql = str(
+        mock_session.execute.call_args_list[0][0][0].compile(dialect=postgresql.dialect())
+    ).lower()
     assert "from chats" in ids_sql
-    assert "exists (" in ids_sql
+    assert "join lateral" in ids_sql
+    assert "limit" in ids_sql
+    assert "messages.created_at >=" in ids_sql
     assert "distinct" not in ids_sql
 
-    cnt, latest = await repo.get_unchunked_stats(mock_session, -1001, max_count=30)
-    assert cnt == 30
-    assert latest is not None
-    bounded_compiled = mock_session.execute.call_args_list[1][0][0].compile(dialect=postgresql.dialect())
+    # 2. 有界倒序探测（含显式 FROM (SELECT ...)、WHERE、返回值严格为 tuple）
+    stats = await repo.get_unchunked_stats(
+        mock_session, -1001, start_time=cutoff, max_count=30
+    )
+    assert type(stats) is tuple and stats == (30, datetime(2026, 12, 16, tzinfo=UTC))
+    bounded_compiled = mock_session.execute.call_args_list[1][0][0].compile(
+        dialect=postgresql.dialect()
+    )
     bounded_sql = str(bounded_compiled).lower()
+    assert "from (select messages.created_at" in bounded_sql
+    assert "messages.chat_id =" in bounded_sql
+    assert "messages.chunked is false" in bounded_sql
+    assert "messages.created_at >=" in bounded_sql
     assert "order by messages.created_at desc" in bounded_sql
     assert "limit" in bounded_sql
     assert 30 in bounded_compiled.params.values()
 
+    # 3. 无界 branches 使用 count(*) 且无 LIMIT（不因 Message.id 阻断 Index Only Scan）
     await repo.get_unchunked_stats(mock_session, -1001)
-    exact_sql = str(mock_session.execute.call_args_list[2][0][0].compile(dialect=postgresql.dialect())).lower()
+    exact_sql = str(
+        mock_session.execute.call_args_list[2][0][0].compile(dialect=postgresql.dialect())
+    ).lower()
+    assert "count(*)" in exact_sql
     assert "limit" not in exact_sql
+
+    # 4. 边界：max_count=0 短路不查库；max_count<0 抛出 ValueError；fetchone() 为 None 安全回退
+    mock_session.execute.reset_mock()
+    assert await repo.get_unchunked_stats(mock_session, -1001, max_count=0) == (0, None)
+    mock_session.execute.assert_not_called()
+
+    with pytest.raises(ValueError, match="max_count"):
+        await repo.get_unchunked_stats(mock_session, -1001, max_count=-1)
+
+    mock_session.execute.return_value = MagicMock(fetchone=MagicMock(return_value=None))
+    assert await repo.get_unchunked_stats(mock_session, -1001, max_count=5) == (0, None)
