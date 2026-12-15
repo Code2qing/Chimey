@@ -6,48 +6,48 @@
       "name": "OpenAI",
       "protocol": "openai_compat",
       "api_base": "https://api.openai.com/v1",
-      "hint": "OpenAI 官方 Chat Completions 接口，模型名直接填 gpt-4.1 / gpt-4o-mini 等",
-      "example_models": ["gpt-4.1", "gpt-4.1-mini", "o4-mini"]
+      "hint": "OpenAI 官方 Chat Completions 接口，模型名直接填 gpt-6-luna / gpt-6.1-terra /  gpt-6.2-sol 等",
+      "example_models": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]
     },
     {
       "id": "anthropic",
       "name": "Anthropic",
       "protocol": "anthropic",
       "api_base": "https://api.anthropic.com/v1",
-      "hint": "Anthropic 原生 Messages API（自动启用 Prompt Cache），模型名直接填 claude-sonnet-4-5 等",
-      "example_models": ["claude-sonnet-4-5", "claude-haiku-4-5"]
+      "hint": "Anthropic 原生 Messages API（自动启用 Prompt Cache），模型名直接填 claude-haiku-5-5 等",
+      "example_models": ["claude-sonnet-5-5", "claude-haiku-5-5"]
     },
     {
       "id": "gemini",
       "name": "Google Gemini",
       "protocol": "gemini",
       "api_base": "https://generativelanguage.googleapis.com/v1beta",
-      "hint": "Google Gemini 原生 generateContent API，模型名直接填 gemini-2.5-flash / gemini-2.5-pro",
-      "example_models": ["gemini-2.5-flash", "gemini-2.5-pro"]
+      "hint": "Google Gemini 原生 generateContent API，模型名直接填 gemini-4-hydrogen / gemini-4-neon 等",
+      "example_models": ["gemini-4-hydrogen", "gemini-4-neon"]
     },
     {
       "id": "deepseek",
       "name": "DeepSeek",
       "protocol": "openai_compat",
       "api_base": "https://api.deepseek.com/v1",
-      "hint": "DeepSeek 官方 OpenAI 兼容接口，模型名填 deepseek-chat 或 deepseek-reasoner",
-      "example_models": ["deepseek-chat", "deepseek-reasoner"]
+      "hint": "DeepSeek 官方 OpenAI 兼容接口，模型名填 deepseek-flash 或 deepseek-v4-pro",
+      "example_models": ["deepseek-flash", "deepseek-v4-pro"]
     },
     {
       "id": "openrouter",
       "name": "OpenRouter",
       "protocol": "openai_compat",
       "api_base": "https://openrouter.ai/api/v1",
-      "hint": "聚合多家模型，模型名直接填原生 ID（如 anthropic/claude-sonnet-4-5、google/gemini-2.5-flash），无需加 openai/ 前缀",
-      "example_models": ["google/gemini-2.5-flash", "anthropic/claude-sonnet-4-5", "deepseek/deepseek-chat-v3-0324"]
+      "hint": "聚合多家模型，模型名直接填原生 ID（如 anthropic/claude-sonnet-5-5、google/gemini-2.5-flash）",
+      "example_models": ["google/gemini-4-hydrogen", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-4.1-flash"]
     },
     {
       "id": "siliconflow",
       "name": "硅基流动 SiliconFlow",
       "protocol": "openai_compat",
       "api_base": "https://api.siliconflow.cn/v1",
-      "hint": "国内常用开源模型聚合，模型名直接填 deepseek-ai/DeepSeek-V3 等，无需加 openai/ 前缀",
-      "example_models": ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"]
+      "hint": "国内常用开源模型聚合，模型名直接填 deepseek-ai/DeepSeek-V3 等",
+      "example_models": ["deepseek-ai/DeepSeek-V4.1-Flash"]
     },
     {
       "id": "dashscope",
@@ -63,7 +63,7 @@
       "protocol": "openai_compat",
       "api_base": "http://host.docker.internal:11434/v1",
       "hint": "本地 Ollama OpenAI 兼容接口（API Key 可填任意占位符如 ollama）",
-      "example_models": ["qwen2.5:14b", "llama3.1:8b"]
+      "example_models": ["qwen3.8:27b"]
     }
   ]
 }

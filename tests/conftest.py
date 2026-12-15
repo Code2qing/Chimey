@@ -5,10 +5,27 @@ import pytest
 import redis.asyncio.connection as redis_conn
 
 import src.db.redis as db_redis
+from tests._isolation import (
+    FallbackSessionFactoryProxy,
+    build_empty_db_session,
+    patch_db_references,
+)
 
 _ORIG_GET_REDIS_CLIENT = db_redis.get_redis_client
 _ORIG_CREATE_REDIS_CLIENT = db_redis.create_redis_client
 _fallback_redis: "FakeRedis | None" = None
+_fallback_session_factory: "FakeSessionFactory | None" = None
+
+
+def _get_fallback_session_factory() -> "FakeSessionFactory":
+    """获取当前测试隔离态下的离线 FakeSessionFactory 实例。"""
+    global _fallback_session_factory
+    if _fallback_session_factory is None:
+        _fallback_session_factory = FakeSessionFactory(build_empty_db_session())
+    return _fallback_session_factory
+
+
+_FALLBACK_SESSION_FACTORY_PROXY = FallbackSessionFactoryProxy(_get_fallback_session_factory)
 
 
 class _FakePipeline:
@@ -451,6 +468,24 @@ def _isolate_redis_session():
     _patch_redis_references(mp)
     yield
     mp.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_db_session():
+    """整个测试会话期间禁止真实 PostgreSQL 建连并接管默认 async_session_factory。"""
+    mp = pytest.MonkeyPatch()
+    patch_db_references(mp, _FALLBACK_SESSION_FACTORY_PROXY)
+    yield
+    mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def isolate_db_state():
+    """每个测试前后重置兜底 FakeSessionFactory，避免跨测试状态污染。"""
+    global _fallback_session_factory
+    _fallback_session_factory = FakeSessionFactory(build_empty_db_session())
+    yield
+    _fallback_session_factory = None
 
 
 @pytest.fixture(autouse=True)
