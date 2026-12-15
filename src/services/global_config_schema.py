@@ -63,10 +63,12 @@ class GlobalConfigSnapshot:
     inactive_prompt_admin_username: str | None = None
     llm_max_iterations: int = DEFAULT_AGENT_MAX_ITERATIONS
     # 向量与检索
+    embedding_enabled: bool = False
     embedding_model: str | None = None
     embedding_api_base: str | None = None
     embedding_api_key: str = ""
     embedding_query_instruction: str = ""
+    embedding_recent_days: int | None = 90
     rerank_enabled: bool = False
     rerank_model: str | None = None
     rerank_api_base: str | None = None
@@ -99,7 +101,6 @@ class GlobalConfigSnapshot:
     # 流水线运维
     redis_stream_retention_days: int = 3
     stream_pending_sweep_seconds: float = 60.0
-    chunker_recent_days: int | None = None
     chunker_single_message_max_length: int = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 
 

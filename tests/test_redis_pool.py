@@ -306,6 +306,7 @@ async def test_main_start_polling_passes_tasks_concurrency_limit(fake_redis):
 
     fake_ingestion = MagicMock(run=AsyncMock(), stop=MagicMock())
     fake_chunker = MagicMock(run=AsyncMock(), stop=MagicMock())
+    fake_embedder = MagicMock(run=AsyncMock(), stop=MagicMock())
     fake_proactive = MagicMock(start=AsyncMock(), stop=MagicMock())
 
     test_settings = Settings(
@@ -319,15 +320,17 @@ async def test_main_start_polling_passes_tasks_concurrency_limit(fake_redis):
         patch.object(app_main, "settings", test_settings),
         patch.object(app_main, "check_encryption_key", return_value=None),
         patch.object(app_main, "init_db", AsyncMock()),
+        patch.object(app_main, "probe_db_embedding_dimensions", AsyncMock(return_value=1024)),
         patch.object(app_main, "get_redis_client", return_value=fake_redis),
         patch.object(app_main, "bot_manager", fake_bm),
         patch.object(app_main, "StreamIngestionWorker", return_value=fake_ingestion),
         patch.object(app_main, "ChunkerWorker", return_value=fake_chunker),
+        patch.object(app_main, "EmbeddingWorker", return_value=fake_embedder),
         patch.object(app_main, "ProactiveWorker", return_value=fake_proactive),
         patch.object(app_main, "create_dispatcher", return_value=fake_dp),
+        patch.object(app_main, "close_llm_http_clients", AsyncMock()),
         patch.object(app_main, "close_redis_client", AsyncMock()),
         patch.object(app_main, "close_db_engine", AsyncMock()),
-        patch.object(app_main.litellm, "close_litellm_async_clients", AsyncMock()),
     ):
         await app_main.main()
 

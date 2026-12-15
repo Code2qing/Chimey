@@ -37,7 +37,7 @@ async def test_proactive_scorer_utility_decision():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp
 
         decision = await scorer.evaluate(
@@ -57,8 +57,9 @@ async def test_proactive_scorer_utility_decision():
         assert decision.confidence == 0.92
         assert decision.should_intervene is True
         # 验证透传了 reasoning_effort
-        assert mock_acompletion.call_args[1].get("reasoning_effort") == "low"
-        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        req = mock_acompletion.call_args.args[0]
+        assert req.reasoning_effort == "low"
+        prompt_content = req.messages[1]["content"]
         assert "【待评估的目标消息】" in prompt_content
         assert "- 目标发言人：Alice" in prompt_content
         assert "- 目标消息 ID：105" in prompt_content
@@ -78,7 +79,7 @@ async def test_proactive_scorer_banter_decision():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp
 
         decision = await scorer.evaluate(
@@ -99,8 +100,9 @@ async def test_proactive_scorer_banter_decision():
         # confidence 0.82 >= 0.80 即可触发
         assert decision.should_intervene is True
 
-        system_content = mock_acompletion.call_args[1]["messages"][0]["content"]
-        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        req = mock_acompletion.call_args.args[0]
+        system_content = req.messages[0]["content"]
+        prompt_content = req.messages[1]["content"]
         assert "【群聊公开性与私聊边界认知】" in system_content
         assert "不属于私密聊天" in system_content
         assert "触发特征释义：群内多位群友正在高频热烈吹水，气氛活跃轻松" in prompt_content
@@ -120,7 +122,7 @@ async def test_proactive_scorer_ky_silent_fallback():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp
 
         decision = await scorer.evaluate(
@@ -151,7 +153,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp1
 
         decision = await scorer.evaluate(
@@ -172,7 +174,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
         assert decision.should_intervene is True
         assert decision.reply_to_message_id == 305
 
-        prompt_content = mock_acompletion.call_args[1]["messages"][1]["content"]
+        prompt_content = mock_acompletion.call_args.args[0].messages[1]["content"]
         # hot_velocity 直接评估整体上下文，绝不包含固定单条目标消息块
         assert "- 目标发言人：" not in prompt_content
         assert "系统初筛认为该条发言可能值得 AI 介入" not in prompt_content
@@ -187,7 +189,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp2
 
         decision2 = await scorer.evaluate(
@@ -215,7 +217,7 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
         )
     ]
 
-    with patch("litellm.acompletion", new_callable=AsyncMock) as mock_acompletion:
+    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
         mock_acompletion.return_value = mock_resp3
 
         decision3 = await scorer.evaluate(

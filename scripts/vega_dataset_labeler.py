@@ -9,8 +9,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import litellm
-
 from scripts.vega_dataset_helpers import (
     build_teacher_messages,
     dedupe_records_by_identity,
@@ -23,6 +21,7 @@ from scripts.vega_dataset_helpers import (
 )
 from src.db.session import async_session_factory
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID
+from src.services.llm import LLMCompletionRequest, llm_complete
 from src.services.llm_config import LLMConfigError, resolve_chat_llm_config
 from src.services.llm_types import ResolvedScorerConfig
 
@@ -32,10 +31,15 @@ logger = logging.getLogger("chimey.vega_labeler")
 async def _resolve_teacher_config(args: argparse.Namespace) -> ResolvedScorerConfig:
     if args.llm_model:
         api_key = args.llm_api_key or os.environ.get("OPENAI_API_KEY", "")
+        api_base = (
+            args.llm_api_base
+            or os.environ.get("OPENAI_API_BASE", "").strip()
+            or "https://api.openai.com/v1"
+        )
         return ResolvedScorerConfig(
             model=args.llm_model,
             api_key=api_key,
-            api_base=args.llm_api_base,
+            api_base=api_base,
         )
     async with async_session_factory() as session:
         try:
@@ -58,22 +62,21 @@ async def _label_one_item(
         hindsight_replies=item.get("hindsight_replies"),
         chat_title=item.get("chat_title"),
     )
-    call_kwargs: dict[str, Any] = {
-        "model": teacher_cfg.model,
-        "messages": messages,
-        "api_key": teacher_cfg.api_key or "sk-dummy",
-        "temperature": 0.1,
-        "max_tokens": 180,
-        "timeout": timeout,
-    }
-    if teacher_cfg.api_base:
-        call_kwargs["api_base"] = teacher_cfg.api_base
-    if teacher_cfg.reasoning_effort:
-        call_kwargs["reasoning_effort"] = teacher_cfg.reasoning_effort
+    req = LLMCompletionRequest(
+        protocol=teacher_cfg.protocol,
+        model=teacher_cfg.model,
+        messages=messages,
+        api_base=teacher_cfg.api_base or "",
+        api_key=teacher_cfg.api_key or "sk-dummy",
+        temperature=0.1,
+        max_tokens=180,
+        timeout=timeout,
+        reasoning_effort=teacher_cfg.reasoning_effort,
+    )
 
     async with sem:
         try:
-            resp = await litellm.acompletion(**call_kwargs)
+            resp = await llm_complete(req)
             content = resp.choices[0].message.content or ""
         except Exception as exc:
             logger.warning("LLM 打标失败 (%s:%s): %s", item["chat_id"], item["message_id"], exc)

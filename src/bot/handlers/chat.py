@@ -4,7 +4,6 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-import litellm
 import redis.asyncio as aioredis
 from aiogram import Bot, Router
 from aiogram.types import Message, MessageReactionUpdated
@@ -54,6 +53,7 @@ from src.db.session import SessionFactory
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.global_config import get_global_config
+from src.services.llm import LLMAuthError
 
 logger = logging.getLogger("chimey.chat")
 
@@ -204,7 +204,7 @@ async def _handle_agent_turn_exception(
     await safe_record_usage_list(
         session_factory, l_repo, message.chat.id, sender_id, message.message_id, partial_records
     )
-    if isinstance(exc, litellm.AuthenticationError) and is_custom_llm:
+    if isinstance(exc, LLMAuthError) and is_custom_llm:
         await safe_send_message(
             bot=bot,
             chat_id=message.chat.id,

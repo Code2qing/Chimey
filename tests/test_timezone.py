@@ -10,6 +10,7 @@ from src.utils.timezone import (
     parse_iso_with_chat_timezone,
 )
 from src.workers.chunker_worker import ChunkerWorker
+from tests.conftest import FakeSessionFactory
 
 
 def test_parse_iso_with_chat_timezone_naive_timestamp():
@@ -109,21 +110,10 @@ async def test_chunker_worker_localizes_raw_content():
     mock_msg_repo.get_unchunked_batch.return_value = messages
 
     mock_chunk_repo = AsyncMock()
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding.return_value = [0.1] * 1024
-
-    class SessionContext:
-        async def __aenter__(self):
-            return mock_session
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    session_factory = MagicMock(return_value=SessionContext())
+    session_factory = FakeSessionFactory(mock_session)
 
     worker = ChunkerWorker(
         session_factory=session_factory,
-        embedding_service=mock_embedding,
         chat_repo=mock_chat_repo,
         message_repo=mock_msg_repo,
         chunk_repo=mock_chunk_repo,

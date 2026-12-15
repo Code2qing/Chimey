@@ -49,20 +49,13 @@ async def test_chunker_capacity_trigger():
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, update_result]
 
     session_factory = FakeSessionFactory(mock_session)
-
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
-
-    worker = ChunkerWorker(
-        session_factory=session_factory,
-        embedding_service=mock_embedding,
-    )
+    worker = ChunkerWorker(session_factory=session_factory)
 
     created = await worker.process_chat_chunks(chat_id)
 
     assert created == 1
-    # 整个分块只调用一次 embedding 接口
-    mock_embedding.get_embedding.assert_called_once()
+    added_chunk = mock_session.add.call_args[0][0]
+    assert added_chunk.embedding is None
     # 验证只读查询与原子写事务分离并自动提交
     assert session_factory.read_count == 1
     assert session_factory.begin_count == 1
@@ -103,22 +96,14 @@ async def test_chunker_long_text_truncation():
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
 
     session_factory = FakeSessionFactory(mock_session)
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
-
-    worker = ChunkerWorker(
-        session_factory=session_factory,
-        embedding_service=mock_embedding,
-    )
+    worker = ChunkerWorker(session_factory=session_factory)
 
     created = await worker.process_chat_chunks(chat_id)
     assert created == 1
 
-    # 验证传递给 embedding 的 raw_content 包含了截断标记 "...[已截断]"
-    embedded_content = mock_embedding.get_embedding.call_args[0][0]
-    assert "...[已截断]" in embedded_content
-    # 验证写入的 DialogueChunk.search_text 与 raw_content 单条截断一致且不含元数据/截断后缀噪声
+    # 验证写入的 DialogueChunk.raw_content 包含截断标记，search_text 不含元数据/截断噪声
     added_chunk = mock_session.add.call_args[0][0]
+    assert "...[已截断]" in added_chunk.raw_content
     assert added_chunk.search_text
     assert "已截断" not in added_chunk.search_text
     assert "message_id" not in added_chunk.search_text
@@ -161,12 +146,7 @@ async def test_chunker_global_single_message_max_length_override():
     chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
 
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
-    worker = ChunkerWorker(
-        session_factory=FakeSessionFactory(mock_session),
-        embedding_service=mock_embedding,
-    )
+    worker = ChunkerWorker(session_factory=FakeSessionFactory(mock_session))
 
     global_config_store.override_for_test(chunker_single_message_max_length=60)
     try:
@@ -239,27 +219,22 @@ async def test_chunker_message_id_and_reply_to_in_raw_content():
     mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
 
     session_factory = FakeSessionFactory(mock_session)
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
-
-    worker = ChunkerWorker(
-        session_factory=session_factory,
-        embedding_service=mock_embedding,
-    )
+    worker = ChunkerWorker(session_factory=session_factory)
 
     created = await worker.process_chat_chunks(chat_id)
     assert created == 1
 
-    embedded_content = mock_embedding.get_embedding.call_args[0][0]
+    added_chunk = mock_session.add.call_args[0][0]
+    raw_content = added_chunk.raw_content
     # 验证 m1 包含 [message_id: 5001]，无 reply_to
-    assert "[message_id: 5001] [2026-09-18 18:00:00] Alice: 今天吃什么？" in embedded_content
+    assert "[message_id: 5001] [2026-09-18 18:00:00] Alice: 今天吃什么？" in raw_content
     # 验证 m2 包含 [message_id: 5002] [reply_to: 5001]
-    assert "[message_id: 5002] [reply_to: 5001] [2026-09-18 18:01:00] Bob: 吃火锅吧！" in embedded_content
+    assert "[message_id: 5002] [reply_to: 5001] [2026-09-18 18:01:00] Bob: 吃火锅吧！" in raw_content
 
 
 @pytest.mark.asyncio
-async def test_chunker_recent_days_filter():
-    """测试指定 recent_days 时，过滤掉超出时间窗口的历史未分块消息"""
+async def test_chunker_processes_all_history_without_recent_days_cutoff():
+    """测试分块与向量化解耦后，ChunkerWorker 无视天数窗口全量分块，保证 BM25 100% 覆盖"""
     chat_id = -100123
 
     mock_session = AsyncMock()
@@ -269,10 +244,6 @@ async def test_chunker_recent_days_filter():
     mock_chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai")
 
     session_factory = FakeSessionFactory(mock_session)
-    mock_embedding = AsyncMock()
-    mock_embedding.get_embedding.return_value = [0.1] * 1024
-
-    # 1. 模拟统计：在最近 7 天内有 25 条消息
     latest_time = datetime.now(UTC)
     mock_msg_repo.get_unchunked_stats.return_value = (25, latest_time)
     mock_msg_repo.get_unchunked_chat_ids.return_value = [chat_id]
@@ -296,30 +267,15 @@ async def test_chunker_recent_days_filter():
 
     worker = ChunkerWorker(
         session_factory=session_factory,
-        embedding_service=mock_embedding,
         message_repo=mock_msg_repo,
         chunk_repo=mock_chunk_repo,
         chat_repo=mock_chat_repo,
-        recent_days=7,
     )
 
     created = await worker.run_once()
     assert created == 1
-
-    # 验证 get_unchunked_chat_ids 传了 start_time
-    assert mock_msg_repo.get_unchunked_chat_ids.call_count == 1
-    call_start_time = mock_msg_repo.get_unchunked_chat_ids.call_args.kwargs["start_time"]
-    assert call_start_time is not None
-    # 验证 start_time 大约在 7 天前
-    time_diff = (datetime.now(UTC) - call_start_time).total_seconds()
-    assert 6.9 * 86400 <= time_diff <= 7.1 * 86400
-
-    # 验证 get_unchunked_stats 也携带了 start_time
-    mock_msg_repo.get_unchunked_stats.assert_called_once()
-    assert mock_msg_repo.get_unchunked_stats.call_args.kwargs["start_time"] is not None
-
-    # 验证 get_unchunked_batch 也携带了 start_time
-    mock_msg_repo.get_unchunked_batch.assert_called_once()
-    assert mock_msg_repo.get_unchunked_batch.call_args.kwargs["start_time"] is not None
+    assert mock_chunk_repo.create_chunk.call_args.kwargs["embedding"] is None
+    mock_msg_repo.get_unchunked_chat_ids.assert_awaited_once()
+    assert "start_time" not in mock_msg_repo.get_unchunked_chat_ids.call_args.kwargs
 
 

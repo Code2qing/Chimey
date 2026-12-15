@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "fish_audio",
+      "name": "Fish Audio",
+      "protocol": "openai_compat",
+      "api_base": "https://api.fish.audio/compat/v1",
+      "extra_headers": {},
+      "hint": "支持 Fish Audio S3 Pro 及免费开发者档（s3-pro-free），支持自然语言情绪标签控制",
+      "voices": [
+        {
+          "display_name": "温柔女声 (S3 免费档)",
+          "model_key": "fish-audio/s3-pro-free",
+          "voice_id": "",
+          "emotion_syntax": "fish_s3",
+          "speed": 1.0,
+          "response_format": "opus",
+          "price_per_m_bytes": 0.0
+        },
+        {
+          "display_name": "元气少女 (S3 免费档)",
+          "model_key": "fish-audio/s3-pro-free",
+          "voice_id": "",
+          "emotion_syntax": "fish_s3",
+          "speed": 1.08,
+          "response_format": "opus",
+          "price_per_m_bytes": 0.0
+        },
+        {
+          "display_name": "标准高清 (S3 Pro 付费档)",
+          "model_key": "fish-audio/s3-pro",
+          "voice_id": "",
+          "emotion_syntax": "fish_s3",
+          "speed": 1.0,
+          "response_format": "opus",
+          "price_per_m_bytes": 15000.0
+        }
+      ]
+    },
+    {
+      "id": "openai_tts",
+      "name": "OpenAI TTS",
+      "protocol": "openai_compat",
+      "api_base": "https://api.openai.com/v1",
+      "extra_headers": {},
+      "hint": "OpenAI 官方及标准兼容 /audio/speech 接口（内置 nova / alloy / onyx 等音色）",
+      "voices": [
+        {
+          "display_name": "Nova 温柔女声",
+          "model_key": "gpt-4o-mini-tts",
+          "voice_id": "nova",
+          "emotion_syntax": "none",
+          "speed": 1.0,
+          "response_format": "opus",
+          "price_per_m_bytes": 15000.0
+        },
+        {
+          "display_name": "Alloy 中性自然",
+          "model_key": "gpt-4o-mini-tts",
+          "voice_id": "alloy",
+          "emotion_syntax": "none",
+          "speed": 1.0,
+          "response_format": "opus",
+          "price_per_m_bytes": 15000.0
+        },
+        {
+          "display_name": "Onyx 沉稳男声",
+          "model_key": "gpt-4o-mini-tts",
+          "voice_id": "onyx",
+          "emotion_syntax": "none",
+          "speed": 1.0,
+          "response_format": "opus",
+          "price_per_m_bytes": 15000.0
+        }
+      ]
+    }
+  ]
+}

@@ -153,10 +153,15 @@ def _build_tts_provider_keyboard(provider: Any) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(text="➕ 新增音色", callback_data=f"adm:ttsvoiceadd:{pid}"),
-            InlineKeyboardButton(text="🗑️ 删除供应商", callback_data=f"adm:ttsprovdel:{pid}"),
+            InlineKeyboardButton(text="📥 导入示例音色", callback_data=f"adm:ttsvoice_import:{pid}"),
         ]
     )
-    rows.append([InlineKeyboardButton(text="🔙 返回 TTS 中心", callback_data="adm:ttshub")])
+    rows.append(
+        [
+            InlineKeyboardButton(text="🗑️ 删除供应商", callback_data=f"adm:ttsprovdel:{pid}"),
+            InlineKeyboardButton(text="🔙 返回 TTS 中心", callback_data="adm:ttshub"),
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

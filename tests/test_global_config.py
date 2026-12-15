@@ -23,7 +23,7 @@ from src.services.tools.web_search.factory import get_search_provider
 from src.services.tools.web_search.providers.duckduckgo import DuckDuckGoSearchProvider
 from src.services.tools.web_search.providers.tavily import TavilySearchProvider
 from src.utils.crypto import encrypt_secret
-from src.workers.chunker_worker import ChunkerWorker
+from src.workers.embedding_worker import EmbeddingWorker
 from src.workers.proactive_stream import ProactiveStreamEvaluator
 from tests.conftest import FakeSessionFactory
 
@@ -36,7 +36,6 @@ def test_startup_settings_pruned_runtime_fields():
         "EMBEDDING_MODEL",
         "EMBEDDING_API_BASE",
         "EMBEDDING_API_KEY",
-        "EMBEDDING_DIMENSIONS",
         "EMBEDDING_QUERY_INSTRUCTION",
         "RERANK_ENABLED",
         "RERANK_MODEL",
@@ -68,6 +67,7 @@ def test_startup_settings_pruned_runtime_fields():
         "POSTGRES_HOST",
         "REDIS_HOST",
         "LLM_CONFIG_ENCRYPTION_KEY",
+        "EMBEDDING_DIMENSIONS",
         "TELETHON_ENABLED",
     ):
         assert kept in Settings.model_fields
@@ -135,8 +135,8 @@ def test_global_config_specs_validation_and_parsing():
     )
 
     # optional_int 支持 '-' 清空
-    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_recent_days"], "30") == 30
-    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_recent_days"], "-") is None
+    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_recent_days"], "30") == 30
+    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_recent_days"], "-") is None
     assert (
         parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["chunker_single_message_max_length"], "800")
         == 800
@@ -220,40 +220,43 @@ async def test_services_hot_reload_from_global_config_memory_cache(fake_redis):
     sys_one = SystemOneClient()
     state = ProactiveStateManager(fake_redis)
     radar = ProactiveRadar(state, system_one_client=sys_one)
-    chunker = ChunkerWorker(session_factory=FakeSessionFactory(), embedding_service=emb)
+    embedder = EmbeddingWorker(session_factory=FakeSessionFactory(), embedding_service=emb)
 
     # 初始默认值
     assert emb.api_key == ""
+    assert emb.is_enabled is False
     assert search.rerank_enabled is False
     assert sys_one.is_configured is False
     assert radar.max_text_length == 100
-    assert chunker.recent_days is None
+    assert embedder.recent_days == 90
     assert isinstance(get_search_provider(), DuckDuckGoSearchProvider)
 
     # 运行期修改全局内存配置
     global_config_store.override_for_test(
+        embedding_enabled=True,
         embedding_api_key="sk-hot-key",
-        embedding_model="openai/custom-embed",
+        embedding_model="@cf/qwen/qwen3-embedding-0.6b",
+        embedding_recent_days=14,
         rerank_enabled=True,
         rerank_api_key="sk-rerank-hot",
         proactive_stage1_systemone_enabled=True,
         proactive_stage1_systemone_url="http://127.0.0.1:9000",
         proactive_stage1_max_text_length=40,
         proactive_utility_keywords_regex="特定暗号",
-        chunker_recent_days=14,
         tavily_api_key="tvly-hot-123",
         web_search_timeout=12.5,
     )
 
+    assert emb.is_enabled is True
     assert emb.api_key == "sk-hot-key"
-    assert emb.model == "openai/custom-embed"
+    assert emb.model == "@cf/qwen/qwen3-embedding-0.6b"
     assert search.rerank_enabled is True
     assert search.rerank_api_key == "sk-rerank-hot"
     assert sys_one.is_configured is True
     assert radar.max_text_length == 40
     assert radar.is_eligible_message("a" * 41, is_bot=False) is False
     assert radar.utility_pattern.search("触发特定暗号测试") is not None
-    assert chunker.recent_days == 14
+    assert embedder.recent_days == 14
     with patch("src.services.tools.web_search.providers.tavily.AsyncTavilyClient"):
         prov = get_search_provider()
         assert isinstance(prov, TavilySearchProvider)

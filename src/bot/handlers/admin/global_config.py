@@ -2,6 +2,7 @@
 
 import html
 import logging
+from datetime import UTC, datetime, timedelta
 
 from aiogram import F
 from aiogram.fsm.context import FSMContext
@@ -11,6 +12,7 @@ from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminGlobalConfigInputState
 from src.bot.utils.sender import safe_send_message
+from src.db.repositories import chunk_repo as default_chunk_repo
 from src.db.repositories.tts import TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
@@ -50,14 +52,35 @@ async def _try_delete_secret_message(message: Message) -> None:
         pass
 
 
+async def _load_retrieval_stats_safe(
+    session_factory: SessionFactory | None,
+    store: GlobalConfigStore,
+) -> tuple[int, int] | None:
+    if session_factory is None:
+        return None
+    days = store.get().embedding_recent_days
+    cutoff = datetime.now(UTC) - timedelta(days=days) if (days is not None and days > 0) else None
+    try:
+        async with session_factory() as session:
+            return await default_chunk_repo.count_embedding_stats(session, cutoff_time=cutoff)
+    except Exception:
+        return None
+
+
 async def _refresh_category_panel(
     callback: CallbackQuery,
     category: str,
     store: GlobalConfigStore,
+    session_factory: SessionFactory | None = None,
+    prefix: str = "",
 ) -> None:
+    stats = await _load_retrieval_stats_safe(session_factory, store) if category == "retrieval" else None
+    text = _render_gcfg_category_text(category, store, retrieval_stats=stats)
+    if prefix:
+        text = f"{prefix}\n\n{text}"
     await _edit_panel(
         callback,
-        _render_gcfg_category_text(category, store),
+        text,
         _build_gcfg_category_keyboard(category, store),
         is_html=True,
     )
@@ -113,7 +136,7 @@ async def cb_gcfg_category(
         )
         await callback.answer()
         return
-    await _refresh_category_panel(callback, category, config_store)
+    await _refresh_category_panel(callback, category, config_store, session_factory=session_factory)
     await callback.answer()
 
 
@@ -132,7 +155,7 @@ async def cb_gcfg_toggle(
         await callback.answer("参数错误", show_alert=True)
         return
     new_val = await config_store.toggle_bool(session_factory, spec.key)
-    await _refresh_category_panel(callback, spec.category, config_store)
+    await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
     await callback.answer(f"{spec.label}已{'开启' if new_val else '关闭'}")
 
 
@@ -151,7 +174,7 @@ async def cb_gcfg_cycle(
         await callback.answer("参数错误", show_alert=True)
         return
     next_val = await config_store.cycle_choice(session_factory, spec.key)
-    await _refresh_category_panel(callback, spec.category, config_store)
+    await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
     await callback.answer(f"{spec.label}已切换为：{next_val}")
 
 
@@ -213,7 +236,7 @@ async def cb_gcfg_reset(
                 is_html=True,
             )
     else:
-        await _refresh_category_panel(callback, spec.category, config_store)
+        await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
     await callback.answer(f"{spec.label}已恢复默认值")
 
 
@@ -227,10 +250,13 @@ async def _send_gcfg_saved_feedback(
 ) -> None:
     disp = html.escape(_format_scalar_value(spec, saved_value, short=False))
     secret_tip = "（原输入消息已尝试自动撤回）" if spec.is_secret else ""
+    extra_tip = ""
+    if spec.key == "embedding_model" and saved_value:
+        extra_tip = "\n⚠️ 若更换了不同的 Embedding 模型，旧向量空间与新模型不兼容，可点击下方「🧹 清空存量向量」让后台按新模型重算。"
     await _send_panel_message(
         message.bot,
         message.chat.id,
-        f"✅ <b>{html.escape(spec.label)}</b> 已更新为 <code>{disp}</code>{secret_tip}。",
+        f"✅ <b>{html.escape(spec.label)}</b> 已更新为 <code>{disp}</code>{secret_tip}。{extra_tip}",
         is_html=True,
     )
     meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
@@ -253,10 +279,11 @@ async def _send_gcfg_saved_feedback(
             is_html=True,
         )
         return
+    stats = await _load_retrieval_stats_safe(session_factory, store) if spec.category == "retrieval" else None
     await _send_panel_message(
         message.bot,
         message.chat.id,
-        _render_gcfg_category_text(spec.category, store),
+        _render_gcfg_category_text(spec.category, store, retrieval_stats=stats),
         reply_markup=_build_gcfg_category_keyboard(spec.category, store),
         is_html=True,
     )

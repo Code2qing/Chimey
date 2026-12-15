@@ -2,10 +2,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-import litellm
-
 from src.services.billing import LLMCallUsage, build_call_usage
 from src.services.global_config import get_global_config
+from src.services.llm import LLMCompletionRequest, llm_complete
 from src.services.llm_types import ResolvedVisionConfig, normalize_model_name
 
 logger = logging.getLogger("chimey.vision")
@@ -73,23 +72,22 @@ def _build_vision_messages(
     ]
 
 
-def _build_vision_call_kwargs(
+def _build_vision_request(
     vision_config: ResolvedVisionConfig,
     messages: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """构造 LiteLLM 视觉模型调用参数。"""
-    target_model = normalize_model_name(vision_config.model, vision_config.api_base)
+) -> LLMCompletionRequest:
+    """构造原生多协议视觉模型请求对象。"""
+    target_model = normalize_model_name(vision_config.model)
     if not target_model:
         raise ValueError("视觉模型配置缺少有效的 model 标识")
-    call_kwargs: dict[str, Any] = {
-        "model": target_model,
-        "messages": messages,
-        "api_key": vision_config.api_key or "sk-dummy",
-        "timeout": vision_config.timeout or get_global_config().vision_timeout,
-    }
-    if vision_config.api_base:
-        call_kwargs["api_base"] = vision_config.api_base
-    return call_kwargs
+    return LLMCompletionRequest(
+        protocol=vision_config.protocol,
+        model=target_model,
+        messages=messages,
+        api_base=vision_config.api_base or "",
+        api_key=vision_config.api_key or "sk-dummy",
+        timeout=vision_config.timeout or get_global_config().vision_timeout,
+    )
 
 
 class VisionService:
@@ -103,13 +101,13 @@ class VisionService:
     ) -> VisionResult:
         """调用独立视觉模型获取图片描述，支持 1 次失败重试，并随结果返回用量明细。"""
         messages = _build_vision_messages(image_data_url, user_query)
-        call_kwargs = _build_vision_call_kwargs(vision_config, messages)
-        target_model = call_kwargs["model"]
+        req = _build_vision_request(vision_config, messages)
+        target_model = req.model
 
         last_error = None
         for attempt in range(2):
             try:
-                response = await litellm.acompletion(**call_kwargs)
+                response = await llm_complete(req)
                 usage = build_call_usage(
                     response,
                     vision_config.pricing,

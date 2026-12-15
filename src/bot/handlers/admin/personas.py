@@ -5,14 +5,18 @@ import html
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from sqlalchemy.exc import IntegrityError
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPersonaPresetState
 from src.db.repositories import PersonaPresetRepository
 from src.db.repositories import persona_repo as default_persona_repo
+from src.db.repositories.tts import TTSRepository
+from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
 from src.services.persona import PERSONA_PROMPT_MAX_LEN
+from src.services.templates import load_persona_templates
 
 from .persona_inputs import (  # noqa: F401  re-export & ensure FSM handlers registered
     EDIT_FIELD_PROMPTS,
@@ -37,12 +41,16 @@ async def _refresh_presets_list(
     session_factory: SessionFactory,
     repo: PersonaPresetRepository,
     page: int = 0,
+    prefix: str = "",
 ) -> None:
     async with session_factory() as session:
         items = await repo.list_presets_with_counts(session)
+    text = _render_presets_list_text(items)
+    if prefix:
+        text = f"{prefix}\n\n{text}"
     await _edit_panel(
         callback,
-        _render_presets_list_text(items),
+        text,
         _build_presets_list_keyboard(items, page=page),
         is_html=True,
     )
@@ -90,6 +98,62 @@ async def cb_persona_detail(
         is_html=True,
     )
     await callback.answer()
+
+
+@admin_router.callback_query(F.data == "adm:persona:import_tpl", SuperAdminFilter())
+async def cb_persona_import_templates(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    persona_repo: PersonaPresetRepository = default_persona_repo,
+    tts_repository: TTSRepository = default_tts_repo,
+) -> None:
+    """从本地 templates/personas.json 幂等一键导入示例预设人设（同名跳过，匹配同名音色自动绑定）。"""
+    await state.clear()
+    templates = load_persona_templates()
+    if not templates:
+        await callback.answer("未找到本地示例人设模板文件 templates/personas.json", show_alert=True)
+        return
+
+    imported = 0
+    skipped = 0
+    voice_bound = 0
+    async with session_factory.begin() as session:
+        existing_rows = await persona_repo.list_presets(session)
+        existing_names = {p.name for p in existing_rows}
+        voices = await tts_repository.list_voices(session)
+        voice_by_name = {v.display_name: v.id for v in voices}
+        for tpl in templates:
+            if tpl.name in existing_names:
+                skipped += 1
+                continue
+            try:
+                async with session.begin_nested():
+                    preset = await persona_repo.create_preset(
+                        session,
+                        name=tpl.name,
+                        prompt=tpl.prompt,
+                        description=tpl.description,
+                    )
+            except IntegrityError:
+                skipped += 1
+                existing_names.add(tpl.name)
+                continue
+            imported += 1
+            existing_names.add(tpl.name)
+            if tpl.recommended_voice_name and tpl.recommended_voice_name in voice_by_name:
+                await persona_repo.update_preset(
+                    session, preset.id, tts_voice_id=voice_by_name[tpl.recommended_voice_name]
+                )
+                voice_bound += 1
+
+    voice_tip = f"，自动绑定音色 <code>{voice_bound}</code> 个" if voice_bound else ""
+    prefix = (
+        f"📥 <b>示例人设导入完成</b>：新增 <code>{imported}</code> 个，"
+        f"跳过同名 <code>{skipped}</code> 个{voice_tip}。"
+    )
+    await _refresh_presets_list(callback, session_factory, persona_repo, page=0, prefix=prefix)
+    await callback.answer(f"新增 {imported} 个，跳过 {skipped} 个")
 
 
 @admin_router.callback_query(F.data == "adm:persona:add", SuperAdminFilter())

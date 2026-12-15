@@ -125,12 +125,16 @@ class HybridSearchService:
         )
 
     async def compute_query_embedding(self, query: str) -> tuple[list[float] | None, float]:
-        """在数据库连接外预计算查询向量；未配置或失败时记录告警并返回 None 降级"""
+        """在数据库连接外预计算查询向量；开关关闭、未配置或失败时平滑降级为纯 BM25"""
         if not query.strip():
             return None, 0.0
-        if not getattr(self.embedding_service, "is_configured", True):
+        is_enabled = getattr(self.embedding_service, "is_enabled", True)
+        is_configured = getattr(self.embedding_service, "is_configured", True)
+        if not is_enabled or not is_configured:
+            reason = "disabled" if not is_enabled else "not configured"
             logger.info(
-                "[HybridSearch Degradation] Embedding is not configured, degrading to pure pg_textsearch BM25 keyword search."
+                "[HybridSearch Degradation] Embedding is %s, degrading to pure pg_textsearch BM25 keyword search.",
+                reason,
             )
             return None, 0.0
         t_start = time.perf_counter()

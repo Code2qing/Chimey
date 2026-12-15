@@ -1,14 +1,22 @@
-"""动态 LLM 供应商与角色槽位配置：加密存取、三级回退解析与连通性测试。"""
+"""动态 LLM 供应商与角色槽位配置：加密存取、三级回退解析、模型列表拉取与连通性测试。"""
 
 import logging
 
-import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import ChatLLMConfig, LLMModel
 from src.db.repositories.llm import LLMRepository, llm_repo
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, ModelPricing
 from src.services.global_config import get_global_config
+from src.services.llm import (
+    DEFAULT_LLM_PROTOCOL,
+    LLMAuthError,
+    LLMError,
+    RemoteModelInfo,
+    llm_list_models,
+    llm_test_connection,
+    normalize_llm_protocol,
+)
 from src.services.llm_types import (
     ResolvedLLMConfig,
     ResolvedScorerConfig,
@@ -75,18 +83,19 @@ def mask_api_key(plain: str | None) -> str:
 
 def _extract_model_credentials(
     model_obj: LLMModel, label: str
-) -> tuple[str, str, str, ModelPricing]:
-    """从 LLMModel 及其所属 LLMProvider 提取规范化模型名、解密 Key、API Base 与定价对象"""
+) -> tuple[str, str, str, str, ModelPricing]:
+    """从 LLMModel 及其所属 LLMProvider 提取 (model_key, api_key, api_base, protocol, pricing)。"""
     provider = getattr(model_obj, "provider", None)
     if provider is None or not provider.api_base or not provider.api_key_enc:
         raise LLMConfigError(f"{label}所属供应商配置缺失或不完整，请联系超管检查。")
-    if not (model_obj.model_key or "").strip():
+    clean_model = normalize_model_name(model_obj.model_key)
+    if not clean_model:
         raise LLMConfigError(f"{label}未配置有效的模型标识 (model_key)。")
     api_key = decrypt_api_key(provider.api_key_enc)
-    norm_model = normalize_model_name(model_obj.model_key, provider.api_base)
+    protocol = normalize_llm_protocol(getattr(provider, "protocol", DEFAULT_LLM_PROTOCOL))
     pricing = ModelPricing(
         provider_name=provider.name,
-        model_key=model_obj.model_key,
+        model_key=clean_model,
         input_price_per_m=float(model_obj.input_price_per_m or 0.0),
         cached_input_price_per_m=(
             float(model_obj.cached_input_price_per_m)
@@ -95,7 +104,7 @@ def _extract_model_credentials(
         ),
         output_price_per_m=float(model_obj.output_price_per_m or 0.0),
     )
-    return norm_model, api_key, provider.api_base, pricing
+    return clean_model, api_key, provider.api_base, protocol, pricing
 
 
 def _is_same_model(a: LLMModel | None, b: LLMModel | None) -> bool:
@@ -127,14 +136,15 @@ def _resolve_vision_slot(
         return None
     if mode == "direct":
         return ResolvedVisionConfig(mode="direct", pricing=main_pricing)
-    norm_m, api_key, api_base, v_pricing = _extract_model_credentials(
+    clean_m, api_key, api_base, protocol, v_pricing = _extract_model_credentials(
         v_model_obj, "视觉模型"
     )
     return ResolvedVisionConfig(
         mode="adapter",
-        model=norm_m,
+        model=clean_m,
         api_key=api_key,
         api_base=api_base,
+        protocol=protocol,
         timeout=get_global_config().vision_timeout,
         pricing=v_pricing,
     )
@@ -145,7 +155,7 @@ def _resolve_scorer_slot(
     global_row: ChatLLMConfig | None,
     main_cfg: ResolvedLLMConfig,
 ) -> ResolvedScorerConfig:
-    """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型（思考档位严格跟随所采纳模型所在层级）"""
+    """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型"""
     chat_scorer = chat_row.scorer_model if chat_row else None
     global_scorer = global_row.scorer_model if global_row else None
     if chat_scorer is not None:
@@ -161,19 +171,21 @@ def _resolve_scorer_slot(
             model=main_cfg.model,
             api_key=main_cfg.api_key,
             api_base=main_cfg.api_base,
+            protocol=main_cfg.protocol,
             reasoning_effort=main_cfg.reasoning_effort,
             is_custom=False,
             pricing=main_cfg.pricing,
         )
 
-    norm_m, api_key, api_base, s_pricing = _extract_model_credentials(
+    clean_m, api_key, api_base, protocol, s_pricing = _extract_model_credentials(
         s_model_obj, "打分模型"
     )
     effort = raw_effort if s_model_obj.supports_reasoning else None
     return ResolvedScorerConfig(
-        model=norm_m,
+        model=clean_m,
         api_key=api_key,
         api_base=api_base,
+        protocol=protocol,
         reasoning_effort=effort,
         is_custom=is_custom,
         pricing=s_pricing,
@@ -229,7 +241,7 @@ async def resolve_chat_llm_config(
             "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【⚙️ 全局配置 -> 🌐 模型与供应商】中完成配置。"
         )
 
-    norm_m, api_key, api_base, main_pricing = _extract_model_credentials(
+    clean_m, api_key, api_base, protocol, main_pricing = _extract_model_credentials(
         main_model_obj, "主模型"
     )
     effort = raw_effort if main_model_obj.supports_reasoning else None
@@ -240,9 +252,10 @@ async def resolve_chat_llm_config(
         main_pricing=main_pricing,
     )
     resolved = ResolvedLLMConfig(
-        model=norm_m,
+        model=clean_m,
         api_key=api_key,
         api_base=api_base,
+        protocol=protocol,
         reasoning_effort=effort,
         is_custom=is_custom,
         supports_vision=bool(main_model_obj.supports_vision),
@@ -257,7 +270,9 @@ async def resolve_chat_llm_config(
     return resolved
 
 
-def validate_provider_fields(name: str, api_base: str, api_key: str) -> None:
+def validate_provider_fields(
+    name: str, api_base: str, api_key: str, protocol: str = DEFAULT_LLM_PROTOCOL
+) -> None:
     """保存供应商前校验基础字段"""
     if not (name or "").strip():
         raise LLMConfigValidationError("供应商名称不能为空")
@@ -268,27 +283,52 @@ def validate_provider_fields(name: str, api_base: str, api_key: str) -> None:
         raise LLMConfigValidationError("API Base 必须以 http:// 或 https:// 开头")
     if not (api_key or "").strip():
         raise LLMConfigValidationError("API Key 不能为空")
+    normalize_llm_protocol(protocol)
 
 
 async def test_llm_triple(
-    model: str, api_key: str, api_base: str, label: str = "模型"
+    model: str,
+    api_key: str,
+    api_base: str,
+    label: str = "模型",
+    protocol: str = DEFAULT_LLM_PROTOCOL,
 ) -> None:
-    """用最小 token 的真实调用验证 (model, key, base) 三元组可用性"""
-    test_model = normalize_model_name(model, api_base)
+    """用最小 token 的真实调用验证 (protocol, model, key, base) 可用性"""
+    clean_model = normalize_model_name(model)
     try:
-        await litellm.acompletion(
-            model=test_model,
-            messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1,
-            api_key=api_key,
+        await llm_test_connection(
+            protocol=protocol,
+            model=clean_model,
             api_base=api_base,
+            api_key=api_key,
             timeout=TEST_CALL_TIMEOUT,
         )
-    except litellm.AuthenticationError as exc:
+    except LLMAuthError as exc:
         raise LLMConfigValidationError(
             f"{label}连通性测试失败：API Key 无效或无权限"
         ) from exc
     except Exception as exc:
         raise LLMConfigValidationError(
             f"{label}连通性测试失败：{type(exc).__name__}: {exc}"
+        ) from exc
+
+
+async def fetch_provider_models(
+    api_base: str,
+    api_key: str,
+    protocol: str = DEFAULT_LLM_PROTOCOL,
+    timeout: float = TEST_CALL_TIMEOUT,
+) -> list[RemoteModelInfo]:
+    """拉取上游供应商的可用模型列表（用于管理面板一键导入与供应商连通校验）。"""
+    try:
+        return await llm_list_models(
+            protocol=protocol, api_base=api_base, api_key=api_key, timeout=timeout
+        )
+    except LLMAuthError as exc:
+        raise LLMConfigValidationError("拉取模型列表失败：API Key 无效或无权限") from exc
+    except LLMError as exc:
+        raise LLMConfigValidationError(f"拉取模型列表失败：{exc}") from exc
+    except Exception as exc:
+        raise LLMConfigValidationError(
+            f"拉取模型列表失败：{type(exc).__name__}: {exc}"
         ) from exc

@@ -1158,7 +1158,7 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
         image_data_url=None,
     )
     resolved_cfg = mock_run_agent.call_args.kwargs["llm_config"]
-    assert resolved_cfg.model == "openai/deepseek-chat"
+    assert resolved_cfg.model == "deepseek-chat"
     assert resolved_cfg.is_custom is True
     mock_llm_repo.record_usage.assert_awaited_once()
     assert mock_llm_repo.record_usage.call_args.kwargs["scene"] == "admin_proxy"

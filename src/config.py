@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import litellm
 from dotenv import dotenv_values
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -38,7 +37,6 @@ DEPRECATED_RUNTIME_ENV_KEYS: frozenset[str] = frozenset(
         "EMBEDDING_MODEL",
         "EMBEDDING_API_BASE",
         "EMBEDDING_API_KEY",
-        "EMBEDDING_DIMENSIONS",
         "EMBEDDING_QUERY_INSTRUCTION",
         "RERANK_ENABLED",
         "RERANK_MODEL",
@@ -124,6 +122,9 @@ class Settings(BaseSettings):
     # 生成：python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     LLM_CONFIG_ENCRYPTION_KEY: str | None = None
 
+    # 向量列固定维度（pgvector HNSW 要求固定维度且 <= 2000，仅首次建库时决定，默认 1024）
+    EMBEDDING_DIMENSIONS: int = Field(default=1024, ge=1, le=2000)
+
     # Telethon Userbot 可选配置 (MTProto 旁路全量监听，启动时建连并可能触发交互登录)
     TELETHON_ENABLED: bool = False
     TELETHON_API_ID: int | None = None
@@ -203,6 +204,7 @@ class Settings(BaseSettings):
         "REDIS_PORT",
         "REDIS_MAX_CONNECTIONS",
         "REDIS_POOL_TIMEOUT",
+        "EMBEDDING_DIMENSIONS",
         mode="before",
     )
     @classmethod
@@ -213,6 +215,7 @@ class Settings(BaseSettings):
                 "REDIS_PORT": 6379,
                 "REDIS_MAX_CONNECTIONS": 50,
                 "REDIS_POOL_TIMEOUT": 20.0,
+                "EMBEDDING_DIMENSIONS": 1024,
             }
             return defaults.get(info.field_name, v)
         return v
@@ -242,13 +245,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-
-# 显式禁用 LiteLLM 的 aiohttp transport 实验性包装层，回退至原生稳健的 httpx 传输层
-# 彻底消除高频向量切片与并发调用时产生的 "asyncio: Unclosed client session / Unclosed connector" 错误
-litellm.disable_aiohttp_transport = True
-os.environ["DISABLE_AIOHTTP_TRANSPORT"] = "True"
-
-# 自动剔除目标模型不支持的非兼容参数（如推理模型不支持的 temperature/top_p/max_tokens 等），
-# 避免不同厂商或思考模型因参数严格校验引发 UnsupportedParamsError
-litellm.drop_params = True
-os.environ["LITELLM_DROP_PARAMS"] = "True"

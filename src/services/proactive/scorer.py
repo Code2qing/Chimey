@@ -4,10 +4,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-import litellm
-
 from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.llm import LLMCompletionRequest, llm_complete
 from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 
 logger = logging.getLogger("chimey.proactive.scorer")
@@ -203,25 +202,23 @@ def _build_scorer_messages(
     ]
 
 
-def _build_scorer_call_kwargs(
+def _build_scorer_request(
     llm_config: ResolvedScorerConfig,
     messages: list[dict[str, str]],
-) -> dict[str, Any]:
-    target_model = normalize_model_name(llm_config.model, llm_config.api_base)
+) -> LLMCompletionRequest:
+    target_model = normalize_model_name(llm_config.model)
     if not target_model:
         raise ValueError("打分模型配置缺少有效的 model 标识")
-    call_kwargs: dict[str, Any] = {
-        "model": target_model,
-        "messages": messages,
-        "api_key": llm_config.api_key or "sk-dummy",
-        "temperature": 0.2,
-        "max_tokens": 400,
-    }
-    if llm_config.api_base:
-        call_kwargs["api_base"] = llm_config.api_base
-    if llm_config.reasoning_effort:
-        call_kwargs["reasoning_effort"] = llm_config.reasoning_effort
-    return call_kwargs
+    return LLMCompletionRequest(
+        protocol=llm_config.protocol,
+        model=target_model,
+        messages=messages,
+        api_base=llm_config.api_base or "",
+        api_key=llm_config.api_key or "sk-dummy",
+        temperature=0.2,
+        max_tokens=400,
+        reasoning_effort=llm_config.reasoning_effort,
+    )
 
 
 def _parse_scorer_decision(raw_content: str, usage: LLMCallUsage | None) -> ScorerDecision:
@@ -273,11 +270,11 @@ class ProactiveScorer:
             target_message_id=target_message_id,
             historical_hint=historical_hint,
         )
-        call_kwargs = _build_scorer_call_kwargs(llm_config, messages)
-        target_model = call_kwargs["model"]
+        req = _build_scorer_request(llm_config, messages)
+        target_model = req.model
         usage: LLMCallUsage | None = None
         try:
-            response = await litellm.acompletion(**call_kwargs)
+            response = await llm_complete(req)
             usage = build_call_usage(
                 response,
                 llm_config.pricing,

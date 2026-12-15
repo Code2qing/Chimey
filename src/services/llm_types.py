@@ -1,30 +1,23 @@
-"""LLM 运行时配置纯数据结构与模型名称前缀规范化单一真源模块。"""
+"""LLM 运行时配置纯数据结构（原生多协议，模型名原样透传，不再拼接任何路由前缀）。"""
 
 from dataclasses import dataclass, field
 
 from src.services.billing import ModelPricing
+from src.services.llm.types import DEFAULT_LLM_PROTOCOL, normalize_llm_protocol
 
 
 def normalize_model_name(model: str, api_base: str | None = None) -> str:
-    """为未显式带 provider 前缀的模型名称自动补全 LiteLLM 路由前缀。"""
-    cleaned = (model or "").strip()
-    if not cleaned or "/" in cleaned:
-        return cleaned
-    if api_base:
-        return f"openai/{cleaned}"
-    if cleaned.startswith("gemini"):
-        return f"gemini/{cleaned}"
-    if cleaned.startswith("claude"):
-        return f"anthropic/{cleaned}"
-    return cleaned
+    """规范化模型标识：仅去除首尾空白，完全保留厂商原生模型 ID（不再拼接 openai/ 等前缀）。"""
+    _ = api_base
+    return (model or "").strip()
 
 
-def _require_normalized_model(model: str, api_base: str | None, label: str) -> str:
-    """校验模型标识非空并完成 LiteLLM 前缀规范化。"""
-    norm = normalize_model_name(model, api_base)
-    if not norm:
+def _require_model_key(model: str, label: str) -> str:
+    """校验模型标识非空并返回去空白后的原生模型 ID。"""
+    cleaned = normalize_model_name(model)
+    if not cleaned:
         raise ValueError(f"{label}模型标识 (model) 不能为空")
-    return norm
+    return cleaned
 
 
 @dataclass(slots=True)
@@ -35,14 +28,16 @@ class ResolvedVisionConfig:
     model: str = ""
     api_key: str = ""
     api_base: str | None = None
+    protocol: str = DEFAULT_LLM_PROTOCOL
     timeout: float = 30.0
     pricing: ModelPricing | None = None
 
     def __post_init__(self) -> None:
+        self.protocol = normalize_llm_protocol(self.protocol)
         if self.mode == "adapter":
-            self.model = _require_normalized_model(self.model, self.api_base, "视觉")
+            self.model = _require_model_key(self.model, "视觉")
         elif self.model:
-            self.model = normalize_model_name(self.model, self.api_base)
+            self.model = normalize_model_name(self.model)
 
 
 @dataclass(slots=True)
@@ -52,12 +47,14 @@ class ResolvedScorerConfig:
     model: str
     api_key: str = ""
     api_base: str | None = None
+    protocol: str = DEFAULT_LLM_PROTOCOL
     reasoning_effort: str | None = None
     is_custom: bool = False
     pricing: ModelPricing = field(default_factory=ModelPricing)
 
     def __post_init__(self) -> None:
-        self.model = _require_normalized_model(self.model, self.api_base, "打分")
+        self.protocol = normalize_llm_protocol(self.protocol)
+        self.model = _require_model_key(self.model, "打分")
 
 
 @dataclass(slots=True)
@@ -67,6 +64,7 @@ class ResolvedLLMConfig:
     model: str
     api_key: str = ""
     api_base: str | None = None
+    protocol: str = DEFAULT_LLM_PROTOCOL
     reasoning_effort: str | None = None
     is_custom: bool = False
     supports_vision: bool = False
@@ -75,7 +73,8 @@ class ResolvedLLMConfig:
     scorer: ResolvedScorerConfig | None = None
 
     def __post_init__(self) -> None:
-        self.model = _require_normalized_model(self.model, self.api_base, "主")
+        self.protocol = normalize_llm_protocol(self.protocol)
+        self.model = _require_model_key(self.model, "主")
 
     @property
     def effective_scorer(self) -> ResolvedScorerConfig:
@@ -86,6 +85,7 @@ class ResolvedLLMConfig:
             model=self.model,
             api_key=self.api_key,
             api_base=self.api_base,
+            protocol=self.protocol,
             reasoning_effort=self.reasoning_effort,
             is_custom=False,
             pricing=self.pricing,

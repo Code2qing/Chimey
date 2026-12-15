@@ -56,18 +56,12 @@ async def test_search_first_stage_and_rerank():
 
     mock_client = AsyncMock()
     mock_client.post.return_value = MagicMock(
+        status_code=200,
         raise_for_status=MagicMock(),
         json=MagicMock(return_value=fake_rerank_response),
     )
 
-    class MockAsyncClientContext:
-        async def __aenter__(self):
-            return mock_client
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    with patch("httpx.AsyncClient", return_value=MockAsyncClientContext()):
+    with patch("src.services.rerank.get_shared_http_client", return_value=mock_client):
         results = await search_service.search(
             session=mock_session,
             chat_id=123,
@@ -355,19 +349,12 @@ async def test_cloudflare_workers_ai_rerank():
     }
 
     mock_client = AsyncMock()
-    mock_post_resp = MagicMock()
+    mock_post_resp = MagicMock(status_code=200)
     mock_post_resp.raise_for_status = MagicMock()
     mock_post_resp.json = MagicMock(return_value=fake_cf_response)
     mock_client.post.return_value = mock_post_resp
 
-    class MockAsyncClientContext:
-        async def __aenter__(self):
-            return mock_client
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    with patch("httpx.AsyncClient", return_value=MockAsyncClientContext()):
+    with patch("src.services.rerank.get_shared_http_client", return_value=mock_client):
         reranked = await search_service._second_stage_rerank(
             query="数据库优化",
             candidates=candidates,
@@ -427,17 +414,10 @@ async def test_cloudflare_workers_ai_url_normalization():
     )
 
     mock_client = AsyncMock()
-    mock_resp = MagicMock(raise_for_status=MagicMock(), json=MagicMock(return_value={"result": []}))
+    mock_resp = MagicMock(status_code=200, raise_for_status=MagicMock(), json=MagicMock(return_value={"result": []}))
     mock_client.post.return_value = mock_resp
 
-    class MockCtx:
-        async def __aenter__(self):
-            return mock_client
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    with patch("httpx.AsyncClient", return_value=MockCtx()):
+    with patch("src.services.rerank.get_shared_http_client", return_value=mock_client):
         await service_a._second_stage_rerank("q", [{"id": 1, "raw_content": "c"}])
         assert (
             mock_client.post.call_args[0][0]
@@ -483,20 +463,14 @@ async def test_hybrid_search_timing_logs(caplog):
     }
     mock_client = AsyncMock()
     mock_client.post.return_value = MagicMock(
+        status_code=200,
         raise_for_status=MagicMock(),
         json=MagicMock(return_value=fake_rerank_resp),
     )
 
-    class MockCtx:
-        async def __aenter__(self):
-            return mock_client
-
-        async def __aexit__(self, exc_type, exc_val, exc_tb):
-            pass
-
     import logging
 
-    with caplog.at_level(logging.INFO), patch("httpx.AsyncClient", return_value=MockCtx()):
+    with caplog.at_level(logging.INFO), patch("src.services.rerank.get_shared_http_client", return_value=mock_client):
         results = await service.search(
             session=mock_session,
             chat_id=12345,

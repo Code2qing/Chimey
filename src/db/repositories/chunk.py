@@ -1,7 +1,8 @@
+import inspect
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import DialogueChunk
@@ -59,11 +60,11 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         end_message_id: int,
         start_time: datetime,
         end_time: datetime,
-        embedding: list[float],
+        embedding: list[float] | None = None,
         participant_user_ids: list[int] | None = None,
         search_text: str | None = None,
     ) -> DialogueChunk:
-        """创建并插入会话分块（自动生成清洗并分词后的 search_text 与不可变参与者 ID 列表）"""
+        """创建并插入会话分块（支持 embedding=None 纯文本分块与异步补齐向量）"""
         resolved_search_text = (
             search_text if search_text is not None else tokenize_chunk_for_search(raw_content)
         )
@@ -91,7 +92,7 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         start_time: datetime | None = None,
         end_time: datetime | None = None,
     ) -> list[DialogueChunk]:
-        """基于 pgvector 余弦距离 (<=>) 进行向量召回，支持按参与者不可变 user_id 与时间范围硬过滤"""
+        """基于 pgvector 余弦距离 (<=>) 进行向量召回（强制过滤 embedding IS NOT NULL）"""
         stmt = (
             select(
                 DialogueChunk.id,
@@ -99,10 +100,12 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
                 DialogueChunk.start_time,
                 DialogueChunk.end_time,
             )
-            .where(DialogueChunk.chat_id == chat_id)
+            .where(
+                DialogueChunk.chat_id == chat_id,
+                DialogueChunk.embedding.is_not(None),
+            )
         )
         if participant_user_id is not None:
-            # 利用 GIN 包含索引 (@>) 强行限定仅召回该用户参与的分块
             stmt = stmt.where(DialogueChunk.participant_user_ids.contains([participant_user_id]))
 
         if start_time is not None:
@@ -138,7 +141,6 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
             participant_user_id, start_time, end_time, params
         )
 
-        # 显式传入字面量索引名以确保 asyncpg generic plan 稳定命中 BM25 索引扫描
         bm25_expr = f"search_text <@> to_bm25query(:query, '{BM25_CHUNKS_INDEX_NAME}')"
         bm25_stmt = text(
             f"""
@@ -153,6 +155,75 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         )
         res = await session.execute(bm25_stmt, params)
         return _filter_bm25_hits(list(res.fetchall()))
+
+    async def get_unembedded_chunks(
+        self,
+        session: AsyncSession,
+        cutoff_time: datetime | None = None,
+        limit: int = 16,
+    ) -> list[DialogueChunk]:
+        """按时间从新到旧拉取窗口内尚未生成向量的分块。"""
+        stmt = select(DialogueChunk).where(DialogueChunk.embedding.is_(None))
+        if cutoff_time is not None:
+            stmt = stmt.where(DialogueChunk.end_time >= cutoff_time)
+        stmt = stmt.order_by(DialogueChunk.end_time.desc(), DialogueChunk.id.desc()).limit(limit)
+        res = await session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def update_chunk_embeddings(
+        self,
+        session: AsyncSession,
+        id_to_vector: dict[int, list[float]],
+    ) -> int:
+        """批量回写已计算好的分块向量。"""
+        if not id_to_vector:
+            return 0
+        updated = 0
+        for chunk_id, vec in id_to_vector.items():
+            stmt = (
+                update(DialogueChunk)
+                .where(DialogueChunk.id == chunk_id, DialogueChunk.embedding.is_(None))
+                .values(embedding=vec)
+            )
+            res = await session.execute(stmt)
+            updated += int(res.rowcount or 0)
+        return updated
+
+    async def count_embedding_stats(
+        self,
+        session: AsyncSession,
+        cutoff_time: datetime | None = None,
+    ) -> tuple[int, int]:
+        """统计 (全局已向量化分块数, 窗口内待补全向量分块数)。"""
+        embedded_stmt = select(func.count(DialogueChunk.id)).where(
+            DialogueChunk.embedding.is_not(None)
+        )
+        pending_stmt = select(func.count(DialogueChunk.id)).where(
+            DialogueChunk.embedding.is_(None)
+        )
+        if cutoff_time is not None:
+            pending_stmt = pending_stmt.where(DialogueChunk.end_time >= cutoff_time)
+        embedded_res = await session.execute(embedded_stmt)
+        pending_res = await session.execute(pending_stmt)
+        emb_val = embedded_res.scalar()
+        pend_val = pending_res.scalar()
+        if inspect.iscoroutine(emb_val):
+            emb_val.close()
+            emb_val = 0
+        if inspect.iscoroutine(pend_val):
+            pend_val.close()
+            pend_val = 0
+        return int(emb_val or 0), int(pend_val or 0)
+
+    async def clear_all_embeddings(self, session: AsyncSession) -> int:
+        """清空全部存量分块的向量字段（用于更换 Embedding 模型后重新回填）。"""
+        stmt = (
+            update(DialogueChunk)
+            .where(DialogueChunk.embedding.is_not(None))
+            .values(embedding=None)
+        )
+        res = await session.execute(stmt)
+        return int(res.rowcount or 0)
 
     async def count_chunks_by_chat(self, session: AsyncSession, chat_id: int) -> int:
         """统计某群的分块总数"""

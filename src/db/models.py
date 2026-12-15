@@ -19,6 +19,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from src.config import settings
 from src.db.base import Base
 from src.db.search_constants import (
     BIGM_MESSAGES_INDEX_NAME,
@@ -203,6 +204,9 @@ class LLMProvider(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    protocol: Mapped[str] = mapped_column(
+        String(32), default="openai_compat", server_default="openai_compat", nullable=False
+    )  # 协议适配器标识：openai_compat | anthropic | gemini
     api_base: Mapped[str] = mapped_column(String(256), nullable=False)
     api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet 对称加密存储
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -365,9 +369,9 @@ class DialogueChunk(Base):
     end_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    embedding: Mapped[list[float]] = mapped_column(
-        Vector(1024), nullable=False
-    )  # 整个分块一体化向量 (Qwen3-Embedding 1024 维，整块计算一次，避免单条碎消息重复 Embedding)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(settings.EMBEDDING_DIMENSIONS), nullable=True
+    )  # 整个分块一体化向量（可空：纯文本分块即时支持 BM25，开启 Embedding 后异步补齐）
     # 不可变发言人列表：支持 @> ARRAY[user_id] 毫秒级结构化过滤
     participant_user_ids: Mapped[list[int]] = mapped_column(
         ARRAY(BigInteger), default=list, nullable=False

@@ -17,6 +17,7 @@ from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID
+from src.services.llm import DEFAULT_LLM_PROTOCOL
 from src.services.llm_config import (
     LLMConfigError,
     LLMConfigValidationError,
@@ -65,27 +66,6 @@ async def cb_llm_hub(
     """进入「🌐 模型与供应商管理」总览面板"""
     await state.clear()
     await _refresh_llmhub_panel(callback, session_factory, llm_repository)
-    await callback.answer()
-
-
-@admin_router.callback_query(F.data == "adm:provadd", SuperAdminFilter())
-async def cb_provider_add_start(callback: CallbackQuery, state: FSMContext) -> None:
-    """进入新增供应商文本输入状态"""
-    label, hint = LLM_HUB_INPUT_FIELDS["add_provider"]
-    await state.clear()
-    await state.set_state(AdminPanelInputState.waiting_config_value)
-    await state.update_data(config_scope="llm_hub", config_key="add_provider")
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 返回", callback_data="adm:llmhub")]
-        ]
-    )
-    await _edit_panel(
-        callback,
-        f"🏢 <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。",
-        kb,
-        is_html=True,
-    )
     await callback.answer()
 
 
@@ -198,24 +178,36 @@ async def cb_provider_delete(
 
 @admin_router.callback_query(F.data.startswith("adm:mdladd:"), SuperAdminFilter())
 async def cb_model_add_start(callback: CallbackQuery, state: FSMContext) -> None:
-    """进入在某供应商下新增模型的输入状态"""
+    """进入在某供应商下新增模型的输入状态（支持切换创建后自动连通性测试）"""
     provider_id = _parse_cb_entity_id(callback.data)
     if provider_id is None:
         await callback.answer("参数错误", show_alert=True)
         return
+    parts = (callback.data or "").split(":")
+    auto_test = len(parts) >= 4 and parts[3] == "autotest"
     label, hint = LLM_HUB_INPUT_FIELDS["add_model"]
     await state.clear()
     await state.set_state(AdminPanelInputState.waiting_config_value)
     await state.update_data(
-        config_scope="llm_hub", config_key="add_model", provider_id=provider_id
+        config_scope="llm_hub",
+        config_key="add_model",
+        provider_id=provider_id,
+        auto_test_model=auto_test,
     )
+    next_flag = "notest" if auto_test else "autotest"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
+                    text=f"🔌 保存后自动测连通：{'🟢 开启' if auto_test else '🔴 关闭'}",
+                    callback_data=f"adm:mdladd:{provider_id}:{next_flag}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🔙 返回供应商", callback_data=f"adm:prov:{provider_id}"
                 )
-            ]
+            ],
         ]
     )
     await _edit_panel(
@@ -326,18 +318,23 @@ async def cb_model_test(
     async with session_factory() as session:
         model = await llm_repository.get_model(session, model_id)
         snap = (
-            model.model_key, model.provider.api_key_enc, model.provider.api_base,
-            model.display_name, _render_model_text(model), _build_model_keyboard(model),
+            model.model_key,
+            model.provider.api_key_enc,
+            model.provider.api_base,
+            getattr(model.provider, "protocol", DEFAULT_LLM_PROTOCOL) or DEFAULT_LLM_PROTOCOL,
+            model.display_name,
+            _render_model_text(model),
+            _build_model_keyboard(model),
         ) if (model and model.provider) else None
     if not snap:
         await callback.answer("模型或供应商不存在", show_alert=True)
         return
-    model_key, key_enc, api_base, disp_name, base_text, kb = snap
+    model_key, key_enc, api_base, protocol, disp_name, base_text, kb = snap
     await callback.answer()
     await _edit_panel(callback, f"⏳ 正在测试连通性…\n\n{base_text}", kb, is_html=True)
     try:
         api_key = decrypt_api_key(key_enc)
-        await test_llm_triple(model_key, api_key, api_base, disp_name)
+        await test_llm_triple(model_key, api_key, api_base, disp_name, protocol=protocol)
         await _edit_panel(callback, f"✅ 连通性测试通过！\n\n{base_text}", kb, is_html=True)
     except (LLMConfigError, LLMConfigValidationError) as exc:
         await _edit_panel(callback, f"❌ {html.escape(str(exc))}\n\n{base_text}", kb, is_html=True)

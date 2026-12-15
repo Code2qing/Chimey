@@ -50,9 +50,10 @@ def _build_presets_list_keyboard(
     rows.append(
         [
             InlineKeyboardButton(text="➕ 添加预设人设", callback_data="adm:persona:add"),
-            InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root"),
+            InlineKeyboardButton(text="📥 一键导入示例人设", callback_data="adm:persona:import_tpl"),
         ]
     )
+    rows.append([InlineKeyboardButton(text="🔙 返回控制台", callback_data="adm:root")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

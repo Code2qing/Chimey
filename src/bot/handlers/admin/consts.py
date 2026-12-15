@@ -81,6 +81,10 @@ LLM_SLOT_LABELS: dict[str, str] = {
 
 # 供应商与模型管理面板的文本输入提示：键名 -> (显示名, 输入提示)
 LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
+    "add_provider_preset": (
+        "按预设新增模型供应商",
+        "请直接发送 API Key（或第 1 行自定义名称、第 2 行 API Key，发送后原消息将自动撤回）：",
+    ),
     "add_provider": (
         "新增模型供应商",
         "请按 <b>3 行</b> 发送供应商信息（包含 Key，发送后本条消息将自动删除）：\n"
@@ -94,7 +98,7 @@ LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "edit_provider_base": (
         "修改 API Base",
-        "请输入兼容 OpenAI 协议的接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头）：",
+        "请输入对应协议的接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头）：",
     ),
     "edit_provider_key": (
         "更换 API Key",
@@ -102,8 +106,15 @@ LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "add_model": (
         "新增模型",
-        "请输入模型标识 <code>model_key</code>（如 <code>deepseek-chat</code>），\n"
-        "或用 <code>|</code> 同时指定显示名称：<code>deepseek-chat | DeepSeek-V3</code>",
+        "直接输入厂商原生模型 ID <code>model_key</code>（无需 <code>openai/</code> 前缀）：\n"
+        "• 基础格式：<code>deepseek-ai/DeepSeek-V3</code> 或 <code>deepseek-chat | DeepSeek-V3</code>\n"
+        "• 可选一步附带能力与单价：\n"
+        "  <code>model_key | 显示名 | vision,reasoning | 输入价,缓存价,输出价</code>\n"
+        "  （例：<code>gpt-4.1 | GPT-4.1 | vision | 2000,500,8000</code>）",
+    ),
+    "edit_model_key": (
+        "修改调用标识 (model_key)",
+        "请输入新的厂商原生模型 ID（如 <code>deepseek-ai/DeepSeek-V3</code>、<code>claude-sonnet-4-5</code>）：",
     ),
     "edit_model_name": (
         "修改模型显示名称",

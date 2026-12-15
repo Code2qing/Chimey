@@ -67,7 +67,7 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         key="retrieval",
         title="🧠 向量与检索",
         short_label="🧠 向量与检索",
-        description="Embedding 向量模型凭据与 Rerank 精排开关及接口",
+        description="Embedding 向量开关/凭据/时间窗口与 Rerank 精排接口",
     ),
     "web_search": ConfigCategoryMeta(
         key="web_search",
@@ -109,7 +109,7 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         key="pipeline",
         title="🔧 流水线运维",
         short_label="🔧 流水线运维",
-        description="Redis Stream 保留天数、Pending 巡检与切片时间窗口",
+        description="Redis Stream 保留天数、Pending 巡检与分块截断上限",
     ),
 }
 
@@ -140,12 +140,20 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
     ),
     # 🧠 向量与检索
     ConfigSpec(
+        key="embedding_enabled",
+        category="retrieval",
+        label="Embedding 向量开关",
+        value_type="bool",
+        default=False,
+        hint="开启后混合检索将启用向量语义召回，后台按从新到旧限速补齐窗口内分块的向量；关闭时仍保留全量纯文本分块与 BM25 检索",
+    ),
+    ConfigSpec(
         key="embedding_model",
         category="retrieval",
         label="Embedding 模型",
         value_type="optional_str",
         default=None,
-        hint="请输入向量模型标识（如 <code>openai/@cf/qwen/qwen3-embedding-0.6b</code>，向量维度需为 1024），发送 <code>-</code> 清空",
+        hint="请输入厂商原生向量模型 ID（如 <code>@cf/qwen/qwen3-embedding-0.6b</code>、<code>BAAI/bge-m3</code>，无需加 <code>openai/</code> 前缀），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="embedding_api_base",
@@ -153,7 +161,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         label="Embedding API Base",
         value_type="optional_url",
         default=None,
-        hint="请输入 Embedding 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头，如 Cloudflare Workers AI 兼容地址），发送 <code>-</code> 清空",
+        hint="请输入 OpenAI 兼容 Embedding 地址（如 <code>https://api.siliconflow.cn/v1</code> 或使用「🧭 Embedding 向导」自动拼装），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="embedding_api_key",
@@ -175,6 +183,17 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         hint="请输入检索 Query 前缀指令（默认为空；使用 Qwen3-Embedding 等非对称模型可填 <code>Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\\nQuery: </code>，发送 <code>-</code> 清空）",
     ),
     ConfigSpec(
+        key="embedding_recent_days",
+        category="retrieval",
+        label="向量化最近天数窗口",
+        value_type="optional_int",
+        default=90,
+        unit="天",
+        min_val=1,
+        max_val=3650,
+        hint="请输入后台 EmbeddingWorker 仅向量化最近 N 天内的分块（1 ~ 3650 整数，默认 90），发送 <code>-</code> 设为全量历史",
+    ),
+    ConfigSpec(
         key="rerank_enabled",
         category="retrieval",
         label="Rerank 精排开关",
@@ -188,7 +207,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         label="Rerank 模型",
         value_type="optional_str",
         default=None,
-        hint="请输入精排模型标识（如 <code>@cf/baai/bge-reranker-base</code> 或 <code>siliconflow/BAAI/bge-reranker-v2-m3</code>），发送 <code>-</code> 清空",
+        hint="请输入精排模型原生 ID（如 <code>@cf/baai/bge-reranker-base</code>、<code>BAAI/bge-reranker-v2-m3</code>），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="rerank_api_base",
@@ -196,7 +215,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         label="Rerank API Base",
         value_type="optional_url",
         default=None,
-        hint="请输入 Rerank 接口地址（必须以 <code>http://</code> 或 <code>https://</code> 开头），发送 <code>-</code> 清空",
+        hint="请输入 Rerank 接口地址（支持填写基础地址或完整 <code>/rerank</code> 端点，也可使用「🧭 Rerank 向导」），发送 <code>-</code> 清空",
     ),
     ConfigSpec(
         key="rerank_api_key",
@@ -458,17 +477,6 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         min_val=1.0,
         max_val=86400.0,
         hint="请输入 IngestionWorker 定期重捞 pending 的间隔秒数（1 ~ 86400，默认 60）",
-    ),
-    ConfigSpec(
-        key="chunker_recent_days",
-        category="pipeline",
-        label="切片最近天数窗口",
-        value_type="optional_int",
-        default=None,
-        unit="天",
-        min_val=1,
-        max_val=3650,
-        hint="请输入 ChunkerWorker 仅处理最近 N 天消息（1 ~ 3650 整数），发送 <code>-</code> 处理全量历史",
     ),
     ConfigSpec(
         key="chunker_single_message_max_length",
