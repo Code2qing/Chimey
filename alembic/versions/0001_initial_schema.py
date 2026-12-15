@@ -264,6 +264,12 @@ def _create_message_and_chunk_tables() -> None:
     op.create_index("idx_messages_chat_user_id", "messages", ["chat_id", "user_id"])
     op.create_index("idx_messages_reply", "messages", ["chat_id", "reply_to_message_id"])
     op.create_index("idx_messages_media_type", "messages", ["chat_id", "media_type"])
+    op.create_index(
+        "idx_messages_unchunked_chat_created",
+        "messages",
+        ["chat_id", "created_at"],
+        postgresql_where=sa.text("chunked IS FALSE"),
+    )
     op.execute(
         f"CREATE INDEX IF NOT EXISTS {BIGM_MESSAGES_INDEX_NAME} "
         "ON messages USING gin (chat_id, lower(text) gin_bigm_ops);"
@@ -299,6 +305,12 @@ def _create_message_and_chunk_tables() -> None:
         postgresql_ops={"embedding": "vector_cosine_ops"},
     )
     op.create_index("idx_chunks_chat_time", "dialogue_chunks", ["chat_id", "start_time", "end_time"])
+    op.create_index(
+        "idx_chunks_unembedded_end_time",
+        "dialogue_chunks",
+        [sa.text("end_time DESC"), sa.text("id DESC")],
+        postgresql_where=sa.text("embedding IS NULL"),
+    )
     op.create_index("idx_chunks_participants_gin", "dialogue_chunks", ["participant_user_ids"], postgresql_using="gin")
     op.execute(
         f"CREATE INDEX IF NOT EXISTS {BM25_CHUNKS_INDEX_NAME} "
