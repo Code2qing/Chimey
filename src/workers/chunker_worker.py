@@ -30,6 +30,7 @@ MAX_SINGLE_MESSAGE_LENGTH = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 SILENCE_TRIGGER_SECONDS = 300  # 5 分钟
 SILENCE_MIN_MESSAGES = 8       # 静默期最少 8 条
 CAPACITY_TRIGGER_COUNT = 25    # 容量上限强制分块
+STATS_LOOKAHEAD_LIMIT = 30     # 有界倒序探测上限，避免数百万积压全群 COUNT(*)
 
 
 class ChunkerWorker:
@@ -112,13 +113,15 @@ class ChunkerWorker:
     async def _fetch_chunk_candidates(self, chat_id: int) -> tuple[list, str, str] | None:
         """短只读会话：检查触发条件并拉取待分块消息与群时区。"""
         async with self.session_factory() as session:
-            count, latest_msg_time = await self.message_repo.get_unchunked_stats(session, chat_id)
+            count, latest_msg_time = await self.message_repo.get_unchunked_stats(
+                session, chat_id, max_count=STATS_LOOKAHEAD_LIMIT
+            )
             trigger_label = self._evaluate_trigger(count, latest_msg_time)
             if not trigger_label:
                 return None
 
             messages = await self.message_repo.get_unchunked_batch(
-                session, chat_id, limit=min(count, 30)
+                session, chat_id, limit=min(count, STATS_LOOKAHEAD_LIMIT)
             )
             if not messages:
                 return None
