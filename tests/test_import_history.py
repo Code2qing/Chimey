@@ -274,8 +274,29 @@ async def test_import_with_start_time_filter(tmp_path):
         call_args, call_kwargs = mock_msg_repo.get_unchunked_stats.call_args
         assert call_args[1] == -10055667788
         assert call_kwargs["start_time"] == cutoff
+        assert call_kwargs["max_count"] == 1
         assert mock_chunk_repo.create_chunk.call_count == 1
         created_chunk_call = mock_chunk_repo.create_chunk.call_args
         # 应该只切片了 2026 年以后的新消息，老消息被过滤
         assert "New message" in created_chunk_call.kwargs["raw_content"]
         assert "Old message" not in created_chunk_call.kwargs["raw_content"]
+
+
+@pytest.mark.asyncio
+async def test_run_chunking_from_db_uses_bounded_stats_when_max_chunks_set():
+    """指定 --max-chunks 时，run_chunking_from_db 应传入 max_count=max_chunks*chunk_size 避免全群 COUNT。"""
+    from unittest.mock import AsyncMock, patch
+
+    from scripts.import_history_json import run_chunking_from_db
+
+    mock_msg_repo = AsyncMock()
+    mock_msg_repo.get_unchunked_stats.return_value = (0, None)
+    with patch("scripts.import_history_json.message_repo", mock_msg_repo):
+        res = await run_chunking_from_db(
+            chat_id=-100123,
+            batch_chunk_size=25,
+            max_chunks=4,
+        )
+    assert res == 0
+    assert mock_msg_repo.get_unchunked_stats.call_args.kwargs["max_count"] == 100
+    assert await run_chunking_from_db(chat_id=-100123, batch_chunk_size=25, max_chunks=0) == 0
