@@ -1,14 +1,19 @@
+from __future__ import annotations
+
 import json
 import re
+from typing import TYPE_CHECKING
 
 import redis.asyncio as aioredis
-from telethon import TelegramClient, events
 
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import is_chat_active
 from src.config import settings
 from src.services.global_config import get_global_config
 from src.utils.stream import retention_minid
+
+if TYPE_CHECKING:
+    from telethon import TelegramClient
 
 _ASK_CMD_RE = re.compile(r"^/ask(?:\s|$|@)", flags=re.IGNORECASE)
 
@@ -44,6 +49,8 @@ class TelethonUserbotListener:
         if client:
             self.client = client
         elif settings.TELETHON_API_ID and settings.TELETHON_API_HASH:
+            from telethon import TelegramClient
+
             self.client = TelegramClient(
                 settings.TELETHON_SESSION,
                 settings.TELETHON_API_ID,
@@ -56,6 +63,8 @@ class TelethonUserbotListener:
         if not self.client:
             print("[Userbot Warning] Telethon client is not configured, skipping userbot start.")
             return
+
+        from telethon import events
 
         await self.client.start(phone=settings.TELETHON_PHONE)
         print("[Userbot] Telethon MTProto listener started successfully.")
