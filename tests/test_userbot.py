@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -106,3 +108,20 @@ async def test_userbot_listener_routing(fake_redis):
     assert len(fake_redis.streams["tg:stream:messages"]) == 2
     _, ask_fields = fake_redis.streams["tg:stream:messages"][1]
     assert ask_fields["is_invocation"] == "1"
+
+
+def test_telethon_lazy_import():
+    """导入 src.main 与 src.userbot.listener 时不应提前加载 telethon。"""
+    code = (
+        "import sys; "
+        "import src.main; "
+        "import src.userbot; "
+        "assert 'telethon' not in sys.modules, 'telethon should be lazily imported'"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

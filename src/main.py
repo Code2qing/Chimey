@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from src.bot.dispatcher import create_dispatcher
 from src.bot.manager import bot_manager
@@ -17,11 +19,13 @@ from src.db.session import (
 from src.services.global_config import global_config_store
 from src.services.llm import close_llm_http_clients
 from src.services.llm_config import check_encryption_key
-from src.userbot.listener import TelethonUserbotListener
 from src.workers.chunker_worker import ChunkerWorker
 from src.workers.embedding_worker import EmbeddingWorker
 from src.workers.ingestion_worker import StreamIngestionWorker
 from src.workers.proactive_worker import ProactiveWorker
+
+if TYPE_CHECKING:
+    from src.userbot.listener import TelethonUserbotListener
 
 logging.basicConfig(
     level=logging.INFO,
@@ -89,6 +93,8 @@ async def _start_background_services(
     userbot_listener = None
     if settings.TELETHON_ENABLED:
         try:
+            from src.userbot.listener import TelethonUserbotListener
+
             userbot_listener = TelethonUserbotListener(
                 redis_client=redis_client,
                 stream_key=settings.REDIS_STREAM_KEY,
