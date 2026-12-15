@@ -62,6 +62,47 @@ async def _send_html_panel(message: Message, text: str, kb) -> None:
     await _send_panel_message(message.bot, message.chat.id, text, reply_markup=kb, is_html=True)
 
 
+async def _handle_add_provider_preset(
+    message: Message, state: FSMContext, sf: SessionFactory, repo: TTSRepository, data: dict
+) -> None:
+    await _delete_secret_safe(message)
+    lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
+    if not lines:
+        await _reply_error(message, "请输入 API Key")
+        return
+    if len(lines) == 1:
+        name = str(data.get("preset_name") or "").strip()
+        api_key = lines[0]
+    else:
+        name, api_key = lines[0], lines[1]
+    api_base = str(data.get("preset_api_base") or "").strip()
+    protocol = str(data.get("preset_protocol") or "openai_compat").strip()
+    extra_headers = data.get("preset_extra_headers") or {}
+    try:
+        validate_tts_provider_fields(name, api_base, api_key)
+        key_enc = encrypt_api_key(api_key)
+    except (TTSValidationError, LLMConfigValidationError) as exc:
+        await _reply_error(message, str(exc))
+        return
+    try:
+        async with sf.begin() as session:
+            prov = await repo.create_provider(
+                session, name, api_base, key_enc, protocol=protocol, extra_headers=extra_headers
+            )
+    except IntegrityError:
+        await _reply_error(message, f"供应商 {name} 已存在")
+        return
+    await state.clear()
+    async with sf() as session:
+        fresh = await repo.get_provider(session, prov.id)
+        if fresh is not None:
+            await _send_html_panel(
+                message,
+                f"✅ TTS 供应商 <b>{html.escape(fresh.name)}</b> 已创建！（可点击下方「📥 导入示例音色」快速添加音色）\n\n{_render_tts_provider_text(fresh)}",
+                _build_tts_provider_keyboard(fresh),
+            )
+
+
 async def _handle_add_provider(
     message: Message, state: FSMContext, sf: SessionFactory, repo: TTSRepository
 ) -> None:
@@ -306,6 +347,9 @@ async def handle_tts_text_input(
     entity_id = data.get("entity_id")
     chat_id = data.get("chat_id")
 
+    if action == "add_provider_preset":
+        await _handle_add_provider_preset(message, state, session_factory, tts_repository, data)
+        return
     if action == "add_provider":
         await _handle_add_provider(message, state, session_factory, tts_repository)
         return

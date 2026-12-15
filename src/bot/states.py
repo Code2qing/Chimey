@@ -39,3 +39,9 @@ class AdminGlobalConfigInputState(StatesGroup):
     """管理员全局运行期配置项的 FSM 文本输入状态"""
 
     waiting_value = State()
+
+
+class AdminRetrievalWizardState(StatesGroup):
+    """管理员 Embedding / Rerank 厂商快速接入向导的 FSM 输入状态"""
+
+    waiting_credentials = State()

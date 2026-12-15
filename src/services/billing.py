@@ -43,7 +43,7 @@ class LLMCallUsage:
 
 
 def extract_token_usage(response: Any) -> tuple[int, int, int]:
-    """从 LiteLLM 响应对象中安全提取 (prompt_tokens, cached_tokens, completion_tokens)"""
+    """从统一 LLMResponse 响应对象中安全提取 (prompt_tokens, cached_tokens, completion_tokens)"""
     usage = getattr(response, "usage", None)
     if not usage:
         return 0, 0, 0
@@ -94,7 +94,7 @@ def build_call_usage(
     model_fallback: str = "unknown",
     scene: str = "agent_chat",
 ) -> LLMCallUsage:
-    """从 LiteLLM 响应与定价构建单次调用的结算对象"""
+    """从统一 LLMResponse 响应与定价构建单次调用的结算对象"""
     prompt, cached, comp = extract_token_usage(response)
     cost = calculate_credits(prompt, cached, comp, pricing)
     return LLMCallUsage(

@@ -150,9 +150,11 @@ def test_mask_api_key():
 
 
 def test_normalize_model_name():
-    assert normalize_model_name("deepseek-chat", "https://api.deepseek.com/v1") == "openai/deepseek-chat"
-    assert normalize_model_name("gemini-2.0-flash", None) == "gemini/gemini-2.0-flash"
-    assert normalize_model_name("claude-4-sonnet", None) == "anthropic/claude-4-sonnet"
+    """验证原生协议模式下保留厂商原生模型 ID，不再强制拼接 openai/ / gemini/ / anthropic/ 前缀。"""
+    assert normalize_model_name("  deepseek-chat ", "https://api.deepseek.com/v1") == "deepseek-chat"
+    assert normalize_model_name("@cf/qwen/qwen3-embedding-0.6b", "https://api.cloudflare.com/v1") == "@cf/qwen/qwen3-embedding-0.6b"
+    assert normalize_model_name("gemini-2.0-flash", None) == "gemini-2.0-flash"
+    assert normalize_model_name("claude-4-sonnet", None) == "claude-4-sonnet"
 
 
 # ---------- 2. Token 积分换算与缓存价格区分 ----------
@@ -273,14 +275,14 @@ async def test_resolve_inherits_global_when_chat_not_configured(enc_key):
 
     cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
     assert cfg.is_custom is False
-    assert cfg.model == "openai/deepseek-chat"
+    assert cfg.model == "deepseek-chat"
     assert cfg.reasoning_effort == "medium"
     assert cfg.pricing.input_price_per_m == 1500.0
     assert cfg.vision is not None
     assert cfg.vision.mode == "adapter"
     assert cfg.vision.model == "Qwen/Qwen2.5-VL-72B"
     # 打分模型未单独指定，自动回退至主模型
-    assert cfg.scorer.model == "openai/deepseek-chat"
+    assert cfg.scorer.model == "deepseek-chat"
 
 
 @pytest.mark.asyncio
@@ -311,7 +313,7 @@ async def test_resolve_per_chat_override_and_direct_vision(enc_key):
 
     cfg = await resolve_chat_llm_config(AsyncMock(), -100123, repo)
     assert cfg.is_custom is True
-    assert cfg.model == "openai/gpt-5"
+    assert cfg.model == "gpt-5"
     assert cfg.reasoning_effort is None
     assert cfg.supports_vision is True
     # 主模型原生支持多模态且未配独立视觉转写模型 -> direct
@@ -630,7 +632,7 @@ async def test_admin_model_edit_price_and_connectivity_test(enc_key):
 
     # 测试连通性测试按钮
     cb_test = _make_cb("adm:mdltest:10")
-    with patch("litellm.acompletion", new=AsyncMock()):
+    with patch("src.services.llm_config.llm_test_connection", new=AsyncMock()):
         await cb_model_test(cb_test, FakeSessionFactory(), llm_repository=repo)
     last_text = cb_test.message.edit_text.call_args.args[0]
     assert "连通性测试通过" in last_text
@@ -751,7 +753,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     1. 按群自定义模型抛出 AuthenticationError 时直接提示本群 Key 失效，不回退；
     2. 账本写入 DB 抛异常时回滚并兜底发出正常回复，绝不吞掉已生成的回答。
     """
-    import litellm
+    from src.services.llm import LLMAuthError
 
     message = MagicMock()
     message.chat.type = "supergroup"
@@ -776,7 +778,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     prov = _make_provider()
     chat_main = _make_model(mid=5, provider=prov)
     chat_cfg = ChatLLMConfig(chat_id=-100123456789, main_model_id=5)
-    chat_cfg.main_model = chat_cfg_main = chat_main
+    chat_cfg.main_model = chat_main
     chat_cfg.vision_model = None
     chat_cfg.scorer_model = None
 
@@ -804,9 +806,7 @@ async def test_custom_chat_auth_error_does_not_fallback_and_settlement_db_error_
     )
 
     # 1. 验证按群 Key 失效时直接给群内发友好报错
-    auth_err = litellm.AuthenticationError(
-        message="invalid key", llm_provider="openai", model=chat_cfg_main.model_key
-    )
+    auth_err = LLMAuthError("invalid key")
 
     with (
         patch(
@@ -944,7 +944,7 @@ async def test_scorer_retains_usage_on_json_parse_failure():
         prompt_tokens_details=MagicMock(cached_tokens=0),
     )
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=bad_resp)):
+    with patch("src.services.proactive.scorer.llm_complete", new=AsyncMock(return_value=bad_resp)):
         decision = await scorer.evaluate(
             chat_title="Test",
             timezone_str="Asia/Shanghai",
@@ -960,75 +960,16 @@ async def test_scorer_retains_usage_on_json_parse_failure():
     assert pytest.approx(decision.usage.credits_cost) == 1.2
 
 
-def test_migration_0011_legacy_configs_conversion():
-    """S1 回归：验证 0011 迁移的 _migrate_legacy_configs 能将旧表配置按 (base, key_enc) 去重迁移"""
-    import importlib.util
+def test_squashed_initial_migration_has_protocol_and_nullable_embedding():
+    """验证合并后的单一初始化迁移 0001 包含 llm_providers.protocol 与可空 dialogue_chunks.embedding。"""
+    from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location(
-        "mig_0011", "alembic/versions/0011_llm_provider_and_usage.py"
-    )
-    mig = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mig)
-
-    legacy_rows = [
-        {
-            "chat_id": -100111,
-            "model": "openai/deepseek-chat",
-            "api_key_enc": "enc-key-1",
-            "api_base": "https://api.deepseek.com/v1",
-            "reasoning_effort": "low",
-            "vision_mode": "adapter",
-            "vision_model": "Qwen/Qwen2.5-VL-72B",
-            "vision_api_key_enc": "enc-key-2",
-            "vision_api_base": "https://api.siliconflow.cn/v1",
-            "scorer_model": None,
-            "scorer_api_key_enc": None,
-            "scorer_api_base": None,
-            "scorer_reasoning_effort": None,
-        },
-        {
-            "chat_id": -100222,
-            "model": "openai/deepseek-chat",
-            "api_key_enc": "enc-key-1",
-            "api_base": "https://api.deepseek.com/v1",
-            "reasoning_effort": None,
-            "vision_mode": None,
-            "vision_model": None,
-            "vision_api_key_enc": None,
-            "vision_api_base": None,
-            "scorer_model": None,
-            "scorer_api_key_enc": None,
-            "scorer_api_base": None,
-            "scorer_reasoning_effort": None,
-        },
-    ]
-
-    executed_sqls: list[tuple[str, dict | None]] = []
-    seq = {"id": 0}
-
-    def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        executed_sqls.append((sql, params))
-        res = MagicMock()
-        if "SELECT chat_id" in sql:
-            res.mappings.return_value.all.return_value = legacy_rows
-        elif "RETURNING id" in sql:
-            seq["id"] += 1
-            res.scalar_one.return_value = seq["id"]
-        return res
-
-    mock_conn = MagicMock()
-    mock_conn.execute.side_effect = fake_execute
-
-    mig._migrate_legacy_configs(mock_conn)
-
-    # 两个群共享同一套 DeepSeek (base, key_enc)，加上 1 个 SiliconFlow 视觉 -> 只插入 2 个供应商、2 个模型、2 条群绑定
-    prov_inserts = [s for s, _ in executed_sqls if "INSERT INTO llm_providers" in s]
-    mdl_inserts = [s for s, _ in executed_sqls if "INSERT INTO llm_models" in s]
-    cfg_inserts = [s for s, _ in executed_sqls if "INSERT INTO chat_llm_configs" in s]
-    assert len(prov_inserts) == 2
-    assert len(mdl_inserts) == 2
-    assert len(cfg_inserts) == 2
+    versions = sorted((Path("alembic/versions")).glob("*.py"))
+    assert [v.name for v in versions] == ["0001_initial_schema.py"]
+    content = versions[0].read_text(encoding="utf-8")
+    assert '"protocol"' in content
+    assert "Vector(settings.EMBEDDING_DIMENSIONS), nullable=True" in content
+    assert "pg_trgm" not in content
 
 
 def test_llm_types_fail_fast_on_empty_model_and_effective_scorer():
@@ -1051,9 +992,9 @@ def test_llm_types_fail_fast_on_empty_model_and_effective_scorer():
         api_key="sk-g",
         reasoning_effort="low",
     )
-    assert cfg.model == "gemini/gemini-2.5-flash"
+    assert cfg.model == "gemini-2.5-flash"
     eff = cfg.effective_scorer
-    assert eff.model == "gemini/gemini-2.5-flash"
+    assert eff.model == "gemini-2.5-flash"
     assert eff.reasoning_effort == "low"
     assert eff.is_custom is False
 
@@ -1129,8 +1070,8 @@ async def test_handle_agent_chat_routes_distinct_per_chat_configs(fake_redis, en
     assert mock_run_agent.await_count == 2
     cfg1 = mock_run_agent.call_args_list[0].kwargs["llm_config"]
     cfg2 = mock_run_agent.call_args_list[1].kwargs["llm_config"]
-    assert cfg1.model == "openai/deepseek-chat" and cfg1.is_custom is False
-    assert cfg2.model == "openai/deepseek-reasoner" and cfg2.is_custom is True and cfg2.reasoning_effort == "high"
+    assert cfg1.model == "deepseek-chat" and cfg1.is_custom is False
+    assert cfg2.model == "deepseek-reasoner" and cfg2.is_custom is True and cfg2.reasoning_effort == "high"
 
 
 @pytest.mark.asyncio

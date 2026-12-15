@@ -1,0 +1,57 @@
+"""原生 httpx 多协议 LLM 客户端统一对外导出。"""
+
+from src.services.llm.base import BaseLLMProtocol
+from src.services.llm.errors import (
+    LLMAuthError,
+    LLMError,
+    LLMRateLimitError,
+    LLMRequestError,
+)
+from src.services.llm.factory import (
+    close_llm_http_clients,
+    get_llm_protocol,
+    get_shared_http_client,
+    llm_complete,
+    llm_list_models,
+    llm_test_connection,
+)
+from src.services.llm.types import (
+    DEFAULT_LLM_PROTOCOL,
+    LLM_PROTOCOL_LABELS,
+    SUPPORTED_LLM_PROTOCOLS,
+    LLMChoice,
+    LLMCompletionRequest,
+    LLMMessage,
+    LLMResponse,
+    LLMToolCall,
+    LLMUsage,
+    RemoteModelInfo,
+    ToolCallFunction,
+    normalize_llm_protocol,
+)
+
+__all__ = [
+    "DEFAULT_LLM_PROTOCOL",
+    "LLM_PROTOCOL_LABELS",
+    "SUPPORTED_LLM_PROTOCOLS",
+    "BaseLLMProtocol",
+    "LLMAuthError",
+    "LLMChoice",
+    "LLMCompletionRequest",
+    "LLMError",
+    "LLMMessage",
+    "LLMRateLimitError",
+    "LLMRequestError",
+    "LLMResponse",
+    "LLMToolCall",
+    "LLMUsage",
+    "RemoteModelInfo",
+    "ToolCallFunction",
+    "close_llm_http_clients",
+    "get_llm_protocol",
+    "get_shared_http_client",
+    "llm_complete",
+    "llm_list_models",
+    "llm_test_connection",
+    "normalize_llm_protocol",
+]

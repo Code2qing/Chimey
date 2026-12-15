@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
 from src.services.global_config import get_global_config
+from src.services.llm import DEFAULT_LLM_PROTOCOL, LLM_PROTOCOL_LABELS
 from src.services.llm_config import LLMConfigError, decrypt_api_key, mask_api_key
 
 from .utils import _build_pagination_row, _paginate_items
@@ -109,8 +110,11 @@ def _render_provider_text(provider: LLMProvider) -> str:
     except LLMConfigError:
         key_mask = "⚠️ 解密失败（请重新设置）"
     models = provider.models or []
+    proto = getattr(provider, "protocol", DEFAULT_LLM_PROTOCOL) or DEFAULT_LLM_PROTOCOL
+    proto_label = LLM_PROTOCOL_LABELS.get(proto, proto)
     lines = [
         f"🏢 <b>供应商：{html.escape(provider.name or '')}</b>\n",
+        f"- <b>接入协议</b>：<code>{html.escape(proto)}</code>（{html.escape(proto_label)}）",
         f"- <b>API Base</b>：<code>{html.escape(provider.api_base or '')}</code>",
         f"- <b>API Key</b>：<code>{html.escape(key_mask)}</code>",
         f"- <b>旗下模型数</b>：<code>{len(models)}</code> 个\n",
@@ -147,32 +151,39 @@ def _build_provider_keyboard(provider: LLMProvider) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton(
-                    text="➕ 新增模型", callback_data=f"adm:mdladd:{pid}"
-                )
+                    text="📡 拉取模型列表", callback_data=f"adm:provmodels:{pid}:0"
+                ),
+                InlineKeyboardButton(
+                    text="➕ 手动新增模型", callback_data=f"adm:mdladd:{pid}"
+                ),
             ],
             [
+                InlineKeyboardButton(
+                    text="🔄 切换协议",
+                    callback_data=f"adm:provproto:{pid}",
+                ),
                 InlineKeyboardButton(
                     text="✏️ 修改名称",
                     callback_data=f"adm:provedit:{pid}:edit_provider_name",
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     text="🌐 修改 Base",
                     callback_data=f"adm:provedit:{pid}:edit_provider_base",
                 ),
-            ],
-            [
                 InlineKeyboardButton(
                     text="🔑 更换 API Key",
                     callback_data=f"adm:provedit:{pid}:edit_provider_key",
                 ),
-                InlineKeyboardButton(
-                    text="🗑️ 删除供应商", callback_data=f"adm:provdel:{pid}"
-                ),
             ],
             [
                 InlineKeyboardButton(
+                    text="🗑️ 删除供应商", callback_data=f"adm:provdel:{pid}"
+                ),
+                InlineKeyboardButton(
                     text="🔙 返回模型与供应商", callback_data="adm:llmhub"
-                )
+                ),
             ],
         ]
     )
@@ -241,17 +252,21 @@ def _build_model_keyboard(model: LLMModel) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="🔌 连通性测试", callback_data=f"adm:mdltest:{mid}"
+                    text="🔧 修改 model_key",
+                    callback_data=f"adm:mdledit:{mid}:edit_model_key",
                 ),
                 InlineKeyboardButton(
-                    text="🗑️ 删除模型", callback_data=f"adm:mdldel:{mid}"
+                    text="🔌 连通性测试", callback_data=f"adm:mdltest:{mid}"
                 ),
             ],
             [
                 InlineKeyboardButton(
+                    text="🗑️ 删除模型", callback_data=f"adm:mdldel:{mid}"
+                ),
+                InlineKeyboardButton(
                     text="🔙 返回供应商",
                     callback_data=f"adm:prov:{model.provider_id}",
-                )
+                ),
             ],
         ]
     )

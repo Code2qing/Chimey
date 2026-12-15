@@ -91,7 +91,9 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
 
 @pytest.mark.asyncio
 async def test_chunker_worker_separates_read_embedding_write_sessions():
-    """验证 ChunkerWorker 严格按 读库关闭 -> Embedding HTTP -> 写库事务 执行。"""
+    """验证 ChunkerWorker 读写分离，且 EmbeddingWorker 严格按 读库关闭 -> Embedding HTTP -> 写库事务 执行。"""
+    from src.workers.embedding_worker import EmbeddingWorker
+
     timeline: list[str] = []
     msg = MagicMock(id=1, message_id=10, user_id=7, full_name="U", username="u", text="hello", reply_to_message_id=None, created_at=datetime(2026, 1, 1, tzinfo=UTC))
 
@@ -103,14 +105,34 @@ async def test_chunker_worker_separates_read_embedding_write_sessions():
     chunk_repo.create_chunk.side_effect = lambda **kw: timeline.append("db:create_chunk")
     chat_repo = AsyncMock()
     chat_repo.get_chat.return_value = MagicMock(timezone="Asia/Shanghai")
-    embed_svc = AsyncMock()
-    embed_svc.get_embedding.side_effect = lambda txt: timeline.append("embed:http") or [0.5, 0.6]
 
     factory = _TrackedUoWFactory(timeline, AsyncMock())
-    worker = ChunkerWorker(session_factory=factory, embedding_service=embed_svc, message_repo=msg_repo, chunk_repo=chunk_repo, chat_repo=chat_repo)
+    worker = ChunkerWorker(session_factory=factory, message_repo=msg_repo, chunk_repo=chunk_repo, chat_repo=chat_repo)
     assert await worker.process_chat_chunks(-1001) == 1
-    assert timeline.index("read:exit") < timeline.index("embed:http") < timeline.index("write:enter")
+    assert timeline.index("read:exit") < timeline.index("write:enter")
     assert timeline.index("write:commit") < timeline.index("write:exit")
+
+    # EmbeddingWorker UoW：读库关闭 -> 批量 Embedding HTTP -> 写库事务提交
+    embed_timeline: list[str] = []
+    emb_chunk_repo = AsyncMock()
+    emb_chunk_repo.get_unembedded_chunks.side_effect = lambda *a, **kw: embed_timeline.append("db:fetch") or [MagicMock(id=1, raw_content="hello")]
+    emb_chunk_repo.update_chunk_embeddings.side_effect = lambda *a, **kw: embed_timeline.append("db:update") or 1
+    embed_svc = AsyncMock()
+    embed_svc.is_enabled = True
+    embed_svc.is_configured = True
+    embed_svc.get_embeddings.side_effect = lambda texts: embed_timeline.append("embed:http") or [[0.5, 0.6]]
+
+    emb_factory = _TrackedUoWFactory(embed_timeline, AsyncMock())
+    emb_worker = EmbeddingWorker(
+        session_factory=emb_factory,
+        embedding_service=embed_svc,
+        chunk_repo=emb_chunk_repo,
+        batch_size=8,
+        max_batches_per_tick=1,
+    )
+    assert await emb_worker.run_once() == 1
+    assert embed_timeline.index("read:exit") < embed_timeline.index("embed:http") < embed_timeline.index("write:enter")
+    assert embed_timeline.index("write:commit") < embed_timeline.index("write:exit")
 
 
 def test_create_dispatcher_wires_session_factory_without_db_middleware():

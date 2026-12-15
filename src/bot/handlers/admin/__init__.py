@@ -24,6 +24,7 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     proactive,
     flowctl,
     providers,
+    provider_presets,
     llmconfig,
     tts_hub,
     tts_voices,
@@ -33,5 +34,6 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     prompt,
     timezone,
     global_config,
+    retrieval_wizard,
     proxy,
 )

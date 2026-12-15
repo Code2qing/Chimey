@@ -260,7 +260,7 @@ async def test_agent_with_web_search_flow():
         "results": [{"title": "AI新闻", "url": "https://news.com", "snippet": "新闻摘要"}],
     }
     with (
-        patch("litellm.acompletion", side_effect=[first_resp, second_resp]) as mock_acompletion,
+        patch("src.services.agent.llm_complete", side_effect=[first_resp, second_resp]) as mock_acompletion,
         patch(
             "src.services.tools.web_search.executor.WebSearchService.search",
             new=AsyncMock(return_value=mock_search_res),
@@ -278,7 +278,7 @@ async def test_agent_with_web_search_flow():
 
         assert "重大突破" in reply
         # 验证第二轮调用时，传递的消息列表中包含了 <untrusted_web_search_results> 标签
-        second_call_messages = mock_acompletion.call_args_list[1][1]["messages"]
+        second_call_messages = mock_acompletion.call_args_list[1].args[0].messages
         tool_msg = next(m for m in second_call_messages if m.get("role") == "tool")
         assert tool_msg["name"] == "web_search"
         assert "<untrusted_web_search_results>" in tool_msg["content"]

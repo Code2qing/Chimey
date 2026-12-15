@@ -44,7 +44,7 @@ from src.services.global_config_schema import (
 from src.services.llm_types import ResolvedLLMConfig
 from src.services.rerank import execute_rerank_request
 from src.services.search import HybridSearchService
-from src.workers.chunker_worker import ChunkerWorker
+from src.workers.embedding_worker import EmbeddingWorker
 from src.workers.proactive_prompts import PreparedChatConfig, ProactiveTaskMeta
 from src.workers.proactive_worker import ProactiveWorker
 from tests.conftest import FakeSessionFactory
@@ -94,21 +94,23 @@ def test_defaults_for_iterations_embedding_and_rerank():
 
 @pytest.mark.asyncio
 async def test_unconfigured_embedding_and_rerank_guard_and_chunker_skip():
-    """未配置 Embedding/Rerank 时快速失败或静默降级，不发外部请求且 ChunkerWorker 跳过切片。"""
+    """未配置或关闭 Embedding/Rerank 时快速失败或静默降级，不发外部请求且 EmbeddingWorker 跳过补全。"""
     emb = EmbeddingService()
     assert emb.is_configured is False
+    assert emb.is_enabled is False
     assert emb.model == ""
     assert emb.api_base == ""
 
+    mock_http_client = AsyncMock()
     with (
-        patch("litellm.aembedding", new=AsyncMock()) as mock_aembed,
+        patch("src.services.embedding.get_shared_http_client", return_value=mock_http_client),
         pytest.raises(EmbeddingNotConfiguredError),
     ):
         await emb.get_embedding("hello world")
-    mock_aembed.assert_not_awaited()
+    mock_http_client.post.assert_not_awaited()
 
     # 仅配模型未配 Base 仍视为未配置
-    global_config_store.override_for_test(embedding_model="openai/@cf/qwen/qwen3-embedding-0.6b")
+    global_config_store.override_for_test(embedding_model="@cf/qwen/qwen3-embedding-0.6b")
     assert emb.is_configured is False
 
     # 混合检索跳过 Embedding 降级 BM25；Rerank 即使开启但缺 Base/Model 也平滑降级 RRF
@@ -121,30 +123,31 @@ async def test_unconfigured_embedding_and_rerank_guard_and_chunker_skip():
         {"id": 1, "raw_content": "a"},
         {"id": 2, "raw_content": "b"},
     ]
-    with patch("httpx.AsyncClient") as mock_http:
+    with patch("src.services.rerank.get_shared_http_client", return_value=mock_http_client):
         res = await search.finalize_rerank(chat_id=-100, query="q", candidates=candidates, final_limit=1)
         direct = await execute_rerank_request(None, "sk-rk", "@cf/baai/bge-reranker-base", "q", candidates, top_n=1)
     assert res == [candidates[0]]
     assert direct == [candidates[0]]
-    mock_http.assert_not_called()
+    mock_http_client.post.assert_not_awaited()
 
-    # ChunkerWorker 在未配置 Embedding 时直接跳过，不查库也不标记消息已分块
-    msg_repo = AsyncMock()
-    chunker = ChunkerWorker(
+    # EmbeddingWorker 在未开启或未配置时直接跳过，不查库也不调用上游
+    chunk_repo = AsyncMock()
+    embedder = EmbeddingWorker(
         session_factory=FakeSessionFactory(),
         embedding_service=emb,
-        message_repo=msg_repo,
+        chunk_repo=chunk_repo,
     )
-    assert await chunker.run_once() == 0
-    assert await chunker.process_chat_chunks(-100) == 0
-    msg_repo.get_unchunked_chat_ids.assert_not_awaited()
-    msg_repo.get_unchunked_stats.assert_not_awaited()
+    assert await embedder.run_once() == 0
+    chunk_repo.get_unembedded_chunks.assert_not_awaited()
 
-    # 配齐模型与 Base 后恢复就绪
+    # 配齐模型与 Base 后恢复 is_configured，开启总开关后恢复 is_active
     global_config_store.override_for_test(
         embedding_api_base="https://api.cloudflare.com/client/v4/accounts/acc/ai/v1"
     )
     assert emb.is_configured is True
+    assert emb.is_active is False
+    global_config_store.override_for_test(embedding_enabled=True)
+    assert emb.is_active is True
 
 
 @pytest.mark.asyncio
@@ -179,7 +182,7 @@ async def test_agent_service_per_call_max_iterations_override():
     llm_cfg = ResolvedLLMConfig(model="openai/gpt-4o-mini", api_key="k", api_base="https://api.test/v1")
 
     with (
-        patch("litellm.acompletion", completion_mock),
+        patch("src.services.agent.llm_complete", completion_mock),
         patch("src.services.agent.dispatch_tool_call", new=AsyncMock(return_value={"ok": True})),
     ):
         reply = await agent.chat(
@@ -534,9 +537,10 @@ async def test_review_m2_l1_embedding_hot_clear_mid_retry_chunker_state_and_rera
     emb = EmbeddingService(max_retries=3)
     assert emb.is_configured is False
 
-    # M2: 第 1 次失败进入退避时热清空配置，第 2 次重试应立即抛出 EmbeddingNotConfiguredError 且不再调用 litellm
+    # M2: 第 1 次失败进入退避时热清空配置，第 2 次重试应立即抛出 EmbeddingNotConfiguredError 且不再发请求
     global_config_store.override_for_test(
-        embedding_model="openai/@cf/qwen/qwen3-embedding-0.6b",
+        embedding_enabled=True,
+        embedding_model="@cf/qwen/qwen3-embedding-0.6b",
         embedding_api_base="https://api.example.com/v1",
     )
     assert emb.is_configured is True
@@ -545,37 +549,38 @@ async def test_review_m2_l1_embedding_hot_clear_mid_retry_chunker_state_and_rera
         global_config_store.override_for_test(embedding_api_base=None)
         raise RuntimeError("transient network error")
 
-    mock_aembed = AsyncMock(side_effect=_fail_once_then_clear)
+    mock_http_client = AsyncMock()
+    mock_http_client.post.side_effect = _fail_once_then_clear
     with (
-        patch("litellm.aembedding", mock_aembed),
+        patch("src.services.embedding.get_shared_http_client", return_value=mock_http_client),
         patch("src.services.embedding.asyncio.sleep", new=AsyncMock()),
         pytest.raises(EmbeddingNotConfiguredError),
     ):
         await emb.get_embedding("retry test")
-    assert mock_aembed.await_count == 1
+    assert mock_http_client.post.await_count == 1
 
-    # ChunkerWorker 告警状态机：未配置仅首次告警 -> 静默 -> 配齐恢复 -> 再清空后重新告警一次
-    msg_repo = AsyncMock()
-    msg_repo.get_unchunked_chat_ids.return_value = []
-    chunker = ChunkerWorker(
+    # EmbeddingWorker 告警状态机：开关开启但未配齐仅首次告警 -> 静默 -> 配齐恢复 -> 再清空后重新告警一次
+    chunk_repo = AsyncMock()
+    chunk_repo.get_unembedded_chunks.return_value = []
+    embedder = EmbeddingWorker(
         session_factory=FakeSessionFactory(),
         embedding_service=emb,
-        message_repo=msg_repo,
+        chunk_repo=chunk_repo,
     )
-    with caplog.at_level(logging.WARNING, logger="chimey.chunker"):
-        assert await chunker.run_once() == 0
-        assert await chunker.run_once() == 0
-    warn_count_1 = sum("Embedding 模型或 API Base 尚未配置" in r.getMessage() for r in caplog.records)
+    with caplog.at_level(logging.WARNING, logger="chimey.embedder"):
+        assert await embedder.run_once() == 0
+        assert await embedder.run_once() == 0
+    warn_count_1 = sum("尚未填完模型或 API Base" in r.getMessage() for r in caplog.records)
     assert warn_count_1 == 1
 
     global_config_store.override_for_test(embedding_api_base="https://api.example.com/v1")
-    assert await chunker.run_once() == 0
-    msg_repo.get_unchunked_chat_ids.assert_awaited_once()
+    assert await embedder.run_once() == 0
+    chunk_repo.get_unembedded_chunks.assert_awaited_once()
 
     global_config_store.override_for_test(embedding_api_base=None)
-    with caplog.at_level(logging.WARNING, logger="chimey.chunker"):
-        assert await chunker.run_once() == 0
-    warn_count_2 = sum("Embedding 模型或 API Base 尚未配置" in r.getMessage() for r in caplog.records)
+    with caplog.at_level(logging.WARNING, logger="chimey.embedder"):
+        assert await embedder.run_once() == 0
+    warn_count_2 = sum("尚未填完模型或 API Base" in r.getMessage() for r in caplog.records)
     assert warn_count_2 == 2
 
     # L1: 纯空白 rerank_api_base / rerank_api_key / 缺 rerank_model 均安全降级不发 HTTP 请求

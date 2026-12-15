@@ -3,8 +3,6 @@ import logging
 import time
 from typing import Any
 
-import litellm
-
 from src.db.session import SessionFactory, async_session_factory
 from src.services.agent_prompt import (
     build_agent_system_prompt,
@@ -16,6 +14,7 @@ from src.services.agent_types import AgentChatResponse, _UsageAccumulator
 from src.services.billing import LLMCallUsage
 from src.services.global_config import get_global_config
 from src.services.global_config_schema import normalize_chat_max_iterations
+from src.services.llm import LLMCompletionRequest, llm_complete
 from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.services.tools import dispatch_tool_call, get_tools_schema
 from src.services.tts.script import build_tts_prompt_section
@@ -151,25 +150,23 @@ class AgentService:
         ], vision_usage
 
     @staticmethod
-    def _build_completion_kwargs(
+    def _build_completion_request(
         llm_config: ResolvedLLMConfig,
         messages: list[dict[str, Any]],
         active_tools: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        """构造传给 litellm.acompletion 的请求参数字典。"""
-        norm_model = normalize_model_name(llm_config.model, llm_config.api_base)
-        call_kwargs: dict[str, Any] = {
-            "model": norm_model,
-            "messages": messages,
-            "tools": active_tools,
-            "tool_choice": "auto",
-            "api_key": llm_config.api_key or "sk-dummy",
-        }
-        if llm_config.api_base:
-            call_kwargs["api_base"] = llm_config.api_base
-        if llm_config.reasoning_effort:
-            call_kwargs["reasoning_effort"] = llm_config.reasoning_effort
-        return call_kwargs
+    ) -> LLMCompletionRequest:
+        """构造传给原生多协议 LLM 客户端的统一请求对象。"""
+        clean_model = normalize_model_name(llm_config.model)
+        return LLMCompletionRequest(
+            protocol=llm_config.protocol,
+            model=clean_model,
+            messages=messages,
+            api_base=llm_config.api_base or "",
+            api_key=llm_config.api_key or "sk-dummy",
+            tools=active_tools or None,
+            tool_choice="auto" if active_tools else None,
+            reasoning_effort=llm_config.reasoning_effort,
+        )
 
     @staticmethod
     def _parse_tool_args(raw_args: str) -> dict[str, Any]:
@@ -270,8 +267,8 @@ class AgentService:
         label: str,
     ) -> tuple[Any, float]:
         t_start = time.perf_counter()
-        response = await litellm.acompletion(
-            **cls._build_completion_kwargs(llm_config, messages, active_tools)
+        response = await llm_complete(
+            cls._build_completion_request(llm_config, messages, active_tools)
         )
         elapsed = time.perf_counter() - t_start
         tracker.record_completion(response, llm_config, chat_id, label)

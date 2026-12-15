@@ -5,7 +5,6 @@ import html
 import logging
 from typing import Any
 
-import litellm
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -37,6 +36,7 @@ from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
 from src.services.global_config_schema import normalize_chat_max_iterations
+from src.services.llm import LLMAuthError
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
 from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
@@ -252,7 +252,7 @@ async def _handle_proxy_turn_error(
         extract_partial_usage_records(exc),
         llm_repo=llm_repo,
     )
-    if isinstance(exc, litellm.AuthenticationError) and is_custom_llm:
+    if isinstance(exc, LLMAuthError) and is_custom_llm:
         await safe_send_message(
             bot, message.chat.id, "⚠️ 目标群 LLM 配置的 API Key 已失效（无效或欠费），请检查该群的 LLM 配置。",
             reply_to_message_id=message.message_id,

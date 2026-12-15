@@ -92,7 +92,7 @@ async def test_vision_service_describe_image_success_with_usage():
         prompt_tokens_details=MagicMock(cached_tokens=0),
     )
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=mock_resp)) as mock_call:
+    with patch("src.services.vision.llm_complete", new=AsyncMock(return_value=mock_resp)) as mock_call:
         res = await svc.describe_image(
             "data:image/jpeg;base64,abc", vision_config=cfg, user_query="报错是什么？"
         )
@@ -100,7 +100,7 @@ async def test_vision_service_describe_image_success_with_usage():
         assert "<image_content>" in res.content_block
         assert "404 Not Found" in res.content_block
         mock_call.assert_called_once()
-        assert mock_call.call_args.kwargs["timeout"] == 15.0
+        assert mock_call.call_args.args[0].timeout == 15.0
         assert res.usage is not None
         assert res.usage.prompt_tokens == 1000
         assert res.usage.completion_tokens == 200
@@ -119,7 +119,7 @@ async def test_vision_service_retry_success():
 
     # 第 1 次报错，第 2 次成功
     with patch(
-        "litellm.acompletion",
+        "src.services.vision.llm_complete",
         new=AsyncMock(side_effect=[RuntimeError("First timeout"), mock_resp]),
     ) as mock_call:
         res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
@@ -133,7 +133,7 @@ async def test_vision_service_describe_image_error_fallback():
     svc = VisionService()
     cfg = ResolvedVisionConfig(mode="adapter", model="openai/gpt-6-luna", api_key="sk-test")
 
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
+    with patch("src.services.vision.llm_complete", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
         res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
         assert "<image_content>" in res.content_block
         assert "【提示：图片视觉模型解析暂时不可用】" in res.content_block

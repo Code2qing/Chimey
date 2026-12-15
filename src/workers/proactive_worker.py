@@ -4,7 +4,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import litellm
 import redis.asyncio as aioredis
 from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +38,7 @@ from src.services.billing import LLMCallUsage
 from src.services.global_config import get_global_config
 from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.ingestion import push_message_to_stream
+from src.services.llm import LLMAuthError
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
 from src.services.memory import memory_service
 from src.services.persona import resolve_effective_system_prompt
@@ -315,7 +315,7 @@ class ProactiveWorker:
         partial = extract_partial_usage_records(exc)
         if partial:
             await self._log_proactive_usage(parsed.chat_id, parsed.user_id, parsed.message_id, "proactive_chat", partial)
-        if isinstance(exc, litellm.AuthenticationError):
+        if isinstance(exc, LLMAuthError):
             logger.warning("群组 %s %s主动交互跳过（LLM 配置异常）：%s", parsed.chat_id, decision_type, exc)
         else:
             logger.warning("群组 %s %s Agent 生成异常，跳过本轮并退避：%s", parsed.chat_id, decision_type, exc, exc_info=True)

@@ -5,6 +5,7 @@ from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.db.session import get_db_embedding_dimensions
 from src.services.global_config import GlobalConfigStore
 from src.services.global_config_schema import (
     GLOBAL_CONFIG_CATEGORIES,
@@ -109,12 +110,25 @@ def _build_gcfg_root_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _render_gcfg_category_text(category: str, store: GlobalConfigStore) -> str:
+def _render_gcfg_category_text(
+    category: str,
+    store: GlobalConfigStore,
+    *,
+    retrieval_stats: tuple[int, int] | None = None,
+) -> str:
     """渲染指定分类下的全部全局配置项明细（受控 HTML）。"""
     meta = GLOBAL_CONFIG_CATEGORIES[category]
     snap = store.get()
     specs = get_specs_by_category(category)
     lines = [f"<b>{html.escape(meta.title)}</b>\n{html.escape(meta.description)}\n"]
+    if category == "retrieval":
+        db_dim = get_db_embedding_dimensions()
+        lines.append(f"- <b>数据库向量列维度（只读）</b>：<code>{db_dim} 维</code>（由首次部署 <code>EMBEDDING_DIMENSIONS</code> 决定）")
+        if retrieval_stats is not None:
+            embedded_cnt, pending_cnt = retrieval_stats
+            lines.append(
+                f"- <b>向量化进度</b>：已向量化 <code>{embedded_cnt}</code> 块 ｜ 窗口内待补全 <code>{pending_cnt}</code> 块"
+            )
     for spec in specs:
         val = getattr(snap, spec.key)
         disp = html.escape(_format_scalar_value(spec, val, short=False))
@@ -123,7 +137,7 @@ def _render_gcfg_category_text(category: str, store: GlobalConfigStore) -> str:
     if category == "proactive":
         s1_on = "🟢 已开启" if snap.proactive_stage1_systemone_enabled else "🔴 已关闭"
         lines.append(f"- <b>System-One 语义评估</b>：{s1_on}（点击下方入口配置详情）")
-    lines.append("\n点击下方按钮切换开关或修改参数：")
+    lines.append("\n点击下方按钮切换开关、使用向导或微调单项参数：")
     return "\n".join(lines)
 
 
@@ -132,8 +146,26 @@ def _build_gcfg_category_keyboard(category: str, store: GlobalConfigStore) -> In
     meta = GLOBAL_CONFIG_CATEGORIES[category]
     snap = store.get()
     specs = get_specs_by_category(category)
+    rows: list[list[InlineKeyboardButton]] = []
+    if category == "retrieval":
+        rows.extend(
+            [
+                [
+                    InlineKeyboardButton(text="🧭 Embedding 接入向导", callback_data="adm:ret:wiz:embed"),
+                    InlineKeyboardButton(text="🔌 测试 Embedding", callback_data="adm:ret:test:embed"),
+                ],
+                [
+                    InlineKeyboardButton(text="🧭 Rerank 接入向导", callback_data="adm:ret:wiz:rerank"),
+                    InlineKeyboardButton(text="🔌 测试 Rerank", callback_data="adm:ret:test:rerank"),
+                ],
+            ]
+        )
     btns = [_build_spec_button(spec, getattr(snap, spec.key)) for spec in specs]
-    rows = _grid_buttons(btns, cols=2)
+    rows.extend(_grid_buttons(btns, cols=2))
+    if category == "retrieval":
+        rows.append(
+            [InlineKeyboardButton(text="🧹 清空存量向量（换模型重算）", callback_data="adm:ret:clearvec")]
+        )
     if category == "proactive":
         s1_tag = "🟢" if snap.proactive_stage1_systemone_enabled else "🔴"
         rows.append(

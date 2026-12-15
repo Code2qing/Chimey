@@ -656,7 +656,7 @@ async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_
 @pytest.mark.asyncio
 async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
     # 主 LLM 鉴权异常：维持"不回退全局、跳过本轮"口径，同时设置失败退避，避免坏 key 下每次触发都空烧
-    import litellm
+    from src.services.llm import LLMAuthError
 
     chat_repo_mock = _make_chat_repo(
         Chat(
@@ -697,9 +697,7 @@ async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
 
     with _patch_proactive_llm(
         decision=ScorerDecision(decision="BANTER", confidence=0.96, reason="立Flag打脸"),
-        agent_side_effect=litellm.AuthenticationError(
-            message="invalid api key", llm_provider="openai", model="gpt-test"
-        ),
+        agent_side_effect=LLMAuthError("invalid api key"),
     ):
         success = await worker.process_task(task_payload)
 
@@ -911,10 +909,10 @@ async def test_worker_routes_distinct_per_chat_llm_and_scorer_configs(mock_bot):
 
     assert mock_eval.await_count == 2
     assert mock_agent.await_count == 2
-    assert mock_eval.call_args_list[0].kwargs["llm_config"].model == "openai/deepseek-chat"
-    assert mock_eval.call_args_list[1].kwargs["llm_config"].model == "openai/deepseek-reasoner"
-    assert mock_agent.call_args_list[0].kwargs["llm_config"].model == "openai/deepseek-chat"
-    assert mock_agent.call_args_list[1].kwargs["llm_config"].model == "openai/deepseek-reasoner"
+    assert mock_eval.call_args_list[0].kwargs["llm_config"].model == "deepseek-chat"
+    assert mock_eval.call_args_list[1].kwargs["llm_config"].model == "deepseek-reasoner"
+    assert mock_agent.call_args_list[0].kwargs["llm_config"].model == "deepseek-chat"
+    assert mock_agent.call_args_list[1].kwargs["llm_config"].model == "deepseek-reasoner"
     assert mock_agent.call_args_list[1].kwargs["llm_config"].reasoning_effort == "medium"
 
 
@@ -1513,15 +1511,15 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
 
     captured_messages: list[list[dict[str, object]]] = []
 
-    async def _fake_acompletion(**kwargs):
-        captured_messages.append([dict(m) for m in kwargs["messages"]])
+    async def _fake_acompletion(req):
+        captured_messages.append([dict(m) for m in req.messages])
         return fake_llm_resp
 
     with (
         patch("src.workers.proactive_worker.proactive_scorer.evaluate", new_callable=AsyncMock, return_value=ScorerDecision(decision="UTILITY", confidence=0.92, reply_to_message_id=60, reason="历史线索询问")),
         patch("src.workers.proactive_worker.memory_service.build_working_memory", new_callable=AsyncMock, return_value=mem),
         patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock, return_value=False),
-        patch("src.services.agent.litellm.acompletion", side_effect=_fake_acompletion),
+        patch("src.services.agent.llm_complete", side_effect=_fake_acompletion),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
         patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
     ):

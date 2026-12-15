@@ -12,6 +12,11 @@ from src.bot.states import AdminTTSInputState
 from src.db.repositories.tts import GLOBAL_TTS_CHAT_ID, TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
+from src.services.templates import (
+    get_tts_provider_template,
+    load_tts_provider_templates,
+    match_tts_provider_template_by_base,
+)
 
 from .tts_keyboards import (
     _build_tts_provider_keyboard,
@@ -198,14 +203,70 @@ async def cb_tts_global_cfg_start(callback: CallbackQuery, state: FSMContext) ->
 
 @admin_router.callback_query(F.data == "adm:ttsprovadd", SuperAdminFilter())
 async def cb_tts_provider_add_start(callback: CallbackQuery, state: FSMContext) -> None:
+    """新增 TTS 供应商：先展示本地 templates/tts_presets.json 厂商预设与自定义入口。"""
+    await state.clear()
+    presets = load_tts_provider_templates()
+    rows = [
+        [InlineKeyboardButton(text=f"🏢 {tpl.name}", callback_data=f"adm:ttsprovadd_tpl:{tpl.id}")]
+        for tpl in presets
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="🛠️ 自定义 OpenAI 兼容地址", callback_data="adm:ttsprovadd_custom")]
+    )
+    rows.append([InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttshub")])
+    await _edit_panel(
+        callback,
+        "🏢 <b>新增 TTS 供应商</b>\n\n"
+        "请选择常见厂商预设（自动预填 API Base 与协议，仅需发送 API Key），或选择自定义手动填写：",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+        is_html=True,
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data.startswith("adm:ttsprovadd_tpl:"), SuperAdminFilter())
+async def cb_tts_provider_add_from_preset(callback: CallbackQuery, state: FSMContext) -> None:
+    tpl_id = (callback.data or "").split(":", 2)[-1]
+    tpl = get_tts_provider_template(tpl_id)
+    if tpl is None:
+        await callback.answer("TTS 预设模板不存在", show_alert=True)
+        return
+    await state.clear()
+    await state.set_state(AdminTTSInputState.waiting_input)
+    await state.update_data(
+        tts_action="add_provider_preset",
+        preset_name=tpl.name,
+        preset_protocol=tpl.protocol,
+        preset_api_base=tpl.api_base,
+        preset_extra_headers=tpl.extra_headers,
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttsprovadd")]]
+    )
+    hint_line = f"\n💡 {html.escape(tpl.hint)}" if tpl.hint else ""
+    await _edit_panel(
+        callback,
+        f"🏢 <b>快速新增 TTS 供应商：{html.escape(tpl.name)}</b>\n\n"
+        f"- API Base：<code>{html.escape(tpl.api_base)}</code>{hint_line}\n\n"
+        "请直接发送 <b>API Key</b>（发后自动撤回，自动沿用预设名称建档）；\n"
+        "如需自定义名称，可按 2 行发送（第 1 行名称、第 2 行 API Key）。\n\n"
+        "发送 /cancel 可取消。",
+        kb,
+        is_html=True,
+    )
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == "adm:ttsprovadd_custom", SuperAdminFilter())
+async def cb_tts_provider_add_custom(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(AdminTTSInputState.waiting_input)
     await state.update_data(tts_action="add_provider")
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttshub")]]
+        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttsprovadd")]]
     )
     hint = (
-        "🏢 <b>新增 TTS 供应商（OpenAI 兼容协议）</b>\n\n"
+        "🏢 <b>自定义新增 TTS 供应商（OpenAI 兼容协议）</b>\n\n"
         "请按 <b>3 行</b> 发送供应商信息（含 Key，发送后本条消息将自动删除）：\n"
         "第 1 行：供应商名称（如 <code>Fish Audio</code>）\n"
         "第 2 行：API Base（如 <code>https://api.fish.audio/compat/v1</code>）\n"
@@ -214,6 +275,97 @@ async def cb_tts_provider_add_start(callback: CallbackQuery, state: FSMContext) 
     )
     await _edit_panel(callback, hint, kb, is_html=True)
     await callback.answer()
+
+
+@admin_router.callback_query(
+    F.data.startswith("adm:ttsvoice_import:") | F.data.startswith("adm:ttsvoice_import_tpl:"),
+    SuperAdminFilter(),
+)
+async def cb_tts_import_template_voices(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    tts_repository: TTSRepository = default_tts_repo,
+) -> None:
+    """从本地 templates/tts_presets.json 幂等一键导入示例音色至当前 TTS 供应商。"""
+    await state.clear()
+    raw_cb = callback.data or ""
+    parts = raw_cb.split(":")
+    pid = _parse_cb_entity_id(raw_cb)
+    if pid is None:
+        await callback.answer("参数错误", show_alert=True)
+        return
+    async with session_factory() as session:
+        provider = await tts_repository.get_provider(session, pid)
+    if provider is None:
+        await callback.answer("供应商不存在", show_alert=True)
+        return
+
+    tpl = (
+        get_tts_provider_template(parts[3])
+        if raw_cb.startswith("adm:ttsvoice_import_tpl:") and len(parts) >= 4
+        else match_tts_provider_template_by_base(provider.api_base)
+    )
+    if tpl is None:
+        presets = load_tts_provider_templates()
+        rows = [
+            [
+                InlineKeyboardButton(
+                    text=f"📥 导入 {p.name} 示例音色（{len(p.voices)} 个）",
+                    callback_data=f"adm:ttsvoice_import_tpl:{pid}:{p.id}",
+                )
+            ]
+            for p in presets
+            if p.voices
+        ]
+        rows.append([InlineKeyboardButton(text="🔙 返回供应商", callback_data=f"adm:ttsprov:{pid}")])
+        await _edit_panel(
+            callback,
+            f"📥 <b>为「{html.escape(provider.name)}」选择示例音色包</b>\n\n"
+            "当前供应商地址为自定义地址，请选择要导入的本地示例音色包（同名音色将自动跳过）：",
+            InlineKeyboardMarkup(inline_keyboard=rows),
+            is_html=True,
+        )
+        await callback.answer()
+        return
+
+    imported = 0
+    skipped = 0
+    async with session_factory.begin() as session:
+        fresh_prov = await tts_repository.get_provider(session, pid)
+        existing_names = {v.display_name for v in (fresh_prov.voices if fresh_prov else [])}
+        for v_tpl in tpl.voices:
+            if v_tpl.display_name in existing_names:
+                skipped += 1
+                continue
+            await tts_repository.create_voice(
+                session,
+                provider_id=pid,
+                display_name=v_tpl.display_name,
+                model_key=v_tpl.model_key,
+                voice_id=v_tpl.voice_id,
+                emotion_syntax=v_tpl.emotion_syntax,
+                speed=v_tpl.speed,
+                response_format=v_tpl.response_format,
+                price_per_m_bytes=v_tpl.price_per_m_bytes,
+            )
+            imported += 1
+            existing_names.add(v_tpl.display_name)
+
+    async with session_factory() as session:
+        updated_prov = await tts_repository.get_provider(session, pid)
+    if updated_prov is not None:
+        prefix = (
+            f"📥 <b>{html.escape(tpl.name)} 示例音色导入完成</b>："
+            f"新增 <code>{imported}</code> 个，跳过同名 <code>{skipped}</code> 个。"
+        )
+        await _edit_panel(
+            callback,
+            f"{prefix}\n\n{_render_tts_provider_text(updated_prov)}",
+            _build_tts_provider_keyboard(updated_prov),
+            is_html=True,
+        )
+    await callback.answer(f"新增 {imported} 个，跳过 {skipped} 个")
 
 
 @admin_router.callback_query(F.data.startswith("adm:ttsprov:"), SuperAdminFilter())

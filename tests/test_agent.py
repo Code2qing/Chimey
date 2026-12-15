@@ -31,7 +31,7 @@ async def test_agent_early_exit_without_tools():
 
     fake_response = MagicMock(choices=[choice_mock])
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
@@ -48,7 +48,7 @@ async def test_agent_early_exit_without_tools():
         assert mock_litellm.call_count == 1
 
         # 检查传入 system prompt 是否包含分层静态规则与群元信息，且不包含动态时间；时间落在独立 user 消息中
-        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        sent_messages = mock_litellm.call_args.args[0].messages
         system_content = sent_messages[0]["content"]
         user_messages = [m for m in sent_messages if m.get("role") == "user"]
         time_msg = user_messages[-2]
@@ -74,7 +74,7 @@ async def test_agent_sender_identity_prefix():
     choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "张三你好！"}
     fake_response = MagicMock(choices=[choice_mock])
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
@@ -87,7 +87,7 @@ async def test_agent_sender_identity_prefix():
             sender_name="张三",
         )
 
-        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        sent_messages = mock_litellm.call_args.args[0].messages
         user_msg = [m for m in sent_messages if m.get("role") == "user"][-1]
         # 验证发送给大模型的 user 消息内容带有与历史工作记忆严格对齐的格式：[时间] 发言人: 内容
         assert "张三: 我昨天说了什么？" in user_msg["content"]
@@ -105,7 +105,7 @@ async def test_agent_message_id_and_reply_pointer():
     choice_mock.message.to_dict.return_value = {"role": "assistant", "content": "这家店非常正宗！"}
     fake_response = MagicMock(choices=[choice_mock])
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
@@ -124,7 +124,7 @@ async def test_agent_message_id_and_reply_pointer():
             },
         )
 
-        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        sent_messages = mock_litellm.call_args.args[0].messages
         user_msg = [m for m in sent_messages if m.get("role") == "user"][-1]
         content = user_msg["content"]
 
@@ -161,7 +161,7 @@ async def test_agent_react_tool_calling_loop():
     response2 = MagicMock(choices=[choice2])
 
     with patch(
-        "litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])
+        "src.services.agent.llm_complete", new=AsyncMock(side_effect=[response1, response2])
     ) as mock_litellm:
         with patch(
             "src.services.agent.dispatch_tool_call",
@@ -183,7 +183,7 @@ async def test_agent_react_tool_calling_loop():
             mock_dispatch.assert_called_once()
 
             # 验证工具返回的结果是否被 <untrusted_chat_history> 安全沙箱包裹
-            call2_messages = mock_litellm.call_args_list[1].kwargs["messages"]
+            call2_messages = mock_litellm.call_args_list[1].args[0].messages
             tool_msg = [m for m in call2_messages if m.get("role") == "tool"][0]
             assert "<untrusted_chat_history>" in tool_msg["content"]
             assert "</untrusted_chat_history>" in tool_msg["content"]
@@ -213,7 +213,7 @@ async def test_agent_tool_error_resilience():
     choice2.message.to_dict.return_value = {"role": "assistant", "content": choice2.message.content}
     response2 = MagicMock(choices=[choice2])
 
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
+    with patch("src.services.agent.llm_complete", new=AsyncMock(side_effect=[response1, response2])):
         # 模拟工具执行抛出未捕获的严重异常
         with patch(
             "src.services.agent.dispatch_tool_call",
@@ -249,7 +249,7 @@ async def test_agent_assistant_role_in_context():
         {"role": "assistant", "content": "方案如下：1.方案A 2.方案B"},
     ]
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
@@ -263,7 +263,7 @@ async def test_agent_assistant_role_in_context():
         )
 
         assert reply == "第二点是指..."
-        sent_messages = mock_litellm.call_args.kwargs["messages"]
+        sent_messages = mock_litellm.call_args.args[0].messages
 
         # 检查上下文：0=system，1=user(untrusted 历史)，2=assistant(不带 untrusted)，3=user(运行时时间)，4=当前 user query
         assert sent_messages[0]["role"] == "system"
@@ -296,7 +296,7 @@ async def test_agent_strips_mimicked_prefix():
     }
     fake_response = MagicMock(choices=[choice_mock])
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)):
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)):
         agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
@@ -326,7 +326,7 @@ async def test_agent_reasoning_effort_configurable():
     fake_response = MagicMock(choices=[choice_mock])
 
     # 1. 配置 reasoning_effort="high"
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
@@ -338,10 +338,10 @@ async def test_agent_reasoning_effort_configurable():
             llm_config=_llm_cfg(reasoning_effort="high"),
         )
         assert mock_litellm.call_count == 1
-        assert mock_litellm.call_args.kwargs.get("reasoning_effort") == "high"
+        assert mock_litellm.call_args.args[0].reasoning_effort == "high"
 
     # 2. 默认 None 时不污染额外参数
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         await agent.chat(
             session_factory=session_factory,
@@ -353,7 +353,7 @@ async def test_agent_reasoning_effort_configurable():
             llm_config=_llm_cfg(reasoning_effort=None),
         )
         assert mock_litellm.call_count == 1
-        assert "reasoning_effort" not in mock_litellm.call_args.kwargs
+        assert mock_litellm.call_args.args[0].reasoning_effort is None
 
 
 @pytest.mark.asyncio
@@ -384,7 +384,7 @@ async def test_agent_tool_and_llm_timing_logging(caplog):
     response2 = MagicMock(choices=[choice2])
 
     with caplog.at_level(logging.INFO, logger="chimey.agent"):
-        with patch("litellm.acompletion", new=AsyncMock(side_effect=[response1, response2])):
+        with patch("src.services.agent.llm_complete", new=AsyncMock(side_effect=[response1, response2])):
             with patch(
                 "src.services.agent.dispatch_tool_call",
                 new=AsyncMock(return_value=[{"speaker": "Bob", "text": "Hello"}]),
@@ -427,7 +427,7 @@ async def test_agent_empty_content_returns_honest_message():
     session_factory = FakeSessionFactory(AsyncMock())
     fake_response = _make_text_response("", finish_reason="content_filter")
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=fake_response)) as mock_litellm:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=fake_response)) as mock_litellm:
         agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
@@ -467,7 +467,7 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
     final_response.usage = None
 
     with patch(
-        "litellm.acompletion", new=AsyncMock(side_effect=[response1, final_response])
+        "src.services.agent.llm_complete", new=AsyncMock(side_effect=[response1, final_response])
     ) as mock_litellm:
         with patch(
             "src.services.agent.dispatch_tool_call",
@@ -486,12 +486,12 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
 
             assert reply == "根据已有结果总结如下。"
             assert mock_litellm.call_count == 2
-            final_kwargs = mock_litellm.call_args_list[1].kwargs
+            final_req = mock_litellm.call_args_list[1].args[0]
             # final 调用参数与循环内一字不差（tools + tool_choice="auto"），保 prompt 前缀缓存；
             # 禁止再调工具靠追加的 user 尾指令约束（尾部 system 会被 Claude/Gemini 抽到顶层 system、丢失位置）
-            assert "tools" in final_kwargs
-            assert final_kwargs["tool_choice"] == "auto"
-            last_msg = final_kwargs["messages"][-1]
+            assert final_req.tools is not None
+            assert final_req.tool_choice == "auto"
+            last_msg = final_req.messages[-1]
             assert last_msg["role"] == "user"
             assert "已达到最大查询步数" in last_msg["content"]
 
@@ -528,7 +528,7 @@ async def test_agent_logs_cached_tokens_per_call(caplog):
     resp = _make_text_response("你好呀。", finish_reason="stop")
     resp.usage = _make_usage(prompt=1000, completion=50, cached=800)
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=resp)):
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=resp)):
         agent = AgentService()
         with caplog.at_level(logging.INFO, logger="chimey.agent"):
             reply = await agent.chat(
@@ -551,7 +551,7 @@ async def test_agent_direct_multimodal_image():
     session_factory = FakeSessionFactory(AsyncMock())
     resp = _make_text_response("我看到了一只猫。")
 
-    with patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call:
+    with patch("src.services.agent.llm_complete", new=AsyncMock(return_value=resp)) as mock_call:
         agent = AgentService()
         reply = await agent.chat(
             session_factory=session_factory,
@@ -564,7 +564,7 @@ async def test_agent_direct_multimodal_image():
             image_data_url="data:image/jpeg;base64,cat123",
         )
         assert reply == "我看到了一只猫。"
-        sent_messages = mock_call.call_args.kwargs["messages"]
+        sent_messages = mock_call.call_args.args[0].messages
         user_msg = [m for m in sent_messages if m.get("role") == "user"][-1]
         assert isinstance(user_msg["content"], list)
         assert user_msg["content"][0]["type"] == "text"
@@ -600,7 +600,7 @@ async def test_agent_vision_adapter_image():
     )
     with (
         patch("src.services.agent.vision_service.describe_image", mock_describe),
-        patch("litellm.acompletion", new=AsyncMock(return_value=resp)) as mock_call,
+        patch("src.services.agent.llm_complete", new=AsyncMock(return_value=resp)) as mock_call,
     ):
         agent = AgentService()
         reply = await agent.chat(
@@ -617,7 +617,7 @@ async def test_agent_vision_adapter_image():
         mock_describe.assert_awaited_once()
         assert len(reply.usage_records) == 1
         assert reply.usage_records[0] == vision_usage
-        sent_messages = mock_call.call_args.kwargs["messages"]
+        sent_messages = mock_call.call_args.args[0].messages
         user_msg = [m for m in sent_messages if m.get("role") == "user"][-1]
         assert isinstance(user_msg["content"], str)
         assert "<image_content>" in user_msg["content"]
@@ -651,7 +651,7 @@ async def test_agent_attaches_partial_usage_to_exception_without_mutable_state()
     assert not hasattr(agent, "last_response")
 
     with (
-        patch("litellm.acompletion", new=AsyncMock(side_effect=[resp1, RuntimeError("round2 down")])),
+        patch("src.services.agent.llm_complete", new=AsyncMock(side_effect=[resp1, RuntimeError("round2 down")])),
         patch("src.services.agent.dispatch_tool_call", new=AsyncMock(return_value={"messages": []})),
     ):
         with pytest.raises(RuntimeError, match="round2 down") as exc_info:
@@ -682,8 +682,8 @@ async def test_agent_concurrent_vision_adapter_usage_isolated():
     session_factory = FakeSessionFactory(AsyncMock())
     agent = AgentService()
 
-    async def fake_acompletion(**kwargs):
-        model = kwargs["model"]
+    async def fake_acompletion(req):
+        model = req.model
         await asyncio.sleep(0.01)
         if model == "vision-a":
             resp = MagicMock(choices=[MagicMock(message=MagicMock(content="图A描述"))])
@@ -693,7 +693,7 @@ async def test_agent_concurrent_vision_adapter_usage_isolated():
             resp = MagicMock(choices=[MagicMock(message=MagicMock(content="图B描述"))])
             resp.usage = _make_usage(prompt=500, completion=50, cached=0)
             return resp
-        if model == "openai/model-a":
+        if model == "model-a":
             resp = _make_text_response("回答A")
             resp.usage = _make_usage(prompt=200, completion=20, cached=0)
             return resp
@@ -702,7 +702,7 @@ async def test_agent_concurrent_vision_adapter_usage_isolated():
         return resp
 
     cfg_a = _llm_cfg(
-        model="openai/model-a",
+        model="model-a",
         pricing=ModelPricing("ProvA", "model-a", input_price_per_m=1000.0, output_price_per_m=1000.0),
         vision=ResolvedVisionConfig(
             mode="adapter",
@@ -712,7 +712,7 @@ async def test_agent_concurrent_vision_adapter_usage_isolated():
         ),
     )
     cfg_b = _llm_cfg(
-        model="openai/model-b",
+        model="model-b",
         pricing=ModelPricing("ProvB", "model-b", input_price_per_m=1000.0, output_price_per_m=1000.0),
         vision=ResolvedVisionConfig(
             mode="adapter",
@@ -722,7 +722,10 @@ async def test_agent_concurrent_vision_adapter_usage_isolated():
         ),
     )
 
-    with patch("litellm.acompletion", side_effect=fake_acompletion):
+    with (
+        patch("src.services.agent.llm_complete", side_effect=fake_acompletion),
+        patch("src.services.vision.llm_complete", side_effect=fake_acompletion),
+    ):
         res_a, res_b = await asyncio.gather(
             agent.chat(
                 session_factory=session_factory,
@@ -772,7 +775,10 @@ async def test_agent_vision_adapter_partial_usage_preserved_on_main_llm_failure(
             pricing=ModelPricing("Vis", "vl-model", input_price_per_m=1000.0, output_price_per_m=2000.0),
         )
     )
-    with patch("litellm.acompletion", new=AsyncMock(side_effect=[v_resp, RuntimeError("main down")])):
+    with (
+        patch("src.services.vision.llm_complete", new=AsyncMock(return_value=v_resp)),
+        patch("src.services.agent.llm_complete", new=AsyncMock(side_effect=RuntimeError("main down"))),
+    ):
         with pytest.raises(RuntimeError, match="main down") as exc_info:
             await agent.chat(
                 session_factory=session_factory,

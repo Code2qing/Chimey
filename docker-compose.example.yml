@@ -9,6 +9,11 @@ services:
     image: chimey-postgres:pg18
     container_name: chimey-postgres
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     # 并行建索引（HNSW / GIN / BM25）需较大共享内存，避免触发 Docker 默认 64MB /dev/shm 上限
     shm_size: 512m
     # 注意：Dockerfile 默认 CMD 已设置 -c shared_preload_libraries=pg_textsearch；
@@ -36,6 +41,11 @@ services:
     image: redis:7-alpine
     container_name: chimey-redis
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
     command: redis-server --appendonly yes
     # 仅在 Docker 内部网络通信，不向宿主机暴露端口
     # ports:
@@ -57,6 +67,11 @@ services:
       dockerfile: Dockerfile
     container_name: chimey-app
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     # 用 tini 做 PID 1：转发 SIGTERM/SIGINT 给应用进程并回收僵尸进程，
     # docker stop 时应用能收到停止信号而非卡 10 秒后被 SIGKILL
     init: true

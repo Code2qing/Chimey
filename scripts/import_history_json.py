@@ -35,7 +35,7 @@ from src.db.repositories import (
     message_repo,
     user_repo,
 )
-from src.db.session import async_session_factory
+from src.db.session import async_session_factory, probe_db_embedding_dimensions
 from src.services.embedding import EmbeddingService
 from src.services.global_config import get_global_config, global_config_store
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
@@ -320,9 +320,10 @@ async def run_chunking_from_db(
     timezone_str: str = "Asia/Shanghai",
     max_chunks: int | None = None,
     start_time: datetime | None = None,
+    with_embedding: bool = False,
 ) -> int:
-    """从数据库中读取未分块消息并执行批量切片与向量化（天然支持断点续传与起始时间过滤）"""
-    embedding_service = EmbeddingService()
+    """从数据库中读取未分块消息并执行批量切片（默认纯本地文本分块，可选 --with-embedding 同步向量化）"""
+    embedding_service = EmbeddingService() if with_embedding else None
 
     async with async_session_factory() as session:
         unchunked_total, _ = await message_repo.get_unchunked_stats(
@@ -339,10 +340,11 @@ async def run_chunking_from_db(
         target_total = min(unchunked_total, max_chunks * batch_chunk_size)
 
     time_hint = f" (筛选时间 >= {format_datetime_for_chat(start_time, timezone_str)})" if start_time else ""
-    print(f"\n🧠 开始对数据库中未分块消息执行会话切片与向量化{time_hint} (待切片: {target_total} 条)...")
+    mode_desc = "会话切片与向量化" if with_embedding else "纯文本会话切片（BM25 立即可用，向量由后台异步补齐）"
+    print(f"\n🧠 开始对数据库中未分块消息执行{mode_desc}{time_hint} (待切片: {target_total} 条)...")
     progress = ProgressBar(
         total=target_total,
-        prefix="[2/2] 数据库分块与向量化",
+        prefix="[2/2] 数据库分块与向量化" if with_embedding else "[2/2] 数据库纯文本分块",
         unit="msg",
     )
 
@@ -387,7 +389,11 @@ async def run_chunking_from_db(
 
         raw_content = "\n".join(content_lines)
         search_text = tokenize_messages_for_search(messages, max_message_length=max_msg_len)
-        embedding_vec = await embedding_service.get_embedding(raw_content)
+        embedding_vec = (
+            await embedding_service.get_embedding(raw_content)
+            if embedding_service is not None
+            else None
+        )
         participant_user_ids = list({m.user_id for m in messages})
 
         async with async_session_factory() as session:
@@ -426,9 +432,10 @@ async def run_chunking_from_json(
     max_chunks: int | None = None,
     start_index: int = 0,
     start_time: datetime | None = None,
+    with_embedding: bool = False,
 ) -> int:
-    """直接从 JSON 数据中提取切片并生成向量（完全不落库 messages 表，支持断点续传与起始时间过滤）"""
-    embedding_service = EmbeddingService()
+    """直接从 JSON 数据中提取切片（默认纯文本分块，可选 --with-embedding 同步生成向量）"""
+    embedding_service = EmbeddingService() if with_embedding else None
 
     parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for item in all_raw_messages:
@@ -492,7 +499,11 @@ async def run_chunking_from_json(
 
         raw_content = "\n".join(content_lines)
         search_text = tokenize_messages_for_search(msgs_in_chunk, max_message_length=max_msg_len)
-        embedding_vec = await embedding_service.get_embedding(raw_content)
+        embedding_vec = (
+            await embedding_service.get_embedding(raw_content)
+            if embedding_service is not None
+            else None
+        )
         participant_user_ids = list({m["user_id"] for m in msgs_in_chunk})
 
         async with async_session_factory() as session:
@@ -537,6 +548,7 @@ async def import_json_history(
     max_chunks: int | None = None,
     fresh_start: bool = False,
     start_time: datetime | None = None,
+    with_embedding: bool = False,
 ) -> None:
     data: dict[str, Any] = {}
     chat_title = "Telegram Group"
@@ -596,7 +608,12 @@ async def import_json_history(
     print(f"  群组名称: {chat_title}")
     print(f"  群组 ID : {chat_id}")
     print(f"  原始消息入库: {'开启' if enable_ingest else '跳过 (只分块)'}")
-    print(f"  切片分块向量: {'开启' if enable_chunking else '跳过 (只入库)'}")
+    chunk_mode_label = (
+        "跳过 (只入库)"
+        if not enable_chunking
+        else ("开启（同步计算向量）" if with_embedding else "开启（纯文本 BM25，向量由后台补齐）")
+    )
+    print(f"  会话切片模式: {chunk_mode_label}")
     if start_time is not None:
         utc_str = start_time.strftime("%Y-%m-%d %H:%M:%S UTC")
         local_str = format_datetime_for_chat(start_time, tz)
@@ -698,6 +715,7 @@ async def import_json_history(
                 timezone_str=tz,
                 max_chunks=max_chunks,
                 start_time=start_time,
+                with_embedding=with_embedding,
             )
         elif all_raw_messages:
             # 模式 B: 数据库中没有原始消息，但传入了 JSON，直接从 JSON 生成分块到 dialogue_chunks
@@ -713,6 +731,7 @@ async def import_json_history(
                 max_chunks=max_chunks,
                 start_index=json_start_idx,
                 start_time=start_time,
+                with_embedding=with_embedding,
             )
         else:
             print(f"💡 数据库群组 {chat_id} 没有未分块消息，且未提供 JSON 文件，无需切片。")
@@ -780,6 +799,11 @@ def main() -> None:
         help="指定只切片该时间之后的未分块消息 (ISO-8601 或 'YYYY-MM-DD' / 'YYYY-MM-DD HH:MM:SS'，例如 '2026-01-01')",
     )
     parser.add_argument(
+        "--with-embedding",
+        action="store_true",
+        help="【可选】在切片阶段同步调用 Embedding API 生成向量（默认关闭，仅生成纯文本 BM25 分块，由后台 EmbeddingWorker 限速补齐）",
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help="忽略已有历史断点记录，从第 0 条全新开始重新导入",
@@ -807,6 +831,7 @@ def main() -> None:
 
     async def _run_cli() -> None:
         try:
+            await probe_db_embedding_dimensions()
             await global_config_store.load(async_session_factory)
         except Exception as exc:
             logger.warning("预热全局运行期配置失败，将使用默认 Embedding 配置: %s", exc)
@@ -821,6 +846,7 @@ def main() -> None:
             max_chunks=args.max_chunks,
             fresh_start=args.fresh,
             start_time=start_time_dt,
+            with_embedding=args.with_embedding,
         )
 
     asyncio.run(_run_cli())

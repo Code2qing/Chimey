@@ -196,8 +196,8 @@ async def test_agent_places_runtime_time_between_recent_context_and_final_query(
 
     captured_calls: list[list[dict[str, object]]] = []
 
-    async def _fake_acompletion(**kwargs):
-        captured_calls.append([dict(m) for m in kwargs["messages"]])
+    async def _fake_acompletion(req):
+        captured_calls.append([dict(m) for m in req.messages])
         return fake_resp
 
     t1 = datetime(2027, 3, 15, 10, 0, 1, tzinfo=ZoneInfo("Asia/Shanghai"))
@@ -205,7 +205,7 @@ async def test_agent_places_runtime_time_between_recent_context_and_final_query(
 
     with (
         patch("src.services.agent_prompt.datetime") as mock_dt,
-        patch("litellm.acompletion", side_effect=_fake_acompletion),
+        patch("src.services.agent.llm_complete", side_effect=_fake_acompletion),
     ):
         mock_dt.now.side_effect = [t1, t2]
         agent = AgentService()
@@ -262,11 +262,11 @@ async def test_agent_multimodal_direct_keeps_runtime_time_before_image_message()
 
     captured: list[list[dict[str, object]]] = []
 
-    async def _fake_acompletion(**kwargs):
-        captured.append([dict(m) for m in kwargs["messages"]])
+    async def _fake_acompletion(req):
+        captured.append([dict(m) for m in req.messages])
         return fake_resp
 
-    with patch("litellm.acompletion", side_effect=_fake_acompletion):
+    with patch("src.services.agent.llm_complete", side_effect=_fake_acompletion):
         agent = AgentService()
         await agent.chat(
             session_factory=session_factory,

@@ -66,9 +66,11 @@ class LLMRepository:
         name: str,
         api_base: str,
         api_key_enc: str,
+        protocol: str = "openai_compat",
     ) -> LLMProvider:
         provider = LLMProvider(
             name=name.strip(),
+            protocol=(protocol or "openai_compat").strip() or "openai_compat",
             api_base=api_base.strip(),
             api_key_enc=api_key_enc,
         )

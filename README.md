@@ -131,7 +131,7 @@
 | **数据与检索** | PostgreSQL 18 (`pgvector`, `pg_textsearch`, `pg_bigm`) + `jieba` | 结构化消息存储、HNSW 向量索引、本地中文分词 + BM25 排序、2-gram 复合索引、递归 CTE |
 | **缓存与总线** | Redis 7.2+ (AOF + Stream) | 毫秒级消息缓冲、阻塞连接池、多 Bot 原子选举与流控计数 |
 | **数据访问** | SQLAlchemy 2.0 (AsyncIO) · `asyncpg` · Alembic | 异步仓储分层与平滑数据库版本迁移 |
-| **AI 与多模态** | `LiteLLM` · `Pillow` · `httpx` | 统一 OpenAI 兼容模型路由、Prompt Cache 复用、视觉压缩与 TTS 语音合成 |
+| **AI 与多模态** | `httpx` 原生多协议适配器 · `Pillow` | 支持 OpenAI 兼容 / Anthropic 原生 / Gemini 原生对话与 `/models` 拉取、Embedding 直连、多厂商 Rerank 容错、视觉压缩与 TTS 语音合成 |
 | **外部搜索** | `tavily-python` · `ddgs` | Tavily 专业搜索与 DuckDuckGo 免 Key 自动降级 |
 | **排版与安全** | `markdown-it-py` · `cryptography` | Telegram 规范 HTML 渲染切分、Fernet (AES-128 + HMAC) 密钥加密 |
 
@@ -145,12 +145,20 @@ Chimey/
 ├── docker-compose.example.yml         # Docker Compose 一键编排模板（含历史导入工具容器）
 ├── .env.example                       # 启动基础设施环境变量模板
 ├── alembic.ini & alembic/             # Alembic 异步数据库迁移脚本
-├── docker/entrypoint.sh               # 容器入口（自动迁移、日志分流、优雅退出）
+├── templates/                         # 随仓库提交的本地示例配置模板（人设、TTS 音色、LLM/检索厂商预设）
+│   ├── personas.json                  # 一键导入示例预设人设
+│   ├── tts_presets.json               # TTS 厂商预设与示例音色
+│   ├── llm_providers.json             # 常见 LLM 厂商预设
+│   └── retrieval_providers.json       # Embedding / Rerank 厂商接入向导模板
+├── docker/
+│   ├── entrypoint.sh                  # 容器入口（自动迁移、轮转日志分流、优雅退出）
+│   └── log_rotator.py                 # 纯标准库运行期日志轮转分流器（按天 + 体积上限 + 自动清理）
 ├── docs/
 │   ├── specs/                         # 系统架构、消息深链、主动搭话、多模态、计费与多 Bot 规范
 │   └── plans/                         # 功能演进设计计划（含 TTS 语音生成）
 ├── scripts/                           # 生产级运维与离线数据工具
-│   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与切片（支持断点续传）
+│   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与分块（支持断点续传）
+│   ├── rebuild_embedding_dimension.py # 重建 dialogue_chunks.embedding 向量列维度与 HNSW 索引
 │   ├── refresh_chunks_raw_content.py  # 存量分块就地刷新脚本（免重跑 Embedding）
 │   └── build_vega_stage1_dataset.py   # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
 ├── sidecars/vega/                     # 可选本地自建 /v1/systemone Sidecar（基于 vegaml）
@@ -176,17 +184,19 @@ Chimey/
 │   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/llm/persona/tts/system_config）
 │   ├── services/
 │   │   ├── agent.py & agent_prompt.py # Bounded ReAct 智能体核心与 Prompt Cache 友好提示词
+│   │   ├── llm/                       # 原生 httpx 多协议 LLM 客户端（openai_compat / anthropic / gemini）
+│   │   ├── templates.py               # 本地 templates/*.json 预设模板统一加载器
 │   │   ├── global_config*.py          # 全局配置中心 Schema 与进程内内存缓存
 │   │   ├── llm_config.py & billing.py # LLM 角色解析、Fernet 加解密与 Credits 计费结算
 │   │   ├── memory.py & search.py      # 工作记忆、Reply 树、两阶段混合检索与 Rerank
-│   │   ├── embedding.py & rerank.py   # 向量化分批重试与重排服务
+│   │   ├── embedding.py & rerank.py   # Embedding 直连维度校验与多厂商容错 Rerank 服务
 │   │   ├── vision.py & persona.py     # 多模态视觉适配与预设人设解析
 │   │   ├── tts/                       # 可扩展 TTS 语音合成服务、情绪标签解析与双阈值判定
 │   │   ├── proactive/                 # 主动搭话雷达、System-One 客户端、打分器与负反馈状态管理
 │   │   └── tools/                     # Agent Tool Schema、沙箱派发、历史检索与 Web Search
 │   ├── userbot/listener.py            # 可选 Telethon MTProto 旁路监听
 │   ├── utils/                         # 加密、时区守卫、耗时统计、Stream 工具
-│   └── workers/                       # IngestionWorker / ChunkerWorker / ProactiveWorker 独立常驻进程
+│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker 常驻进程
 └── tests/                             # 500+ 自动化单元与集成测试用例
 ```
 
@@ -220,6 +230,7 @@ Chimey/
    - **数据库与 Redis 连接**：
      - **Docker Compose 部署**：`POSTGRES_HOST` / `REDIS_HOST` 会在编排文件中自动覆盖为容器服务名，保持模板默认（或仅按需修改数据库密码）即可；
      - **本地源码运行**：将 `POSTGRES_*` 与 `REDIS_*` 指向你本地已启动的 PostgreSQL 18 与 Redis 7.2+ 实例；
+   - **首次部署向量维度 (`EMBEDDING_DIMENSIONS`)**：默认 `1024`（支持 `1 ~ 2000`，常见模型为 `1024` / `1536` / `768` / `512`）。首次建库时按该值创建 `vector(N)` 列与 HNSW 索引；如日后更换不同维度模型，可随时运行 `scripts/rebuild_embedding_dimension.py` 重建列与索引。
    - **可选项**：如需开启 Telethon Userbot 旁路监听，或调整轮询并发/连接池/Stream 键名等启动参数，取消 [`.env.example`](.env.example) 中对应注释并填写即可。
 
 ---
@@ -235,7 +246,7 @@ docker compose -f docker-compose.example.yml up -d
 编排模板已内置：
 - **PostgreSQL 18**（基于 `docker/postgres/Dockerfile` 自动构建，预装 `pgvector`、`pg_textsearch`、`pg_bigm` 扩展及健康检查；老版本 PG 16 存量数据升级请参考 [PostgreSQL 16 → 18 迁移指南](docs/pg18-migration-guide.md)）；
 - **Redis 7.2**（开启 AOF 持久化）；
-- **Chimey 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移并将控制台日志持久化至 `./logs`）。
+- **Chimey 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移，并通过 `docker/log_rotator.py` 在运行期按天 + 50MB 单文件上限自动轮转并清理 30 天前旧日志至 `./logs`，无需重启容器）。
 
 ---
 
@@ -249,7 +260,6 @@ docker compose -f docker-compose.example.yml up -d
 | **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch)（PostgreSQL License） | `dialogue_chunks` BM25 全文相关性排序（配合本地 `jieba` 分词） | **必须在 `postgresql.conf` 配置 `shared_preload_libraries = 'pg_textsearch'` 并重启生效**；需 PG 17/18/19 |
 | **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm)（PostgreSQL License） | `messages` 表 `(chat_id, lower(text))` 1~2 字中文与大小写不敏感子串加速 | 需 `v1.2` 及以上以支持 PG 18 |
 | **`btree_gin`** | PostgreSQL 内置 `contrib` | 支持标量 `chat_id` 与 `pg_bigm` 联合建立复合 GIN 索引 | 标准 PG 发行版自带 |
-| **`pg_trgm`** | PostgreSQL 内置 `contrib` | 仅历史初始化迁移 `0001` 执行时需要（`0019` 迁移会自动清理旧索引） | 标准 PG 发行版自带 |
 
 > **云服务提示**：大部分托管云 PG（如 RDS / Supabase / Neon）默认可能尚未提供 `pg_textsearch` 或 `pg_bigm`；如目标云实例不支持安装第三方 C 扩展，建议直接使用**方式 A**（仓库内置 [docker/postgres/Dockerfile](docker/postgres/Dockerfile) 已完成编译打包），或在自有服务器部署 PostgreSQL 18。中文分词已改为应用侧本地 `jieba` 实现，**无需在数据库端安装 `pg_jieba` 或 `zhparser`**。
 
@@ -291,7 +301,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 ---
 
-### ⚙️ 首次启动后的 4 步初始化清单（必读）
+### ⚙️ 首次启动后的初始化清单（必读）
 
 1. **将 Bot 拉入目标群组并配置权限（推荐设为管理员）**：
    - 将创建好的 Bot 添加到需要托管的群组或超级群中。
@@ -300,13 +310,15 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
    - 如果希望 Bot 仅以**普通成员**身份运行，则必须在 `@BotFather` 中发送 `/setprivacy` ➔ 选择你的 Bot ➔ 点击 **`Disable`**。
    - 否则 Telegram 默认会拦截群内聊天消息不推送给 Bot，导致无法沉淀群聊记忆。
 3. **在超管私聊控制台完成全局能力初始化**：
-   - `.env` 仅管理启动基础设施。请使用 `SUPER_ADMIN_IDS` 账号私聊 Bot 发送 `/start` ➔ **「⚙️ 全局配置」**：
-     - 进入 **「🌐 模型与供应商」**：添加供应商 API Base/Key 及旗下模型，绑定全局默认主模型（及可选的打分模型、视觉模型）。
-     - 进入 **「🧠 向量与检索」**：Embedding 与 Rerank 默认留空（未配置时检索自动降级纯 `pg_textsearch` BM25 全文检索，`ChunkerWorker` 跳过切片）。按需填入对应模型、接口地址与密钥后即刻生效，**无需重启**。
-     - 按需配置 **「🔊 语音与 TTS」**、**「🌐 网络搜索」** 与 **「📣 主动发言引擎」**。
+   - `.env` 仅管理启动基础设施（含首次向量维度 `EMBEDDING_DIMENSIONS`）。请使用 `SUPER_ADMIN_IDS` 账号私聊 Bot 发送 `/start` ➔ **「⚙️ 全局配置」**：
+     - 进入 **「🌐 模型与供应商」**：点击 **「➕ 新增供应商」** 选择常见厂商预设（OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter / 硅基流动 / 阿里云百炼 / Ollama）或自定义协议，填入 API Key 即可；支持一键 **「📡 拉取模型列表」** 导入模型（模型名直接填原生 ID，无需加 `openai/` 前缀），然后绑定全局默认主模型。
+     - 进入 **「🧠 向量与检索」**：系统内置全量纯文本分块与 `pg_textsearch` BM25 全文记忆，**默认关闭 Embedding 开关也可开箱即用**。如需开启语义向量与精排，可直接点击 **「🧭 Embedding 接入向导」/「🧭 Rerank 接入向导」**（Cloudflare 只需填 Account ID + Token 自动拼装地址），先 **「🔌 测试」** 通过再开启总开关（后台 `EmbeddingWorker` 将在 `embedding_recent_days` 窗口内从新到旧限速补齐存量向量，默认 90 天）。
+     - 按需在 **「🎭 预设人设」** 和 **「🔊 语音与 TTS」** 中点击 **「📥 一键导入示例人设 / 示例音色」**（模板存于仓库 `templates/` 目录，可随时自定义修改），以及按需配置 **「🌐 网络搜索」** 与 **「📣 主动发言引擎」**。
 4. **激活目标群组**：
    - 出于成本保护，新加入的群组默认处于**未激活状态**。
    - 超管在私聊中发送 `/activate <群组ID>`（或直接在 **「📋 群组管理」** 中点击启用），即可开启入库与问答。
+5. **（可选）导入已有群聊历史消息**：
+   - 如果群组此前已经积累了大量历史聊天记录，部署完成后可立刻使用内置脚本导入 Telegram Desktop 导出的 `result.json`，让 Bot 开箱即记住几年群史。完整操作步骤见下方 [📦 1. Telegram Desktop 历史聊天记录导入](#1-telegram-desktop-历史聊天记录导入-import_history_jsonpy)。
 
 ---
 
@@ -370,25 +382,71 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 ### 1. Telegram Desktop 历史聊天记录导入 (`import_history_json.py`)
 
-支持直接读取 Telegram Desktop 导出的 `result.json`，将存量历史快速注入 Chimey（内置 Checkpoint **断点续传**，`Ctrl+C` 安全退出后再次运行自动续跑，加 `--fresh` 可从头执行）：
+支持直接读取 Telegram Desktop 导出的 `result.json`，将存量群史快速导入 Chimey。脚本内置 Checkpoint **断点续传**（随时 `Ctrl+C` 或 `docker stop` 安全暂停，下次执行相同命令自动续跑），且**默认执行纯本地极速入库与纯文本分块（秒级完成、零 API 费用、BM25 检索立即可用）**。
 
+#### 第一步：从 Telegram Desktop 导出 `result.json`
+1. 在电脑端打开 **Telegram Desktop**，进入目标群组；
+2. 点击右上角 **「⋮」更多菜单** ➔ **Export chat history（导出聊天记录）**；
+3. **Format（格式）** 务必选择 **`Machine-readable JSON`**；
+4. **强烈建议取消勾选** Photos / Video files / Voice messages / Files 等媒体下载项（仅导出文本与富媒体元数据即可，导出极快且体积小）；
+5. 导出完成后在输出目录找到 `result.json`。
+
+#### 第二步：放置导出文件到 `./data/`
+将导出的 `result.json` 复制到项目根目录下的 `./data/`（例如 `./data/result.json`；Docker Compose 默认将宿主机 `./data` 挂载到容器内 `/app/data`）。
+
+#### 第三步：执行导入脚本
+
+**方式 A：Docker Compose 部署（推荐，使用内置 `tools` profile）**
 ```bash
-# 全量导入（消息落库 + 纯规则切片 + 单次整块向量化）
+# 标准全量导入（原始消息落库 + 纯本地 BM25 分块，自动激活群组）
+docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json
+
+# 若需在导入时同步批量生成向量（前提：已在控制台配好 Embedding 模型与地址）
+docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json --with-embedding
+
+# 若导出 JSON 推导的群 ID 与实际超级群 ID 不一致，可显式指定 --chat-id
+docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json --chat-id -1001234567890
+```
+
+**方式 B：本地源码运行 (`uv`)**
+```bash
+# 标准全量导入（原始消息落库 + 纯本地 BM25 分块）
 uv run python scripts/import_history_json.py data/result.json
 
-# 仅入库不切片（后续由后台 ChunkerWorker 异步切片）
+# 仅入库原始消息不立即分块（后续由常驻 ChunkerWorker 后台分块）
 uv run python scripts/import_history_json.py data/result.json --no-chunk
 
-# 仅对数据库中未切片的消息补齐分块
+# 仅对数据库中未分块的历史消息补齐分块
 uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
 ```
 
-> 🐳 使用 Docker Compose 部署时，也可直接通过内置的 `tools` profile 运行导入工具：
-> ```bash
-> docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json
-> ```
+#### 第四步：常用参数速查与 Embedding 联动说明
 
-### 2. 存量分块格式就地刷新 (`refresh_chunks_raw_content.py`)
+| 参数 | 说明 |
+| :--- | :--- |
+| `--no-chunk` | 仅导入原始消息入库，跳过分块阶段 |
+| `--only-chunk` | 跳过原始消息入库，直接对库中未分块消息（或 JSON）生成会话分块 |
+| `--with-embedding` | 在分块阶段同步调用 Embedding API 生成向量（默认关闭，推荐交由后台限速补齐） |
+| `--chat-id <ID>` | 手动指定目标群组 ID（例如 `-1001234567890`）；未填时自动从 JSON `id` 推导 |
+| `--start-time <时间>` | 仅对指定时间之后的消息分块（如 `--start-time 2026-01-01`） |
+| `--max-chunks <N>` | 限制本次最多生成 `N` 个分块（适合先小批量抽样验证） |
+| `--no-activate` | 导入后不自动激活该群组（默认自动激活） |
+| `--fresh` | 忽略 `./data/.checkpoint_*.json` 历史断点，从第 0 条重新执行 |
+
+> 💡 **与 Embedding 开关的联动**：默认运行完成后，所有历史分块已写入 `dialogue_chunks`（`embedding=NULL`），**BM25 全文历史搜索立刻 100% 可用**。如果你在控制台「⚙️ 全局配置 ➔ 🧠 向量与检索」开启了 **Embedding 向量开关**，后台 `EmbeddingWorker` 会自动按时间**从新到旧**、在 `向量化最近天数窗口`（默认 90 天，可发送 `-` 设为全量）内小批量限速补齐存量向量，无需人工值守。
+
+### 2. 重建向量列维度与 HNSW 索引 (`rebuild_embedding_dimension.py`)
+
+如果部署后需要更换不同维度的 Embedding 模型（例如从 `1024` 维切换至 OpenAI `1536` 维），可先预演检查再安全重建列与索引（不会删除原始消息与纯文本 BM25 分块）：
+
+```bash
+uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --dry-run
+uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
+```
+
+重建完成后同步更新 `.env` 中的 `EMBEDDING_DIMENSIONS` 并**重启 Chimey 主服务**（刷新启动期缓存的数据库维度），开启 Embedding 开关后由后台 `EmbeddingWorker` 自动按新模型重新补齐向量。
+
+### 3. 存量分块格式就地刷新 (`refresh_chunks_raw_content.py`)
 
 当分块格式升级（如补齐 `[message_id: ID]` 锚点）时，秒级就地刷新 `dialogue_chunks`，**无需重跑 Embedding，零额外费用**：
 
@@ -397,7 +455,7 @@ uv run python scripts/refresh_chunks_raw_content.py --dry-run   # 预演检查
 uv run python scripts/refresh_chunks_raw_content.py             # 正式刷新
 ```
 
-### 3. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+### 4. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
 
 用于从存量 `messages` 抽样构建适配 [`sidecars/vega/fit.py`](sidecars/vega/fit.py) 的训练/校准/验证集（Sidecar 部署与调优详见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
 
