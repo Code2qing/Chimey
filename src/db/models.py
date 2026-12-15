@@ -342,6 +342,12 @@ class Message(Base):
         Index("idx_messages_reply", "chat_id", "reply_to_message_id"),
         Index("idx_messages_media_type", "chat_id", "media_type"),
         Index(
+            "idx_messages_unchunked_chat_created",
+            "chat_id",
+            "created_at",
+            postgresql_where=sa_text("chunked IS FALSE"),
+        ),
+        Index(
             BIGM_MESSAGES_INDEX_NAME,
             "chat_id",
             sa_text("lower(text) gin_bigm_ops"),
@@ -389,6 +395,12 @@ class DialogueChunk(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
         Index("idx_chunks_chat_time", "chat_id", "start_time", "end_time"),
+        Index(
+            "idx_chunks_unembedded_end_time",
+            sa_text("end_time DESC"),
+            sa_text("id DESC"),
+            postgresql_where=sa_text("embedding IS NULL"),
+        ),
         Index("idx_chunks_participants_gin", "participant_user_ids", postgresql_using="gin"),
         Index(
             BM25_CHUNKS_INDEX_NAME,

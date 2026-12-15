@@ -970,6 +970,37 @@ def test_squashed_initial_migration_has_protocol_and_nullable_embedding():
     assert '"protocol"' in content
     assert "Vector(settings.EMBEDDING_DIMENSIONS), nullable=True" in content
     assert "pg_trgm" not in content
+    assert "idx_messages_unchunked_chat_created" in content
+    assert "idx_chunks_unembedded_end_time" in content
+
+
+def test_partial_indexes_compile_correctly_for_postgresql():
+    """验证 ORM 元数据中未分块消息与未向量化分块的部分索引均正确编译出 WHERE 谓词。"""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+
+    from src.db.models import DialogueChunk, Message
+
+    msg_indexes = {idx.name: idx for idx in Message.__table__.indexes}
+    chunk_indexes = {idx.name: idx for idx in DialogueChunk.__table__.indexes}
+
+    assert "idx_messages_unchunked_chat_created" in msg_indexes
+    msg_ddl = str(
+        CreateIndex(msg_indexes["idx_messages_unchunked_chat_created"]).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "ON messages (chat_id, created_at)" in msg_ddl
+    assert "WHERE chunked IS FALSE" in msg_ddl
+
+    assert "idx_chunks_unembedded_end_time" in chunk_indexes
+    chunk_ddl = str(
+        CreateIndex(chunk_indexes["idx_chunks_unembedded_end_time"]).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "ON dialogue_chunks (end_time DESC, id DESC)" in chunk_ddl
+    assert "WHERE embedding IS NULL" in chunk_ddl
 
 
 def test_llm_types_fail_fast_on_empty_model_and_effective_scorer():
