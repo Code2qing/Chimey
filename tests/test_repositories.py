@@ -301,3 +301,36 @@ async def test_count_messages_or_events_bigm_escaping_and_blank_keywords():
     assert "lower(messages.text) like" in str(count_stmt).lower()
     assert "%预算%" in count_stmt.params.values()
     assert "%a\\\\b\\%c\\_d%" in count_stmt.params.values()
+
+
+@pytest.mark.asyncio
+async def test_unchunked_queries_use_exists_and_bounded_top_n():
+    """验证 get_unchunked_chat_ids 走 EXISTS 半连接，且 get_unchunked_stats(max_count) 走有界倒序索引探测。"""
+    from sqlalchemy.dialects import postgresql
+
+    repo = MessageRepository()
+    mock_session = AsyncMock()
+    mock_session.execute.return_value = MagicMock(
+        fetchall=MagicMock(return_value=[(-1001,)]),
+        fetchone=MagicMock(return_value=(30, datetime(2026, 12, 16, tzinfo=UTC))),
+    )
+
+    chat_ids = await repo.get_unchunked_chat_ids(mock_session)
+    assert chat_ids == [-1001]
+    ids_sql = str(mock_session.execute.call_args_list[0][0][0].compile(dialect=postgresql.dialect())).lower()
+    assert "from chats" in ids_sql
+    assert "exists (" in ids_sql
+    assert "distinct" not in ids_sql
+
+    cnt, latest = await repo.get_unchunked_stats(mock_session, -1001, max_count=30)
+    assert cnt == 30
+    assert latest is not None
+    bounded_compiled = mock_session.execute.call_args_list[1][0][0].compile(dialect=postgresql.dialect())
+    bounded_sql = str(bounded_compiled).lower()
+    assert "order by messages.created_at desc" in bounded_sql
+    assert "limit" in bounded_sql
+    assert 30 in bounded_compiled.params.values()
+
+    await repo.get_unchunked_stats(mock_session, -1001)
+    exact_sql = str(mock_session.execute.call_args_list[2][0][0].compile(dialect=postgresql.dialect())).lower()
+    assert "limit" not in exact_sql

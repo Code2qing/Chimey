@@ -701,10 +701,10 @@ async def import_json_history(
         if interrupt_handler.stop_requested:
             return
 
-        # 检查数据库中是否存在该群的未分块消息
+        # 检查数据库中是否存在该群的未分块消息（只需探测是否存在，max_count=1 避免大群全量 COUNT）
         async with async_session_factory() as session:
             unchunked_in_db, _ = await message_repo.get_unchunked_stats(
-                session, chat_id, start_time=start_time
+                session, chat_id, start_time=start_time, max_count=1
             )
 
         if unchunked_in_db > 0:

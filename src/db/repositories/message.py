@@ -1,11 +1,11 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import and_, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.models import Message
+from src.db.models import Chat, Message
 from src.db.repositories.base import BaseRepository
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 
@@ -312,11 +312,11 @@ class MessageRepository(BaseRepository[Message]):
         session: AsyncSession,
         start_time: datetime | None = None,
     ) -> list[int]:
-        """查询所有存在未分块消息的 chat_id（可指定起始时间过滤）"""
-        conditions = [Message.chunked.is_(False)]
+        """查询所有存在未分块消息的 chat_id（由 chats 驱动 EXISTS，避免大表全量去重扫描）。"""
+        exists_conditions = [Message.chat_id == Chat.chat_id, Message.chunked.is_(False)]
         if start_time is not None:
-            conditions.append(Message.created_at >= start_time)
-        stmt = select(Message.chat_id).where(*conditions).distinct()
+            exists_conditions.append(Message.created_at >= start_time)
+        stmt = select(Chat.chat_id).where(exists().where(*exists_conditions))
         res = await session.execute(stmt)
         return [row[0] for row in res.fetchall()]
 
@@ -325,13 +325,24 @@ class MessageRepository(BaseRepository[Message]):
         session: AsyncSession,
         chat_id: int,
         start_time: datetime | None = None,
+        max_count: int | None = None,
     ) -> tuple[int, datetime | None]:
-        """获取某群未分块消息的数量与最新消息时间（可指定起始时间过滤）"""
+        """获取某群未分块消息数量与最新消息时间；指定 max_count 时仅倒序扫描前 N 条索引。"""
         conditions = [Message.chat_id == chat_id, Message.chunked.is_(False)]
         if start_time is not None:
             conditions.append(Message.created_at >= start_time)
 
-        stmt = select(func.count(Message.id), func.max(Message.created_at)).where(*conditions)
+        if max_count is not None and max_count > 0:
+            subq = (
+                select(Message.created_at.label("created_at"))
+                .where(*conditions)
+                .order_by(Message.created_at.desc())
+                .limit(max_count)
+                .subquery()
+            )
+            stmt = select(func.count(), func.max(subq.c.created_at))
+        else:
+            stmt = select(func.count(Message.id), func.max(Message.created_at)).where(*conditions)
         res = await session.execute(stmt)
         return res.fetchone() or (0, None)
 

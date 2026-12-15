@@ -277,5 +277,6 @@ async def test_chunker_processes_all_history_without_recent_days_cutoff():
     assert mock_chunk_repo.create_chunk.call_args.kwargs["embedding"] is None
     mock_msg_repo.get_unchunked_chat_ids.assert_awaited_once()
     assert "start_time" not in mock_msg_repo.get_unchunked_chat_ids.call_args.kwargs
+    assert mock_msg_repo.get_unchunked_stats.call_args.kwargs["max_count"] == 30
 
 
