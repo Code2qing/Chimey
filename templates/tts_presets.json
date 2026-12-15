@@ -11,8 +11,8 @@
       "voices": [
         {
           "display_name": "温柔女声 (S3 免费档)",
-          "model_key": "fish-audio/s3-pro-free",
-          "voice_id": "",
+          "model_key": "s3-pro-free",
+          "voice_id": "6ce7ea8ada884bf3889fa7c7fb206691",
           "emotion_syntax": "fish_s3",
           "speed": 1.0,
           "response_format": "opus",
@@ -20,16 +20,16 @@
         },
         {
           "display_name": "元气少女 (S3 免费档)",
-          "model_key": "fish-audio/s3-pro-free",
-          "voice_id": "",
+          "model_key": "s3-pro-free",
+          "voice_id": "0abe0797afb84a958e9f7e8a4823b2f9",
           "emotion_syntax": "fish_s3",
-          "speed": 1.08,
+          "speed": 1.0,
           "response_format": "opus",
           "price_per_m_bytes": 0.0
         },
         {
           "display_name": "标准高清 (S3 Pro 付费档)",
-          "model_key": "fish-audio/s3-pro",
+          "model_key": "s3-pro",
           "voice_id": "",
           "emotion_syntax": "fish_s3",
           "speed": 1.0,
