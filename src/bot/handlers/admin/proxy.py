@@ -429,8 +429,8 @@ async def handle_proxy_chat_message(
 async def fallback_private(message: Message) -> None:
     bot = message.bot
     text = (
-        "👋 您好！我是 **Chimey（轻铃）**，有记忆、懂气氛的 Telegram AI 群友。\n\n"
-        "💡 请将我添加到群组中并在群聊中使用。\n"
-        "⚠️ 私聊管理功能仅对超级管理员开放。"
+        "👋 你好！我是 **Chimey（轻铃）**，有记忆、懂气氛的 Telegram AI 群友。\n\n"
+        "💡 请把我拉进群组并由管理员激活后，在群里 `@我`、发 `/ask` 或直接回复我的消息开聊。\n"
+        "ℹ️ 私聊管理功能仅限超级管理员使用，发送 /start 可查看功能介绍。"
     )
     await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)

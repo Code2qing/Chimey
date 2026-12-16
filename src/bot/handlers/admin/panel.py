@@ -66,12 +66,12 @@ async def cb_panel_root(
 ) -> None:
     """回到控制台首页；顺带清理可能残留的文本输入状态。"""
     await state.clear()
-    total_chats, active_chats, active_bots = await _load_root_overview(
+    total_chats, active_chats, active_bots, has_main_model = await _load_root_overview(
         session_factory, chat_repo=chat_repo
     )
     await _edit_panel(
         callback,
-        _render_root_text(total_chats, active_chats, active_bots),
+        _render_root_text(total_chats, active_chats, active_bots, has_main_model=has_main_model),
         _build_root_keyboard(),
         is_html=True,
     )

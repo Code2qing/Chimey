@@ -246,11 +246,18 @@ async def handle_retrieval_wizard_input(
     await state.clear()
     stats = await _load_retrieval_stats_safe(session_factory, config_store)
     label = "Embedding" if kind == "embed" else "Rerank"
+    snap_after = config_store.get()
+    is_enabled = snap_after.embedding_enabled if kind == "embed" else snap_after.rerank_enabled
+    switch_tip = (
+        f"⚠️ <b>注意：当前 {label} 总开关仍为关闭状态</b>，请先点击下方「🔌 测试 {label}」确认连通，再点击「⚡ 一键开启 {label}」使其生效！"
+        if not is_enabled
+        else f"💡 建议点击下方「🔌 测试 {label}」验证新配置连通性。"
+    )
     prefix = (
         f"✅ <b>{label} 已按 {html.escape(tpl.name)} 模板保存！</b>（原密钥消息已尝试撤回）\n"
         f"• API Base：<code>{html.escape(api_base)}</code>\n"
         f"• 模型：<code>{html.escape(model)}</code>\n"
-        f"💡 建议点击下方「🔌 测试 {label}」验证连通性，再开启对应总开关。"
+        f"{switch_tip}"
     )
     await _send_panel_message(
         message.bot,
@@ -285,6 +292,8 @@ async def cb_retrieval_test_connection(
             )
             dim, elapsed = await test_svc.test_connection()
             prefix = f"✅ <b>Embedding 连通性测试通过！</b>（实际维度：<code>{dim} 维</code>，与库列一致，耗时 <code>{elapsed:.2f}s</code>）"
+            if not snap.embedding_enabled:
+                prefix += "\n⚠️ <b>提示：Embedding 总开关当前尚未开启</b>，请点击下方「⚡ 一键开启 Embedding」使其生效！"
         except Exception as exc:
             prefix = f"❌ <b>Embedding 连通性测试失败</b>：{html.escape(str(exc))}"
     else:
@@ -293,6 +302,8 @@ async def cb_retrieval_test_connection(
                 snap.rerank_api_base, snap.rerank_api_key, snap.rerank_model
             )
             prefix = f"✅ <b>Rerank 连通性测试通过！</b>（Top1 得分 <code>{top_score:.4f}</code>，耗时 <code>{elapsed:.2f}s</code>）"
+            if not snap.rerank_enabled:
+                prefix += "\n⚠️ <b>提示：Rerank 总开关当前尚未开启</b>，请点击下方「⚡ 一键开启 Rerank」使其生效！"
         except Exception as exc:
             prefix = f"❌ <b>Rerank 连通性测试失败</b>：{html.escape(str(exc))}"
     await _refresh_category_panel(

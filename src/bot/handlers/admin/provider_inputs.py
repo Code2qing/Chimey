@@ -8,9 +8,11 @@ from aiogram.types import Message
 from sqlalchemy.exc import IntegrityError
 
 from src.bot.utils.sender import safe_send_message
+from src.db.models import ChatLLMConfig
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
+from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 from src.services.llm import DEFAULT_LLM_PROTOCOL
 from src.services.llm_config import (
     LLMConfigError,
@@ -276,8 +278,17 @@ async def _handle_add_model_input(
         await state.clear()
         return
     await state.clear()
+    show_set_global_main = False
     async with session_factory() as session:
         fresh = await repo.get_model(session, model.id)
+        if fresh is not None:
+            try:
+                binding = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+                show_set_global_main = binding is None or (
+                    isinstance(binding, ChatLLMConfig) and binding.main_model_id is None
+                )
+            except Exception:
+                show_set_global_main = False
     if fresh is None:
         return
     test_note = ""
@@ -289,10 +300,15 @@ async def _handle_add_model_input(
             test_note = "\n🔌 <b>自动连通性测试通过！</b>"
         except (LLMConfigError, LLMConfigValidationError) as exc:
             test_note = f"\n⚠️ 自动连通性测试未通过：{html.escape(str(exc))}"
+    bind_tip = (
+        "\n💡 检测到尚未绑定全局默认主模型，可点击下方「🎯 设为全局默认主模型」一键启用。"
+        if show_set_global_main
+        else ""
+    )
     await _send_panel_reply(
         message,
-        f"✅ 模型 <b>{html.escape(fresh.display_name)}</b> 已创建！{test_note}\n\n{_render_model_text(fresh)}",
-        _build_model_keyboard(fresh),
+        f"✅ 模型 <b>{html.escape(fresh.display_name)}</b> 已创建！{test_note}{bind_tip}\n\n{_render_model_text(fresh)}",
+        _build_model_keyboard(fresh, show_set_global_main=show_set_global_main),
     )
 
 

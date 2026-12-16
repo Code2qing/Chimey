@@ -16,6 +16,14 @@ from src.services.llm_config import mask_api_key
 
 from .utils import _grid_buttons
 
+_CHOICE_DISPLAY_LABELS: dict[str, dict[str, str]] = {
+    "usage_footer_mode": {
+        "auto": "自动(有单价显示)",
+        "on": "始终显示",
+        "off": "始终隐藏",
+    },
+}
+
 
 def _format_scalar_value(spec: ConfigSpec, value: Any, *, short: bool = False) -> str:
     """将配置项当前值格式化为适合面板正文或按钮展示的纯文本。"""
@@ -23,6 +31,10 @@ def _format_scalar_value(spec: ConfigSpec, value: Any, *, short: bool = False) -
         return mask_api_key(str(value) if value else None)
     if spec.value_type == "bool":
         return "🟢 开启" if value else "🔴 关闭"
+    if spec.value_type == "choice":
+        mapped = _CHOICE_DISPLAY_LABELS.get(spec.key, {}).get(str(value))
+        if mapped:
+            return mapped
     if value is None or value == "":
         return "未设置" if spec.value_type != "optional_regex" else "内置默认"
     if spec.value_type == "multiline_str":
@@ -136,7 +148,7 @@ def _render_gcfg_category_text(
         lines.append(f"- <b>{html.escape(spec.label)}</b>：<code>{disp}</code>{tag}")
     if category == "proactive":
         s1_on = "🟢 已开启" if snap.proactive_stage1_systemone_enabled else "🔴 已关闭"
-        lines.append(f"- <b>System-One 语义评估</b>：{s1_on}（点击下方入口配置详情）")
+        lines.append(f"- <b>Jev 语义初筛</b>：{s1_on}（可选，点击下方入口配置）")
     lines.append("\n点击下方按钮切换开关、使用向导或微调单项参数：")
     return "\n".join(lines)
 
@@ -148,6 +160,23 @@ def _build_gcfg_category_keyboard(category: str, store: GlobalConfigStore) -> In
     specs = get_specs_by_category(category)
     rows: list[list[InlineKeyboardButton]] = []
     if category == "retrieval":
+        quick_enable_row: list[InlineKeyboardButton] = []
+        if snap.embedding_model and snap.embedding_api_base and not snap.embedding_enabled:
+            quick_enable_row.append(
+                InlineKeyboardButton(
+                    text="⚡ 一键开启 Embedding",
+                    callback_data="adm:gc:t:embedding_enabled",
+                )
+            )
+        if snap.rerank_model and snap.rerank_api_base and not snap.rerank_enabled:
+            quick_enable_row.append(
+                InlineKeyboardButton(
+                    text="⚡ 一键开启 Rerank",
+                    callback_data="adm:gc:t:rerank_enabled",
+                )
+            )
+        if quick_enable_row:
+            rows.append(quick_enable_row)
         rows.extend(
             [
                 [
@@ -171,7 +200,7 @@ def _build_gcfg_category_keyboard(category: str, store: GlobalConfigStore) -> In
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"🤖 System-One 语义评估（{s1_tag}）",
+                    text=f"🤖 Jev 语义初筛（{s1_tag}）",
                     callback_data="adm:gc:c:proactive_systemone",
                 )
             ]

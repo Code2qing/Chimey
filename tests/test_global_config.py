@@ -427,12 +427,12 @@ async def test_global_config_store_concurrency_rollback_and_url_bounds():
     )
     assert str(store.get().llm_max_iterations) == db_state["llm_max_iterations"]
 
-    # 并发 toggle 两次：开关回到默认 False 且自动清除自定义键
+    # 并发 toggle 两次：开关回到默认 True 且自动清除自定义键
     await asyncio.gather(
         store.toggle_bool(sf, "web_search_enabled"),
         store.toggle_bool(sf, "web_search_enabled"),
     )
-    assert store.get().web_search_enabled is False
+    assert store.get().web_search_enabled is True
     assert "web_search_enabled" not in db_state
     assert not store.is_overridden("web_search_enabled")
 

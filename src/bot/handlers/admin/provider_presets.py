@@ -10,9 +10,11 @@ from sqlalchemy.exc import IntegrityError
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminPanelInputState
+from src.db.models import ChatLLMConfig
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
+from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 from src.services.llm import (
     DEFAULT_LLM_PROTOCOL,
     LLM_PROTOCOL_LABELS,
@@ -190,11 +192,22 @@ def _render_remote_models_panel(
     existing_keys: set[str],
     page: int,
     notice: str = "",
+    quick_bind_model: tuple[int, str] | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     page_items, cur_page, total_pages = _paginate_items(
         remote_models, page, _REMOTE_MODELS_PAGE_SIZE
     )
     rows: list[list[InlineKeyboardButton]] = []
+    if quick_bind_model is not None:
+        mid_val, m_label = quick_bind_model
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"🎯 设为全局默认主模型（{truncate_label(m_label, 18)}）",
+                    callback_data=f"adm:llmbind:{GLOBAL_CONFIG_CHAT_ID}:main:{mid_val}",
+                )
+            ]
+        )
     for idx, item in enumerate(page_items):
         global_idx = cur_page * _REMOTE_MODELS_PAGE_SIZE + idx
         mid = item["id"]
@@ -338,21 +351,44 @@ async def cb_provider_pick_remote_model(
         await callback.answer("模型 ID 为空或超过 128 字符限制，无法导入", show_alert=True)
         return
     display_name = (str(picked.get("display_name") or "").strip() or model_key)[:128]
+    created_id: int | None = None
     try:
         async with session_factory.begin() as session:
-            await llm_repository.create_model(
+            created = await llm_repository.create_model(
                 session, provider_id=pid, model_key=model_key, display_name=display_name
             )
+            raw_id = getattr(created, "id", None)
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                created_id = raw_id
         notice = f"✅ 已导入模型 <code>{html.escape(model_key)}</code>（可在供应商页点开调整多模态/思考与单价）。"
         toast = "导入成功"
     except IntegrityError:
         notice = f"ℹ️ 模型 <code>{html.escape(model_key)}</code> 已存在，跳过重复导入。"
         toast = "模型已存在"
 
+    quick_bind_model: tuple[int, str] | None = None
     async with session_factory() as session:
         provider = await llm_repository.get_provider(session, pid)
         prov_name = provider.name if provider else "供应商"
         existing_keys = {m.model_key for m in (provider.models or [])} if provider else set()
-    text, kb = _render_remote_models_panel(pid, prov_name, cached, existing_keys, page, notice=notice)
+        if created_id is not None:
+            try:
+                binding = await llm_repository.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+                if binding is None or (
+                    isinstance(binding, ChatLLMConfig) and binding.main_model_id is None
+                ):
+                    quick_bind_model = (created_id, display_name)
+                    notice += "\n💡 检测到尚未绑定全局默认主模型，可点击下方按钮一键绑定。"
+            except Exception:
+                pass
+    text, kb = _render_remote_models_panel(
+        pid,
+        prov_name,
+        cached,
+        existing_keys,
+        page,
+        notice=notice,
+        quick_bind_model=quick_bind_model,
+    )
     await _edit_panel(callback, text, kb, is_html=True)
     await callback.answer(toast)

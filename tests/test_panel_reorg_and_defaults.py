@@ -320,7 +320,7 @@ async def test_group_flowctl_max_iterations_ui_input_and_reset():
     # 6 项流控参数排 3 行（每行 2 列）+ 1 行返回 = 4 行
     assert len(kb_default.inline_keyboard) == 4
     assert all(len(row) == 2 for row in kb_default.inline_keyboard[:3])
-    assert any("最大迭代轮数：全局(8)" in b.text for b in _all_buttons(kb_default))
+    assert any("单次最多工具轮数：全局(8)" in b.text for b in _all_buttons(kb_default))
 
     repo = AsyncMock()
     repo.get_chat.return_value = chat
@@ -395,7 +395,7 @@ async def test_superadmin_panel_reorganization_hierarchy_and_navigation():
 
     # 3. 模型与供应商中心：包含 🖼️ 视觉参数子页入口，返回指向全局配置
     llm_text = _render_llmhub_text(None, [])
-    assert "视觉转写参数" in llm_text
+    assert "看图缩放参数" in llm_text
     llm_cbs = [b.callback_data for b in _all_buttons(_build_llmhub_keyboard(None, []))]
     assert "adm:gc:c:vision" in llm_cbs
     assert llm_cbs[-1] == "adm:gcfg"
@@ -722,7 +722,7 @@ async def test_review_l2_l3_m4_agent_bounds_none_inheritance_vision_and_repo_cle
     await handle_gcfg_value_input(msg_vis, fsm, sf, config_store=store)
     assert store.get().vision_max_dimension == 2048
     vis_panel = msg_vis.bot.send_message.await_args_list[-1]
-    assert "视觉转写参数" in vis_panel.kwargs["text"]
+    assert "看图缩放与超时" in vis_panel.kwargs["text"]
     assert _all_buttons(vis_panel.kwargs["reply_markup"])[-1].callback_data == "adm:llmhub"
 
     global_config_store.override_for_test(vision_max_dimension=2048, vision_timeout=45.0)

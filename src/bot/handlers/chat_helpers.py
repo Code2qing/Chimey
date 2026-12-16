@@ -18,6 +18,7 @@ from src.services.billing import (
     LLMCallUsage,
     append_quota_footer,
 )
+from src.services.global_config import get_global_config
 from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.ingestion import push_message_to_stream
 from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
@@ -245,9 +246,12 @@ async def settle_usage_and_append_footer(
     reply_obj: Any,
     clean_reply: str,
 ) -> str:
-    """持久化本次问答 Token 流水、短读今日已用额度，并返回带积分尾巴的展示文本。"""
+    """持久化本次问答 Token 流水，并按全局回复消耗提示策略决定是否追加积分尾巴。"""
     total_credits, total_tokens, records = _extract_usage_summary(reply_obj)
     await safe_record_usage_list(session_factory, l_repo, chat_id, user_id, message_id, records)
+    footer_mode = get_global_config().usage_footer_mode
+    if footer_mode == "off" or (footer_mode == "auto" and total_credits <= 0.0):
+        return (clean_reply or "").rstrip()
     try:
         async with session_factory() as session:
             raw_used = await l_repo.get_daily_quota_used(session, chat_id, timezone_str)
