@@ -31,6 +31,11 @@ wheels/
 # Environment
 .env
 .env.local
+.env.bak.*
+
+# Deploy state & local runtime PID
+.deploy_mode
+.chimey.pid
 
 # Testing & Quality
 .pytest_cache/

@@ -141,6 +141,7 @@
 ```text
 Chimey/
 ├── pyproject.toml                     # uv 项目依赖与 Ruff / Pytest 配置
+├── deploy.sh                          # 一键引导配置、部署与运维入口脚本（支持 curl | bash 与本地运行）
 ├── Dockerfile                         # 生产容器镜像构建文件
 ├── docker-compose.example.yml         # Docker Compose 一键编排模板（含历史导入工具容器）
 ├── .env.example                       # 启动基础设施环境变量模板
@@ -156,7 +157,8 @@ Chimey/
 ├── docs/
 │   ├── specs/                         # 系统架构、消息深链、主动搭话、多模态、计费与多 Bot 规范
 │   └── plans/                         # 功能演进设计计划（含 TTS 语音生成）
-├── scripts/                           # 生产级运维与离线数据工具
+├── scripts/                           # 生产级运维、部署模块与离线数据工具
+│   ├── deploy/                        # deploy.sh 模块化组件（向导、校验、依赖安装、Docker/uv 运维、预检）
 │   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与分块（支持断点续传）
 │   ├── rebuild_embedding_dimension.py # 重建 dialogue_chunks.embedding 向量列维度与 HNSW 索引
 │   ├── refresh_chunks_raw_content.py  # 存量分块就地刷新脚本（免重跑 Embedding）
@@ -206,7 +208,40 @@ Chimey/
 
 ## 🚀 快速开始与部署
 
-### 前置准备：创建 Telegram Bot 与配置 `.env`（通用）
+### ⚡ 一键交互式部署（最推荐）
+
+提供引导式一键脚本 [`deploy.sh`](deploy.sh)，支持**全新服务器远端一键拉取部署**与**仓库内本地运行**，可在向导中自由选择 **Docker Compose（内置 PG18 扩展 + Redis）** 或 **本地 `uv` 源码部署**：
+
+```bash
+# 方式 1：全新服务器远端一键安装（自动克隆仓库并进入配置向导）
+curl -fsSL https://raw.githubusercontent.com/Code2qing/Chimey/main/deploy.sh | bash
+
+# 方式 2：已克隆仓库后直接运行
+git clone https://github.com/Code2qing/Chimey.git
+cd Chimey
+./deploy.sh
+```
+
+脚本内置能力：
+- **依赖自动检测与引导安装**：自动检测 `git` / `Docker` / `Docker Compose` / `uv`，缺失时询问后通过官方脚本安装；
+- **必填字段向导与安全生成**：引导填写 `TELEGRAM_BOT_TOKEN`（支持多 Bot 逗号分隔，附短超时 `getMe` 软校验）、`SUPER_ADMIN_IDS` 与 `EMBEDDING_DIMENSIONS`；自动生成 `LLM_CONFIG_ENCRYPTION_KEY` 与 URL 安全的随机 PostgreSQL 密码，并提供可选高级项折叠（Telethon Userbot / 连接池调优）；
+- **安全可重入**：重复运行前自动备份 `.env.bak.<时间戳>` 并默认沿用已有密钥与数据库密码，避免破坏存量加密数据或 PG 数据卷，同时设置 `.env` 权限为 `600`；
+- **启动校验与日常运维**：Docker 模式自动生成 `docker-compose.yml`、等待健康检查并校验容器存活；本地 `uv` 模式执行 PG 扩展 / Redis 软性预检、自动迁移，并支持前台 / 后台（PID + 日志）/ Linux `systemd` 三种启动方式。
+
+部署完成后可直接使用内置运维子命令：
+
+```bash
+./deploy.sh status          # 查看服务运行状态
+./deploy.sh logs            # 跟踪实时日志（Docker 模式可指定 ./deploy.sh logs postgres）
+./deploy.sh restart         # 重启主服务
+./deploy.sh update          # git pull 拉取最新代码并重建/迁移重启
+./deploy.sh stop            # 停止服务
+./deploy.sh --reconfigure   # 重新进入配置向导修改 .env
+```
+
+---
+
+### 手动部署前置准备：创建 Telegram Bot 与配置 `.env`（通用）
 
 无论采用 Docker 还是本地源码部署，均需先完成以下基础配置：
 
