@@ -62,6 +62,7 @@ services:
   # 3. Chimey 核心主服务 (Bot 轮询 + IngestionWorker + ChunkerWorker)
   # =================================================================
   app:
+    image: chimey-app:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -98,6 +99,8 @@ services:
   # 4. 历史聊天记录导入专用工具容器 (通过 profile 隔离，不随 up 默认启动)
   # =================================================================
   importer:
+    # 与 app 共享同一镜像，确保导入脚本与 src/ 代码版本始终一致，避免只重建 app 后出现 ImportError
+    image: chimey-app:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -117,7 +120,6 @@ services:
     volumes:
       # 宿主机 ./data 目录挂载到容器内 /app/data
       - ./data:/app/data
-      - ./scripts:/app/scripts
     entrypoint: ["python", "scripts/import_history_json.py"]
 
 volumes:
