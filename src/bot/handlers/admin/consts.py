@@ -12,8 +12,8 @@ TZ_PRESETS = [
 
 PROACTIVE_MODES = {
     "all": "全部介入",
-    "utility_only": "仅实用",
-    "banter_only": "仅闲聊",
+    "utility_only": "仅实用求助",
+    "banter_only": "仅闲聊接梗",
 }
 
 # 高级配置项：面板键名 -> (数据库字段名, 显示名, 输入提示)
@@ -21,22 +21,22 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
     "cooldown_utility": (
         "proactive_cooldown_utility",
         "实用冷却",
-        "请输入实用冷却秒数（整数，如 1800）",
+        "请输入实用求助冷却秒数（整数，如 1800）",
     ),
     "cooldown_banter": (
         "proactive_cooldown_banter",
-        "幽默冷却",
-        "请输入幽默冷却秒数（整数，如 7200）",
+        "闲聊冷却",
+        "请输入闲聊接梗冷却秒数（整数，如 7200）",
     ),
     "min_message_gap": (
         "proactive_min_message_gap",
         "发言间隔",
-        "请输入两次发言至少间隔的真人消息数（整数，如 20）",
+        "请输入两次插话至少间隔的真人消息数（整数，如 20）",
     ),
     "max_daily_banter": (
         "proactive_max_daily_banter",
-        "每日幽默上限",
-        "请输入每日幽默插话上限次数（整数，如 3）",
+        "每日闲聊上限",
+        "请输入每日闲聊接梗上限次数（整数，如 3）",
     ),
     "velocity_window": (
         "proactive_velocity_window_seconds",
@@ -55,18 +55,18 @@ ADVANCED_CONFIG_ITEMS: dict[str, tuple[str, str, str]] = {
     ),
     "utility_delay": (
         "proactive_utility_delay_seconds",
-        "实用延迟",
-        "请输入实用求助迟滞等待秒数（非负数字，默认 60）",
+        "实用等待",
+        "请输入实用求助插话前等待秒数（先等群友回答避免抢答，非负数字，默认 60）",
     ),
     "banter_delay": (
         "proactive_banter_delay_seconds",
-        "幽默延迟",
-        "请输入幽默插话迟滞等待秒数（非负数字，默认 10）",
+        "闲聊等待",
+        "请输入闲聊接梗插话前等待秒数（非负数字，默认 10）",
     ),
     "quiet_hours": (
         "proactive_quiet_hours",
         "免打扰时段",
-        "请输入免打扰时段 <code>HH:MM-HH:MM</code>（如 01:00-08:00），发送 “无” 则清除",
+        "请输入免打扰时段 <code>HH:MM-HH:MM</code>（如 01:00-08:00），发送 <code>-</code> 清空",
     ),
 }
 
@@ -75,8 +75,8 @@ QUIET_HOURS_RE = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
 # 角色槽位名称映射
 LLM_SLOT_LABELS: dict[str, str] = {
     "main": "主问答模型",
-    "scorer": "意愿打分模型",
-    "vision": "视觉转写模型",
+    "scorer": "插话判断模型",
+    "vision": "看图模型",
 }
 
 # 供应商与模型管理面板的文本输入提示：键名 -> (显示名, 输入提示)
@@ -106,14 +106,14 @@ LLM_HUB_INPUT_FIELDS: dict[str, tuple[str, str]] = {
     ),
     "add_model": (
         "新增模型",
-        "直接输入厂商原生模型 ID <code>model_key</code>（无需 <code>openai/</code> 前缀）：\n"
+        "直接输入厂商原生模型 ID（无需 <code>openai/</code> 前缀）：\n"
         "• 基础格式：<code>deepseek-ai/DeepSeek-V3</code> 或 <code>deepseek-chat | DeepSeek-V3</code>\n"
         "• 可选一步附带能力与单价：\n"
-        "  <code>model_key | 显示名 | vision,reasoning | 输入价,缓存价,输出价</code>\n"
+        "  <code>模型ID | 显示名 | vision,reasoning | 输入价,缓存价,输出价</code>\n"
         "  （例：<code>gpt-4.1 | GPT-4.1 | vision | 2000,500,8000</code>）",
     ),
     "edit_model_key": (
-        "修改调用标识 (model_key)",
+        "修改模型 ID",
         "请输入新的厂商原生模型 ID（如 <code>deepseek-ai/DeepSeek-V3</code>、<code>claude-sonnet-4-5</code>）：",
     ),
     "edit_model_name": (
@@ -163,7 +163,7 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
     ),
     "max_iterations": (
         "agent_max_iterations",
-        "最大迭代轮数",
-        "请输入本群单次问答允许的最大工具调用迭代轮数（整数，1 ~ 20），发送 <code>-</code> 恢复继承全局默认",
+        "单次最多工具轮数",
+        "请输入本群单次问答允许调用几轮检索/搜索工具（整数，1 ~ 20），发送 <code>-</code> 恢复跟随全局默认",
     ),
 }

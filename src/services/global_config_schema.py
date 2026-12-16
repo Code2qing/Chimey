@@ -62,6 +62,7 @@ class GlobalConfigSnapshot:
     # 基础与问答
     inactive_prompt_admin_username: str | None = None
     llm_max_iterations: int = DEFAULT_AGENT_MAX_ITERATIONS
+    usage_footer_mode: str = "auto"
     # 向量与检索
     embedding_enabled: bool = False
     embedding_model: str | None = None
@@ -74,7 +75,7 @@ class GlobalConfigSnapshot:
     rerank_api_base: str | None = None
     rerank_api_key: str = ""
     # 网络搜索
-    web_search_enabled: bool = False
+    web_search_enabled: bool = True
     web_search_provider: str = "auto"
     tavily_api_key: str | None = None
     web_search_max_results: int = 5

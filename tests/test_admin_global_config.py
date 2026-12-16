@@ -100,10 +100,11 @@ async def test_global_config_panel_toggle_cycle_edit_secret_and_reset(monkeypatc
     await cb_gcfg_category(cb_cat, fsm, config_store=store)
     assert "网络搜索" in cb_cat.message.edit_text.await_args.args[0]
 
-    # 2. 一键切换 bool 开关与循环 choice
+    # 2. 一键切换 bool 开关（网络搜索默认 True -> 切换为 False）与循环 choice
+    assert store.get().web_search_enabled is True
     cb_toggle = _make_callback("adm:gc:t:web_search_enabled")
     await cb_gcfg_toggle(cb_toggle, fsm, sf, config_store=store)
-    assert store.get().web_search_enabled is True
+    assert store.get().web_search_enabled is False
 
     cb_cycle = _make_callback("adm:gc:y:web_search_provider")
     await cb_gcfg_cycle(cb_cycle, fsm, sf, config_store=store)
@@ -142,10 +143,10 @@ async def test_global_config_panel_toggle_cycle_edit_secret_and_reset(monkeypatc
     await handle_gcfg_value_input(msg_bad, fsm, sf, config_store=store)
     assert await fsm.get_state() == AdminGlobalConfigInputState.waiting_value
 
-    # 5. 一键恢复默认
+    # 5. 一键恢复默认（网络搜索默认 True）
     cb_reset = _make_callback("adm:gc:r:web_search_enabled")
     await cb_gcfg_reset(cb_reset, fsm, sf, config_store=store)
-    assert store.get().web_search_enabled is False
+    assert store.get().web_search_enabled is True
     mock_repo.delete_key.assert_awaited_once()
 
 
@@ -188,7 +189,7 @@ async def test_proactive_center_flat_10_params_and_input_validation(fake_redis):
     )
     assert "窗口 <code>180s</code>" in text
     assert "实用 <code>45s</code>" in text
-    assert "幽默 <code>8.5s</code>" in text
+    assert "闲聊 <code>8.5s</code>" in text
     assert "近 3 分钟热度" in text
 
     kb = _build_proactive_center_keyboard(chat, is_penalty=False)
@@ -276,3 +277,121 @@ async def test_global_config_clear_secret_without_encryption_key_and_proactive_u
     repo.update_proactive_config.assert_awaited_once_with(
         sf.write_sessions[-1], chat_id=-10089, proactive_quiet_hours=None
     )
+
+
+@pytest.mark.asyncio
+async def test_usage_footer_mode_auto_on_off():
+    """验证回复消耗提示策略：auto 有单价时显示、0 单价隐藏；on 始终显示；off 始终隐藏。"""
+    from types import SimpleNamespace
+
+    from src.bot.handlers.chat_helpers import settle_usage_and_append_footer
+    from src.services.global_config import global_config_store
+
+    sf = FakeSessionFactory()
+    l_repo = AsyncMock()
+    l_repo.get_daily_quota_used.return_value = 5.0
+    zero_reply = SimpleNamespace(usage_records=[], total_credits=0.0, total_tokens=120)
+    paid_reply = SimpleNamespace(usage_records=[], total_credits=2.5, total_tokens=800)
+
+    # 默认 auto：0 单价隐藏，有单价显示
+    global_config_store.override_for_test(usage_footer_mode="auto")
+    out_zero = await settle_usage_and_append_footer(
+        sf, l_repo, -1001, 1, 10, "Asia/Shanghai", 1000.0, zero_reply, "干净回复"
+    )
+    assert out_zero == "干净回复"
+    out_paid = await settle_usage_and_append_footer(
+        sf, l_repo, -1001, 1, 11, "Asia/Shanghai", 1000.0, paid_reply, "计费回复"
+    )
+    assert "本次消耗 `2.50` Credits" in out_paid
+
+    # on：0 单价也显示
+    global_config_store.override_for_test(usage_footer_mode="on")
+    out_on = await settle_usage_and_append_footer(
+        sf, l_repo, -1001, 1, 12, "Asia/Shanghai", 1000.0, zero_reply, "强制展示"
+    )
+    assert "本次消耗 `0.00` Credits" in out_on
+
+    # off：有单价也隐藏
+    global_config_store.override_for_test(usage_footer_mode="off")
+    out_off = await settle_usage_and_append_footer(
+        sf, l_repo, -1001, 1, 13, "Asia/Shanghai", 1000.0, paid_reply, "静默计费"
+    )
+    assert out_off == "静默计费"
+
+
+@pytest.mark.asyncio
+async def test_root_cold_start_hints_and_model_quick_bind_button():
+    """验证控制台首页冷启动提醒，以及导入首个模型时全局主模型为空出现一键绑定按钮。"""
+    from types import SimpleNamespace
+
+    from src.bot.handlers.admin.keyboards import _render_root_text
+    from src.bot.handlers.admin.provider_presets import cb_provider_pick_remote_model
+
+    root_no_model = _render_root_text(1, 0, 1, has_main_model=False)
+    assert "尚未配置默认主模型" in root_no_model
+    assert "/activate" in root_no_model
+
+    root_ready = _render_root_text(1, 1, 1, has_main_model=True)
+    assert "尚未配置默认主模型" not in root_ready
+
+    fsm = _make_fsm()
+    await fsm.update_data(
+        remote_models_provider_id=7,
+        remote_models_cache=[{"id": "gpt-4.1", "display_name": "GPT-4.1"}],
+    )
+    l_repo = AsyncMock()
+    l_repo.create_model.return_value = SimpleNamespace(id=42)
+    l_repo.get_provider.return_value = SimpleNamespace(name="OpenAI", models=[])
+    l_repo.get_binding.return_value = None
+
+    cb = _make_callback("adm:provmdlpick:7:0:0")
+    await cb_provider_pick_remote_model(cb, fsm, FakeSessionFactory(), llm_repository=l_repo)
+    sent_text = cb.message.edit_text.await_args.args[0]
+    sent_kb = cb.message.edit_text.await_args.kwargs["reply_markup"]
+    assert "尚未绑定全局默认主模型" in sent_text
+    assert any(b.callback_data == "adm:llmbind:0:main:42" for b in _all_buttons(sent_kb))
+
+
+@pytest.mark.asyncio
+async def test_retrieval_wizard_and_test_prompt_enable_switch(monkeypatch):
+    """验证 Embedding 接入向导完成与测试通过后，若总开关关闭则醒目提示并展示一键开启按钮。"""
+    from unittest.mock import patch
+
+    from src.bot.handlers.admin.retrieval_wizard import (
+        cb_retrieval_test_connection,
+        handle_retrieval_wizard_input,
+    )
+    from src.bot.states import AdminRetrievalWizardState
+
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    store = GlobalConfigStore(repo=AsyncMock())
+    sf = FakeSessionFactory()
+    fsm = _make_fsm()
+    await fsm.set_state(AdminRetrievalWizardState.waiting_credentials)
+    await fsm.update_data(wizard_kind="embed", wizard_tpl_id="siliconflow")
+
+    msg = MagicMock(text="sk-embed-123", message_id=70, chat=MagicMock(id=123), bot=AsyncMock())
+    msg.bot.send_message = AsyncMock()
+    msg.delete = AsyncMock()
+    await handle_retrieval_wizard_input(msg, fsm, sf, config_store=store)
+
+    saved_call = msg.bot.send_message.await_args
+    assert "总开关仍为关闭状态" in saved_call.kwargs["text"]
+    assert any(
+        b.callback_data == "adm:gc:t:embedding_enabled" and "一键开启" in b.text
+        for b in _all_buttons(saved_call.kwargs["reply_markup"])
+    )
+
+    cb_test = _make_callback("adm:ret:test:embed")
+    with patch(
+        "src.bot.handlers.admin.retrieval_wizard.EmbeddingService.test_connection",
+        new=AsyncMock(return_value=(1024, 0.25)),
+    ):
+        await cb_retrieval_test_connection(cb_test, fsm, sf, config_store=store)
+    test_text = cb_test.message.edit_text.await_args.args[0]
+    assert "Embedding 总开关当前尚未开启" in test_text
+
+    # 开启总开关后，一键开启快捷按钮自动消失
+    await store.toggle_bool(sf, "embedding_enabled")
+    kb_after = _build_gcfg_category_keyboard("retrieval", store)
+    assert not any("一键开启 Embedding" in b.text for b in _all_buttons(kb_after))

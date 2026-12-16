@@ -78,11 +78,11 @@ async def check_and_handle_negative_feedback(
     )
     if window_count >= 3:
         notice = (
-            "🤐 已为您保持安静。由于 7 天内多次收到负向反馈，我将停止在本群主动发言。\n"
-            "管理员可随时在私聊中使用 `/set_proactive` 指令重新开启。"
+            "🤐 收到，本群一周内已多次提醒，我先关闭本群的主动插话啦。\n"
+            "管理员可随时在私聊控制台（群组管理 → 主动讨论）重新开启。"
         )
     else:
-        notice = f"🤐 已为您保持安静，4 小时内我将不会再主动发言 (7天内负反馈累计: {window_count}/3)。"
+        notice = f"🤐 收到，4 小时内我先不主动插话（一周内累计 {window_count}/3 次将自动关闭）。"
     await safe_send_message(
         bot=bot, chat_id=chat_id, text=notice, reply_to_message_id=message.message_id, parse_mode="HTML"
     )
@@ -169,14 +169,20 @@ async def handle_inactive_group_prompt(
     if not allowed:
         return
     admin = (get_global_config().inactive_prompt_admin_username or "").strip()
-    contact_line = (
-        f"请联系 BOT 管理员 {admin if admin.startswith('@') else f'@{admin}'} 激活本群后再试～"
-        if admin
-        else "请联系 BOT 管理员激活本群后再试～"
-    )
+    if admin:
+        admin_handle = admin if admin.startswith("@") else f"@{admin}"
+        contact_line = (
+            f"请联系 BOT 管理员 {admin_handle} 激活本群后再试～\n"
+            f"（管理员私聊发送 `/activate {chat_id}` 即可启用）"
+        )
+    else:
+        contact_line = (
+            f"请联系 BOT 管理员激活本群后再试～\n"
+            f"（管理员私聊发送 `/activate {chat_id}` 即可启用）"
+        )
     text = (
-        "👋 您好！我是 **Chimey**\n\n"
-        "❗️本群尚未激活，我不会对任何消息进行回复，也不会存储索引本群消息\n\n"
+        "👋 您好！我是 **Chimey（轻铃）**\n\n"
+        "❗️本群尚未激活，我暂不回复消息，也不会记录本群聊天内容。\n\n"
         f"🆔 群组 ID：`{chat_id}`\n\n"
         + contact_line
     )

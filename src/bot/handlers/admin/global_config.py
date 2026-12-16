@@ -175,7 +175,8 @@ async def cb_gcfg_cycle(
         return
     next_val = await config_store.cycle_choice(session_factory, spec.key)
     await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
-    await callback.answer(f"{spec.label}已切换为：{next_val}")
+    next_disp = _format_scalar_value(spec, next_val, short=True)
+    await callback.answer(f"{spec.label}已切换为：{next_disp}")
 
 
 @admin_router.callback_query(F.data.startswith("adm:gc:e:"), SuperAdminFilter())

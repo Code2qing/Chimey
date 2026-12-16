@@ -44,10 +44,10 @@ def _render_llmhub_text(
         "📌 <b>全局默认角色绑定</b>：",
         f"- 主问答模型：{_format_model_tag(main_m)}",
         f"- 主模型思考档位：<code>{html.escape(main_eff) if (main_m and main_m.supports_reasoning) else '不支持/关闭'}</code>",
-        f"- 意愿打分模型：{_format_model_tag(scorer_m, '跟随主模型')}",
-        f"- 打分思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
-        f"- 视觉转写模型：{_format_model_tag(vision_m, '自动(主模型直连或未配)')}",
-        f"- 视觉转写参数：边长 <code>{gcfg.vision_max_dimension}px</code> ｜ JPEG <code>{gcfg.vision_jpeg_quality}</code> ｜ 超时 <code>{gcfg.vision_timeout:g}s</code>\n",
+        f"- 插话判断模型：{_format_model_tag(scorer_m, '跟随主模型')}",
+        f"- 判断思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
+        f"- 看图模型：{_format_model_tag(vision_m, '自动(主模型支持看图时直连)')}",
+        f"- 看图缩放参数：边长 <code>{gcfg.vision_max_dimension}px</code> ｜ JPEG <code>{gcfg.vision_jpeg_quality}</code> ｜ 超时 <code>{gcfg.vision_timeout:g}s</code>\n",
         f"🏢 <b>已注册供应商</b>：<code>{len(providers)}</code> 个 ｜ <b>模型总数</b>：<code>{total_models}</code> 个",
     ]
     return "\n".join(lines)
@@ -69,18 +69,18 @@ def _build_llmhub_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text="⚡ 全局打分模型", callback_data=f"adm:llmslot:{cid}:scorer"
+                text="⚡ 全局插话判断模型", callback_data=f"adm:llmslot:{cid}:scorer"
             ),
             InlineKeyboardButton(
-                text="🧠 打分思考档位", callback_data=f"adm:llmeff:{cid}:scorer"
+                text="🧠 判断思考档位", callback_data=f"adm:llmeff:{cid}:scorer"
             ),
         ],
         [
             InlineKeyboardButton(
-                text="👁️ 全局视觉模型", callback_data=f"adm:llmslot:{cid}:vision"
+                text="👁️ 全局看图模型", callback_data=f"adm:llmslot:{cid}:vision"
             ),
             InlineKeyboardButton(
-                text="🖼️ 视觉参数", callback_data="adm:gc:c:vision"
+                text="🖼️ 看图参数", callback_data="adm:gc:c:vision"
             ),
         ],
     ]
@@ -205,7 +205,7 @@ def _render_model_text(model: LLMModel) -> str:
     return (
         f"🤖 <b>模型详情：{html.escape(model.display_name or '')}</b>\n\n"
         f"- <b>所属供应商</b>：<code>{prov_name}</code>\n"
-        f"- <b>调用标识 (model_key)</b>：<code>{html.escape(model.model_key or '')}</code>\n"
+        f"- <b>模型 ID</b>：<code>{html.escape(model.model_key or '')}</code>\n"
         f"- <b>多模态看图</b>：{v_str}\n"
         f"- <b>思考档位调节</b>：{r_str}\n\n"
         "💰 <b>Token Credits 单价（每百万 Tokens）</b>：\n"
@@ -215,13 +215,25 @@ def _render_model_text(model: LLMModel) -> str:
     )
 
 
-def _build_model_keyboard(model: LLMModel) -> InlineKeyboardMarkup:
+def _build_model_keyboard(
+    model: LLMModel, *, show_set_global_main: bool = False
+) -> InlineKeyboardMarkup:
     """构建单个模型配置与测试内联键盘"""
     mid = model.id
     v_btn = f"👁️ 多模态：{'🟢支持' if model.supports_vision else '🔴不支持'}"
     r_btn = f"🧠 思考档位：{'🟢支持' if model.supports_reasoning else '🔴不支持'}"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    rows: list[list[InlineKeyboardButton]] = []
+    if show_set_global_main:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🎯 设为全局默认主模型",
+                    callback_data=f"adm:llmbind:{GLOBAL_CONFIG_CHAT_ID}:main:{mid}",
+                )
+            ]
+        )
+    rows.extend(
+        [
             [
                 InlineKeyboardButton(
                     text=v_btn, callback_data=f"adm:mdltog:{mid}:vision"
@@ -252,7 +264,7 @@ def _build_model_keyboard(model: LLMModel) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="🔧 修改 model_key",
+                    text="🔧 修改模型 ID",
                     callback_data=f"adm:mdledit:{mid}:edit_model_key",
                 ),
                 InlineKeyboardButton(
@@ -270,6 +282,7 @@ def _build_model_keyboard(model: LLMModel) -> InlineKeyboardMarkup:
             ],
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _render_chat_llm_binding_text(
@@ -309,9 +322,9 @@ def _render_chat_llm_binding_text(
         f"<b>{html.escape(chat_title or '未知群组')}</b> (<code>{chat_id}</code>)\n\n"
         f"- <b>主问答模型</b>：{main_str}\n"
         f"- <b>主模型思考档位</b>：<code>{eff_main}</code>\n"
-        f"- <b>意愿打分模型</b>：{scorer_str}\n"
-        f"- <b>打分思考档位</b>：<code>{eff_scorer}</code>\n"
-        f"- <b>视觉转写模型</b>：{vision_str}\n\n"
+        f"- <b>插话判断模型</b>：{scorer_str}\n"
+        f"- <b>判断思考档位</b>：<code>{eff_scorer}</code>\n"
+        f"- <b>看图模型</b>：{vision_str}\n\n"
         "💡 点击下方按钮可直接从已注册的模型池中点选切换。"
     )
 
@@ -330,17 +343,17 @@ def _build_chat_llm_binding_keyboard(chat_id: int) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="⚡ 选择打分模型",
+                    text="⚡ 选择插话判断模型",
                     callback_data=f"adm:llmslot:{chat_id}:scorer",
                 ),
                 InlineKeyboardButton(
-                    text="🧠 打分思考档位",
+                    text="🧠 判断思考档位",
                     callback_data=f"adm:llmeff:{chat_id}:scorer",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="👁️ 选择视觉模型",
+                    text="👁️ 选择看图模型",
                     callback_data=f"adm:llmslot:{chat_id}:vision",
                 )
             ],

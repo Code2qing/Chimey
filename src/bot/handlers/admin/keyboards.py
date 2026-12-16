@@ -15,9 +15,11 @@ from src.db.models import ChatLLMConfig, ChatTTSConfig
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.repositories.llm import LLMRepository
+from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
-from src.services.billing import format_credit_amount, format_limit_amount
+from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_credit_amount, format_limit_amount
 from src.services.persona import (
     format_persona_summary_label,
     resolve_chat_persona,
@@ -89,8 +91,9 @@ def _render_root_text(
     total_chats: int | None = None,
     active_chats: int | None = None,
     active_bots: int | None = None,
+    has_main_model: bool | None = None,
 ) -> str:
-    """渲染控制台首页文本（受控 HTML，支持可选全局概览计数）。"""
+    """渲染控制台首页文本（受控 HTML，支持可选全局概览计数与冷启动引导）。"""
     overview = ""
     if total_chats is not None and active_chats is not None:
         bot_part = (
@@ -100,9 +103,20 @@ def _render_root_text(
             f"📊 <b>系统概览</b>：已托管 <code>{total_chats}</code> 群"
             f"（启用 <code>{active_chats}</code>）{bot_part}\n\n"
         )
+    setup_hints: list[str] = []
+    if has_main_model is False:
+        setup_hints.append(
+            "⚠️ <b>尚未配置默认主模型</b>：请先进入「⚙️ 全局配置 → 🌐 模型与供应商」完成接入，群内才可对话。"
+        )
+    if total_chats and active_chats == 0:
+        setup_hints.append(
+            "💡 当前暂无已启用群组：请进入「📋 群组管理」开启，或直接发送 <code>/activate &lt;群ID&gt;</code>。"
+        )
+    hint_block = ("\n".join(setup_hints) + "\n\n") if setup_hints else ""
     return (
         "👑 <b>超级管理员控制台 (Chimey)</b>\n\n"
         f"{overview}"
+        f"{hint_block}"
         "📋 <b>群组管理</b>：群组启停、人设、主动讨论、流控与 LLM\n"
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
         "🤖 <b>机器人管理</b>：查看已加载的在线 Bot 与管辖群组\n"
@@ -115,16 +129,31 @@ def _render_root_text(
 async def _load_root_overview(
     session_factory: SessionFactory | None,
     chat_repo: ChatRepository = default_chat_repo,
-) -> tuple[int | None, int | None, int | None]:
-    """短只读事务查询控制台首页全局计数；未传 session_factory 时跳过。"""
+    llm_repo: LLMRepository = default_llm_repo,
+) -> tuple[int | None, int | None, int | None, bool | None]:
+    """短只读事务查询控制台首页全局计数与主模型就绪状态；未传 session_factory 时跳过。"""
     if session_factory is None:
-        return None, None, None
+        return None, None, None, None
     try:
         async with session_factory() as session:
             chats = await chat_repo.list_all_chats(session)
-        return len(chats), sum(1 for c in chats if c.is_active), len(bot_manager.get_all_bots())
+            has_main_model: bool | None = None
+            try:
+                binding = await llm_repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+                if binding is None:
+                    has_main_model = False
+                elif isinstance(binding, ChatLLMConfig):
+                    has_main_model = binding.main_model_id is not None
+            except Exception:
+                has_main_model = None
+        return (
+            len(chats),
+            sum(1 for c in chats if c.is_active),
+            len(bot_manager.get_all_bots()),
+            has_main_model,
+        )
     except Exception:
-        return None, None, None
+        return None, None, None, None
 
 
 def _filter_chats(chats: list, status_filter: str = "all") -> list:

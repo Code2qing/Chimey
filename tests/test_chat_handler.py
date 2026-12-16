@@ -475,9 +475,10 @@ async def test_handle_inactive_group_prompt_replies_once_per_cooldown(fake_redis
         assert send_kwargs["reply_to_message_id"] == 111
         assert "尚未激活" in send_kwargs["text"]
         # Chimey 加粗（走 safe_send_message 的 Markdown 管道：**x** -> <b>x</b>）
-        assert "**Chimey**" in send_kwargs["text"]
-        # 提示中带上群组 ID，方便超管复制去 /activate
+        assert "**Chimey（轻铃）**" in send_kwargs["text"]
+        # 提示中带上群组 ID 与激活指令，方便超管直接复制启用
         assert "-100123456789" in send_kwargs["text"]
+        assert "/activate -100123456789" in send_kwargs["text"]
 
         # 冷却期内再次呼叫：不再回复
         await handle_inactive_group_prompt(message=message, bot=bot, redis_client=fake_redis)

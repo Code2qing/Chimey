@@ -44,10 +44,10 @@ async def cmd_admin_start(
 ) -> None:
     # 打开控制台即视为离开其他流程，清理可能残留的文本输入/代理会话状态
     await state.clear()
-    total_chats, active_chats, active_bots = await _load_root_overview(
+    total_chats, active_chats, active_bots, has_main_model = await _load_root_overview(
         session_factory, chat_repo=chat_repo
     )
-    text = _render_root_text(total_chats, active_chats, active_bots)
+    text = _render_root_text(total_chats, active_chats, active_bots, has_main_model=has_main_model)
     await _send_panel_message(
         message.bot,
         message.chat.id,
@@ -61,14 +61,15 @@ async def cmd_admin_start(
 async def cmd_user_start(message: Message) -> None:
     bot = message.bot
     text = (
-        "👋 您好！我是 <b>Chimey（轻铃）</b>，有记忆、懂气氛的 Telegram AI 群友。\n\n"
-        "✨ <b>核心功能</b>：\n"
-        "1. <b>精准时空感知</b>：支持相对时间推算、群聊记忆溯源；\n"
-        "2. <b>分级长程记忆</b>：短期引用树溯源与长期会话分块检索；\n"
-        "3. <b>全模态元数据记忆</b>：记录文本、图片、语音、文档与转发信息。\n\n"
-        "💡 <b>使用方法</b>：\n"
-        "请将我添加到您的 Telegram 群组中并在群内 <code>@机器人</code> 或回复我的消息进行对话。\n\n"
-        "⚠️ 注：系统管理与配置功能仅限超级管理员在私聊中使用。"
+        "👋 你好！我是 <b>Chimey（轻铃）</b>，有记忆、懂气氛的 Telegram AI 群友。\n\n"
+        "✨ <b>我能做什么</b>：\n"
+        "• <b>记住群史</b>：帮大家找历史讨论、统计话题，回答附带原消息跳转链接\n"
+        "• <b>看图问答</b>：发图或回复群里图片直接问我\n"
+        "• <b>情感语音</b>：开启语音后，能用带情绪的声音和大家聊天\n"
+        "• <b>百变人设</b>：群管理员可通过 <code>/persona</code> 一键切换人设\n\n"
+        "💡 <b>群内玩法</b>：\n"
+        "把我拉进群并由管理员激活后，在群里 <code>@我</code>、发 <code>/ask 问题</code>，或直接回复我的消息就能开聊。\n\n"
+        "ℹ️ 私聊管理面板仅限超级管理员使用。"
     )
     await _send_panel_message(
         bot,

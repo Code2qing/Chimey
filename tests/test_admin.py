@@ -125,7 +125,7 @@ async def test_cmd_user_start_unchanged(mock_bot):
     await cmd_user_start(message)
     sent = mock_bot.send_message.call_args.kwargs["text"]
     assert "Chimey" in sent
-    assert "超级管理员在私聊中使用" in sent
+    assert "私聊管理面板仅限超级管理员使用" in sent
 
 
 @pytest.mark.asyncio

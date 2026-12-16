@@ -131,4 +131,4 @@ async def cb_flowctl_reset(
         _build_flowctl_keyboard(refreshed, chat_id),
         is_html=True,
     )
-    await callback.answer("最大迭代轮数已恢复跟随全局默认")
+    await callback.answer("单次最多工具轮数已恢复跟随全局默认")
