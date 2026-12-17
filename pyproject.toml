@@ -1,6 +1,6 @@
 [project]
 name = "chimey"
-version = "0.1.0"
+version = "1.0.0"
 description = "A Telegram AI groupmate with swappable personas & custom voices, long-term memory, vision, voice replies, and social awareness."
 readme = "README.md"
 requires-python = ">=3.12"
