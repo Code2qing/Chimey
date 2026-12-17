@@ -88,8 +88,8 @@ ui_read_line() {
     fi
 }
 
-# 读取敏感输入（不回显）：ui_read_secret <提示语> [已存在时的脱敏展示]
-ui_read_secret() {
+# 读取一行可见输入（用于 Token / 密钥粘贴：已有值仅展示脱敏提示，新输入正常回显便于核对）
+ui_read_visible_token() {
     local prompt="$1"
     local masked_hint="${2:-}"
     local input=""
@@ -98,6 +98,26 @@ ui_read_secret() {
         printf "%b%s%b [当前: %b%s%b，回车保留]: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "$masked_hint" "${C_RESET}" > /dev/tty
     else
         printf "%b%s%b: " "${C_BOLD}" "$prompt" "${C_RESET}" > /dev/tty
+    fi
+
+    if ! IFS= read -r input < /dev/tty; then
+        printf "\n" > /dev/tty
+        ui_err "输入已中断。"
+        exit 130
+    fi
+    REPLY="$input"
+}
+
+# 读取密码类敏感输入（不回显）：ui_read_secret <提示语> [已存在时的脱敏展示]
+ui_read_secret() {
+    local prompt="$1"
+    local masked_hint="${2:-}"
+    local input=""
+
+    if [[ -n "$masked_hint" ]]; then
+        printf "%b%s%b [当前: %b%s%b，回车保留；输入不回显]: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "$masked_hint" "${C_RESET}" > /dev/tty
+    else
+        printf "%b%s%b %b(输入不回显，粘贴/输入后按回车)%b: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "${C_RESET}" > /dev/tty
     fi
 
     if ! IFS= read -rs input < /dev/tty; then

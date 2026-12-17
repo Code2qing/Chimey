@@ -71,7 +71,7 @@ wizard_prompt_bot_tokens() {
     while true; do
         local masked=""
         [[ -n "$CFG_BOT_TOKENS" ]] && masked="$(ui_mask_secret "$CFG_BOT_TOKENS")"
-        ui_read_secret "请输入 TELEGRAM_BOT_TOKEN（多 Bot 用逗号分隔）" "$masked"
+        ui_read_visible_token "请输入 TELEGRAM_BOT_TOKEN（多 Bot 用逗号分隔）" "$masked"
         local raw="${REPLY}"
         if [[ -z "$raw" && -n "$CFG_BOT_TOKENS" ]]; then
             raw="$CFG_BOT_TOKENS"
@@ -120,7 +120,7 @@ wizard_prompt_encryption_key() {
     fi
 
     while true; do
-        ui_read_secret "请粘贴 44 位 URL-safe Base64 Fernet 密钥"
+        ui_read_visible_token "请粘贴 44 位 URL-safe Base64 Fernet 密钥"
         if validate_fernet_key "$REPLY"; then
             CFG_ENCRYPTION_KEY="$REPLY"
             ui_ok "已保存自定义加密主密钥。"
@@ -265,7 +265,7 @@ wizard_prompt_advanced() {
             fi
             ui_warn "TELETHON_API_ID 必须是正整数。"
         done
-        ui_read_secret "TELETHON_API_HASH" "$([[ -n "$CFG_TELETHON_API_HASH" ]] && ui_mask_secret "$CFG_TELETHON_API_HASH")"
+        ui_read_visible_token "TELETHON_API_HASH" "$([[ -n "$CFG_TELETHON_API_HASH" ]] && ui_mask_secret "$CFG_TELETHON_API_HASH")"
         [[ -n "$REPLY" ]] && CFG_TELETHON_API_HASH="$REPLY"
         ui_read_line "TELETHON_SESSION 文件名" "${CFG_TELETHON_SESSION:-chimey_userbot}"
         CFG_TELETHON_SESSION="$(str_trim "$REPLY")"
