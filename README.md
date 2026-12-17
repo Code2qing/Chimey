@@ -544,6 +544,12 @@ uv run ruff check .
 
 ---
 
+## 🙏 致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区提供的开放、真诚的技术交流氛围，以及社区佬友们在灵感启发、体验反馈与使用讨论中的宝贵支持。
+
+---
+
 ## 📄 License
 
 本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源协议。
