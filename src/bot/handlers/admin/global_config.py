@@ -13,6 +13,8 @@ from src.bot.handlers.admin import admin_router
 from src.bot.states import AdminGlobalConfigInputState
 from src.bot.utils.sender import safe_send_message
 from src.db.repositories import chunk_repo as default_chunk_repo
+from src.db.repositories.llm import LLMRepository
+from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.repositories.tts import TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
@@ -33,6 +35,7 @@ from .global_config_keyboards import (
     _render_gcfg_edit_text,
     _render_gcfg_root_text,
 )
+from .providers import _load_llmhub_panel, _refresh_llmhub_panel
 from .tts_hub import _load_ttshub_panel, _refresh_ttshub
 from .utils import _edit_panel, _send_panel_message
 
@@ -115,6 +118,7 @@ async def cb_gcfg_category(
     state: FSMContext,
     session_factory: SessionFactory | None = None,
     config_store: GlobalConfigStore = global_config_store,
+    llm_repository: LLMRepository = default_llm_repo,
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     """进入全局配置指定分类详情面板（host_direct 分类自动重定向至宿主业务中心）。"""
@@ -123,6 +127,18 @@ async def cb_gcfg_category(
     meta = GLOBAL_CONFIG_CATEGORIES.get(category)
     if meta is None:
         await callback.answer("未知的配置分类", show_alert=True)
+        return
+    if meta.host_direct and category == "llm":
+        if session_factory is None:
+            await callback.answer("请从「🌐 模型与供应商」中心进入配置", show_alert=True)
+            return
+        await _refresh_llmhub_panel(
+            callback,
+            session_factory,
+            llm_repository,
+            llm_timeout=config_store.get().llm_timeout,
+        )
+        await callback.answer()
         return
     if meta.host_direct and category == "tts":
         if session_factory is None:
@@ -209,6 +225,7 @@ async def cb_gcfg_reset(
     state: FSMContext,
     session_factory: SessionFactory,
     config_store: GlobalConfigStore = global_config_store,
+    llm_repository: LLMRepository = default_llm_repo,
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     """将指定全局配置项恢复为代码内置默认值。"""
@@ -220,7 +237,23 @@ async def cb_gcfg_reset(
         return
     await config_store.reset_value(session_factory, spec.key)
     meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
-    if meta and meta.host_direct and spec.category == "tts":
+    if meta and meta.host_direct and spec.category == "llm":
+        try:
+            await _refresh_llmhub_panel(
+                callback,
+                session_factory,
+                llm_repository,
+                llm_timeout=config_store.get().llm_timeout,
+            )
+        except Exception as exc:
+            logger.warning("恢复 %s 后刷新模型与供应商中心面板失败：%s", spec.key, exc)
+            await _edit_panel(
+                callback,
+                f"✅ <b>{html.escape(spec.label)}</b> 已恢复默认值，请点击下方按钮返回。",
+                _build_host_fallback_keyboard("adm:llmhub", "模型与供应商"),
+                is_html=True,
+            )
+    elif meta and meta.host_direct and spec.category == "tts":
         try:
             await _refresh_ttshub(
                 callback,
@@ -247,6 +280,7 @@ async def _send_gcfg_saved_feedback(
     saved_value: object,
     store: GlobalConfigStore,
     session_factory: SessionFactory,
+    llm_repository: LLMRepository = default_llm_repo,
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     disp = html.escape(_format_scalar_value(spec, saved_value, short=False))
@@ -261,6 +295,25 @@ async def _send_gcfg_saved_feedback(
         is_html=True,
     )
     meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
+    if meta and meta.host_direct and spec.category == "llm":
+        try:
+            panel_text, panel_kb = await _load_llmhub_panel(
+                session_factory,
+                llm_repository,
+                llm_timeout=store.get().llm_timeout,
+            )
+        except Exception as exc:
+            logger.warning("保存 %s 后加载模型与供应商中心面板失败：%s", spec.key, exc)
+            panel_text = "⚠️ 模型与供应商面板刷新失败，请点击下方按钮返回。"
+            panel_kb = _build_host_fallback_keyboard("adm:llmhub", "模型与供应商")
+        await _send_panel_message(
+            message.bot,
+            message.chat.id,
+            panel_text,
+            reply_markup=panel_kb,
+            is_html=True,
+        )
+        return
     if meta and meta.host_direct and spec.category == "tts":
         try:
             panel_text, panel_kb = await _load_ttshub_panel(
@@ -301,6 +354,7 @@ async def handle_gcfg_value_input(
     state: FSMContext,
     session_factory: SessionFactory,
     config_store: GlobalConfigStore = global_config_store,
+    llm_repository: LLMRepository = default_llm_repo,
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     """处理超管在私聊中提交的全局配置文本输入（校验、加密落库、刷新内存快照）。"""
@@ -337,5 +391,6 @@ async def handle_gcfg_value_input(
         saved_value,
         config_store,
         session_factory=session_factory,
+        llm_repository=llm_repository,
         tts_repository=tts_repository,
     )

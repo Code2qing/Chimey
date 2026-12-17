@@ -166,6 +166,7 @@ class AgentService:
             tools=active_tools or None,
             tool_choice="auto" if active_tools else None,
             reasoning_effort=llm_config.reasoning_effort,
+            timeout=get_global_config().llm_timeout,
         )
 
     @staticmethod

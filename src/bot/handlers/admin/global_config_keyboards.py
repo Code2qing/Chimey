@@ -69,7 +69,7 @@ _GCFG_ROOT_LAYOUT: tuple[tuple[str, str, str, str] | str, ...] = (
     (
         "🌐 模型与供应商",
         "🌐 模型与供应商",
-        "供应商密钥、模型单价、全局角色绑定与视觉参数",
+        "供应商密钥、模型单价、全局角色绑定、调用超时与视觉参数",
         "adm:llmhub",
     ),
     "retrieval",

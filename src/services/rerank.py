@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from src.services.llm.base import build_http_timeout
 from src.services.llm.errors import raise_for_llm_status
 from src.services.llm.factory import get_shared_http_client
 
@@ -175,12 +176,13 @@ async def _post_rerank_with_compat(
     headers: dict[str, str],
     timeout: float,
 ) -> httpx.Response:
-    resp = await client.post(endpoint, json=payload, headers=headers, timeout=timeout)
+    req_timeout = build_http_timeout(timeout)
+    resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
     if resp.status_code in (400, 422) and "return_documents" in payload:
         body_low = (resp.text or "").lower()
         if any(tok in body_low for tok in ("return_documents", "extra", "unexpected", "unknown")):
             minimal = {k: v for k, v in payload.items() if k != "return_documents"}
-            resp = await client.post(endpoint, json=minimal, headers=headers, timeout=timeout)
+            resp = await client.post(endpoint, json=minimal, headers=headers, timeout=req_timeout)
     return resp
 
 

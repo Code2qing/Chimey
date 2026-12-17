@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from src.services.llm.base import build_http_timeout
 from src.services.tts.base import BaseTTSProvider
 from src.services.tts.types import (
     AUDIO_FORMAT_MIME_TYPES,
@@ -103,7 +104,7 @@ class OpenAICompatTTSProvider(BaseTTSProvider):
 
         t_start = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=request.timeout) as client:
+            async with httpx.AsyncClient(timeout=build_http_timeout(request.timeout)) as client:
                 response = await client.post(url, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
             raise TTSProviderError(f"TTS 请求超时 ({request.timeout}s)") from exc

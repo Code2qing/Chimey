@@ -27,7 +27,10 @@ def _format_model_tag(model: LLMModel | None, default_text: str = "未配置") -
 
 
 def _render_llmhub_text(
-    global_cfg: ChatLLMConfig | None, providers: list[LLMProvider]
+    global_cfg: ChatLLMConfig | None,
+    providers: list[LLMProvider],
+    *,
+    llm_timeout: float | None = None,
 ) -> str:
     """渲染全局「🌐 模型与供应商管理」首页文本（受控 HTML）。"""
     main_m = global_cfg.main_model if global_cfg else None
@@ -38,6 +41,7 @@ def _render_llmhub_text(
     scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or "关闭"
     total_models = sum(len(p.models or []) for p in providers)
     gcfg = get_global_config()
+    llm_timeout_val = gcfg.llm_timeout if llm_timeout is None else llm_timeout
 
     lines = [
         "🌐 <b>模型与供应商管理</b>\n",
@@ -46,6 +50,7 @@ def _render_llmhub_text(
         f"- 主模型思考档位：<code>{html.escape(main_eff) if (main_m and main_m.supports_reasoning) else '不支持/关闭'}</code>",
         f"- 插话判断模型：{_format_model_tag(scorer_m, '跟随主模型')}",
         f"- 判断思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
+        f"- 对话调用超时：<code>{llm_timeout_val:g}s</code>",
         f"- 看图模型：{_format_model_tag(vision_m, '自动(主模型支持看图时直连)')}",
         f"- 看图缩放参数：边长 <code>{gcfg.vision_max_dimension}px</code> ｜ JPEG <code>{gcfg.vision_jpeg_quality}</code> ｜ 超时 <code>{gcfg.vision_timeout:g}s</code>\n",
         f"🏢 <b>已注册供应商</b>：<code>{len(providers)}</code> 个 ｜ <b>模型总数</b>：<code>{total_models}</code> 个",
@@ -54,10 +59,14 @@ def _render_llmhub_text(
 
 
 def _build_llmhub_keyboard(
-    global_cfg: ChatLLMConfig | None, providers: list[LLMProvider]
+    global_cfg: ChatLLMConfig | None,
+    providers: list[LLMProvider],
+    *,
+    llm_timeout: float | None = None,
 ) -> InlineKeyboardMarkup:
     """构建全局「🌐 模型与供应商管理」首页内联键盘"""
     cid = GLOBAL_CONFIG_CHAT_ID
+    llm_timeout_val = get_global_config().llm_timeout if llm_timeout is None else llm_timeout
     rows = [
         [
             InlineKeyboardButton(
@@ -81,6 +90,12 @@ def _build_llmhub_keyboard(
             ),
             InlineKeyboardButton(
                 text="🖼️ 看图参数", callback_data="adm:gc:c:vision"
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"⏱️ 对话超时：{llm_timeout_val:g}s",
+                callback_data="adm:gc:e:llm_timeout",
             ),
         ],
     ]

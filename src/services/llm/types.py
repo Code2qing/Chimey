@@ -11,6 +11,8 @@ LLM_PROTOCOL_LABELS: dict[str, str] = {
 
 SUPPORTED_LLM_PROTOCOLS: tuple[str, ...] = tuple(LLM_PROTOCOL_LABELS.keys())
 DEFAULT_LLM_PROTOCOL = "openai_compat"
+DEFAULT_LLM_TIMEOUT = 120.0
+DEFAULT_LLM_CONNECT_TIMEOUT = 15.0
 
 
 def normalize_llm_protocol(raw: str | None) -> str:
@@ -131,5 +133,5 @@ class LLMCompletionRequest:
     reasoning_effort: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
-    timeout: float = 120.0
+    timeout: float = DEFAULT_LLM_TIMEOUT
     extra_headers: dict[str, str] = field(default_factory=dict)

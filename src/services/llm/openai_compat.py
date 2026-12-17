@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from src.services.llm.base import BaseLLMProtocol
+from src.services.llm.base import BaseLLMProtocol, build_http_timeout
 from src.services.llm.errors import LLMRequestError, raise_for_llm_status
 from src.services.llm.types import (
     LLMChoice,
@@ -175,14 +175,15 @@ class OpenAICompatProtocol(BaseLLMProtocol):
         endpoint = _build_chat_endpoint(request.api_base)
         headers = _build_headers(request.api_key, request.extra_headers)
         payload = _build_payload(request)
+        req_timeout = build_http_timeout(request.timeout)
         try:
-            resp = await client.post(endpoint, json=payload, headers=headers, timeout=request.timeout)
+            resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
             for _ in range(MAX_COMPAT_RETRIES):
                 retry_payload = _should_retry_without_optional_params(resp, payload)
                 if retry_payload is None:
                     break
                 payload = retry_payload
-                resp = await client.post(endpoint, json=payload, headers=headers, timeout=request.timeout)
+                resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
         except httpx.HTTPError as exc:
             raise LLMRequestError(f"OpenAI 兼容接口网络异常: {exc}") from exc
         raise_for_llm_status(resp, "OpenAI 兼容接口")
@@ -204,7 +205,7 @@ class OpenAICompatProtocol(BaseLLMProtocol):
         endpoint = _build_models_endpoint(api_base)
         headers = _build_headers(api_key)
         try:
-            resp = await client.get(endpoint, headers=headers, timeout=timeout)
+            resp = await client.get(endpoint, headers=headers, timeout=build_http_timeout(timeout))
         except httpx.HTTPError as exc:
             raise LLMRequestError(f"拉取模型列表网络异常: {exc}") from exc
         raise_for_llm_status(resp, "模型列表接口")
