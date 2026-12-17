@@ -5,7 +5,21 @@ from typing import Any
 
 import httpx
 
-from src.services.llm.types import LLMCompletionRequest, LLMResponse, RemoteModelInfo
+from src.services.llm.types import (
+    DEFAULT_LLM_CONNECT_TIMEOUT,
+    LLMCompletionRequest,
+    LLMResponse,
+    RemoteModelInfo,
+)
+
+
+def build_http_timeout(
+    timeout: float,
+    *,
+    connect: float = DEFAULT_LLM_CONNECT_TIMEOUT,
+) -> httpx.Timeout:
+    """构造保留独立建连快速失败语义的 httpx.Timeout（避免单 float 覆写 connect）。"""
+    return httpx.Timeout(timeout, connect=min(timeout, connect))
 
 
 def parse_data_url(url: str) -> tuple[str, str] | None:

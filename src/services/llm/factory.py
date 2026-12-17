@@ -5,10 +5,11 @@ import asyncio
 import httpx
 
 from src.services.llm.anthropic import AnthropicProtocol
-from src.services.llm.base import BaseLLMProtocol
+from src.services.llm.base import BaseLLMProtocol, build_http_timeout
 from src.services.llm.gemini import GeminiProtocol
 from src.services.llm.openai_compat import OpenAICompatProtocol
 from src.services.llm.types import (
+    DEFAULT_LLM_TIMEOUT,
     LLMCompletionRequest,
     LLMResponse,
     RemoteModelInfo,
@@ -45,7 +46,7 @@ def get_shared_http_client() -> httpx.AsyncClient:
     )
     if need_new:
         _shared_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(120.0, connect=15.0),
+            timeout=build_http_timeout(DEFAULT_LLM_TIMEOUT),
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
         )
         _shared_client_loop = running_loop

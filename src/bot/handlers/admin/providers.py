@@ -37,7 +37,22 @@ from .llm_keyboards import (
 from .provider_inputs import handle_llm_hub_input
 from .utils import _build_confirm_keyboard, _edit_panel, _parse_cb_entity_id
 
-__all__ = ["_refresh_llmhub_panel", "handle_llm_hub_input"]
+__all__ = ["_load_llmhub_panel", "_refresh_llmhub_panel", "handle_llm_hub_input"]
+
+
+async def _load_llmhub_panel(
+    session_factory: SessionFactory,
+    repo: LLMRepository,
+    *,
+    llm_timeout: float | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """短只读事务读取全局 LLM 角色绑定与供应商列表并构建面板文本与键盘。"""
+    async with session_factory() as session:
+        global_cfg = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
+        providers = await repo.list_providers(session)
+        text = _render_llmhub_text(global_cfg, providers, llm_timeout=llm_timeout)
+        kb = _build_llmhub_keyboard(global_cfg, providers, llm_timeout=llm_timeout)
+    return text, kb
 
 
 async def _refresh_llmhub_panel(
@@ -45,12 +60,10 @@ async def _refresh_llmhub_panel(
     session_factory: SessionFactory,
     repo: LLMRepository,
     prefix: str = "",
+    *,
+    llm_timeout: float | None = None,
 ) -> None:
-    async with session_factory() as session:
-        global_cfg = await repo.get_binding(session, GLOBAL_CONFIG_CHAT_ID)
-        providers = await repo.list_providers(session)
-        text = _render_llmhub_text(global_cfg, providers)
-        kb = _build_llmhub_keyboard(global_cfg, providers)
+    text, kb = await _load_llmhub_panel(session_factory, repo, llm_timeout=llm_timeout)
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(callback, text, kb, is_html=True)

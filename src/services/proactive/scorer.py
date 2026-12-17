@@ -6,6 +6,7 @@ from typing import Any
 
 from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.billing import LLMCallUsage, build_call_usage
+from src.services.global_config import get_global_config
 from src.services.llm import LLMCompletionRequest, llm_complete
 from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 
@@ -218,6 +219,7 @@ def _build_scorer_request(
         temperature=0.2,
         max_tokens=400,
         reasoning_effort=llm_config.reasoning_effort,
+        timeout=get_global_config().llm_timeout,
     )
 
 

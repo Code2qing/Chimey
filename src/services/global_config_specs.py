@@ -79,6 +79,15 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         description="可选 Jev 兼容语义初筛接口、模型、密钥与阈值",
         parent_category="proactive",
     ),
+    "llm": ConfigCategoryMeta(
+        key="llm",
+        title="🌐 模型与供应商",
+        short_label="🌐 模型与供应商",
+        description="LLM 对话调用超时（托管于模型与供应商中心）",
+        parent_callback="adm:llmhub",
+        parent_label="模型与供应商",
+        host_direct=True,
+    ),
     "vision": ConfigCategoryMeta(
         key="vision",
         title="🖼️ 看图缩放与超时",
@@ -403,6 +412,19 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         min_val=0.0,
         max_val=1.0,
         hint="请输入 Jev 判定命中阈值（0.0 ~ 1.0 之间小数，默认 0.6）",
+    ),
+    # 🌐 LLM 对话调用参数（托管于模型与供应商中心主面板）
+    ConfigSpec(
+        key="llm_timeout",
+        category="llm",
+        label="LLM 调用超时",
+        value_type="float",
+        default=120.0,
+        unit="s",
+        min_val=0.0,
+        max_val=600.0,
+        min_exclusive=True,
+        hint="请输入主问答与插话判断模型单次调用超时秒数（0 ~ 600 正数，默认 120.0；建连超时上限保持 15s）",
     ),
     # 🖼️ 视觉转写参数（归属模型与供应商子页）
     ConfigSpec(

@@ -8,6 +8,7 @@ import httpx
 
 from src.db.session import get_db_embedding_dimensions
 from src.services.global_config import get_global_config
+from src.services.llm.base import build_http_timeout
 from src.services.llm.errors import (
     LLMAuthError,
     LLMRateLimitError,
@@ -195,7 +196,9 @@ class EmbeddingService:
         payload = {"model": model, "input": batch}
         client = get_shared_http_client()
         try:
-            resp = await client.post(endpoint, json=payload, headers=headers, timeout=self.timeout)
+            resp = await client.post(
+                endpoint, json=payload, headers=headers, timeout=build_http_timeout(self.timeout)
+            )
         except httpx.HTTPError as exc:
             raise LLMRequestError(f"Embedding 接口网络异常: {exc}") from exc
         raise_for_llm_status(resp, "Embedding 接口")

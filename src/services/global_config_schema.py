@@ -94,7 +94,8 @@ class GlobalConfigSnapshot:
     proactive_stage1_systemone_model: str = "vega-stage1"
     proactive_stage1_systemone_timeout: float = 5.0
     proactive_stage1_systemone_threshold: float = 0.6
-    # 视觉与 TTS 参数
+    # LLM、视觉与 TTS 参数
+    llm_timeout: float = 120.0
     vision_max_dimension: int = 1280
     vision_jpeg_quality: int = 85
     vision_timeout: float = 30.0

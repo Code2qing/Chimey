@@ -5,7 +5,12 @@ from typing import Any
 
 import httpx
 
-from src.services.llm.base import BaseLLMProtocol, extract_text_from_content, parse_data_url
+from src.services.llm.base import (
+    BaseLLMProtocol,
+    build_http_timeout,
+    extract_text_from_content,
+    parse_data_url,
+)
 from src.services.llm.errors import LLMRequestError, raise_for_llm_status
 from src.services.llm.types import (
     LLMChoice,
@@ -249,7 +254,9 @@ class AnthropicProtocol(BaseLLMProtocol):
         headers = _build_headers(request.api_key, request.extra_headers)
         payload = _build_payload(request)
         try:
-            resp = await client.post(endpoint, json=payload, headers=headers, timeout=request.timeout)
+            resp = await client.post(
+                endpoint, json=payload, headers=headers, timeout=build_http_timeout(request.timeout)
+            )
         except httpx.HTTPError as exc:
             raise LLMRequestError(f"Anthropic 接口网络异常: {exc}") from exc
         raise_for_llm_status(resp, "Anthropic 接口")
@@ -271,7 +278,7 @@ class AnthropicProtocol(BaseLLMProtocol):
         endpoint = f"{_normalize_v1_base(api_base)}/models"
         headers = _build_headers(api_key)
         try:
-            resp = await client.get(endpoint, headers=headers, timeout=timeout)
+            resp = await client.get(endpoint, headers=headers, timeout=build_http_timeout(timeout))
         except httpx.HTTPError as exc:
             raise LLMRequestError(f"Anthropic 拉取模型列表异常: {exc}") from exc
         raise_for_llm_status(resp, "Anthropic 模型列表")

@@ -400,3 +400,179 @@ async def test_openai_compat_retries_multiple_incompatible_params():
     assert "max_completion_tokens" in calls[-1]
     assert "temperature" not in calls[-1]
 
+
+def test_build_http_timeout_preserves_connect_cap():
+    """验证 build_http_timeout 保留 15s 建连上限，且在总超时更短时不大于总超时。"""
+    from src.services.llm import DEFAULT_LLM_CONNECT_TIMEOUT, build_http_timeout
+
+    t_default = build_http_timeout(120.0)
+    assert t_default == httpx.Timeout(120.0, connect=DEFAULT_LLM_CONNECT_TIMEOUT)
+    assert t_default.connect == 15.0
+    assert t_default.read == 120.0
+
+    t_long = build_http_timeout(300.0)
+    assert t_long.connect == 15.0
+    assert t_long.read == 300.0
+    assert t_long.write == 300.0
+    assert t_long.pool == 300.0
+
+    t_short = build_http_timeout(8.0)
+    assert t_short.connect == 8.0
+    assert t_short.read == 8.0
+
+
+@pytest.mark.asyncio
+async def test_all_protocols_preserve_connect_timeout_on_requests():
+    """验证三个协议的 complete/list_models 请求均不以单 float 覆写 connect=15.0。"""
+    captured_timeouts: dict[str, dict[str, float | None]] = {}
+
+    def _make_handler(tag: str, payload: dict):
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_timeouts[tag] = dict(request.extensions.get("timeout", {}))
+            return httpx.Response(200, json=payload)
+
+        return handler
+
+    cases = [
+        (
+            "openai_compat",
+            "https://api.example.com/v1",
+            "gpt-4o",
+            {"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            {"data": [{"id": "gpt-4o"}]},
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1",
+            "claude-sonnet-4-5",
+            {"model": "claude-sonnet-4-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]},
+            {"data": [{"id": "claude-sonnet-4-5"}]},
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-flash",
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}]},
+            {"models": [{"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]},
+        ),
+    ]
+
+    for proto_name, api_base, model, complete_json, models_json in cases:
+        proto = get_llm_protocol(proto_name)
+        req = LLMCompletionRequest(
+            protocol=proto_name,
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            api_base=api_base,
+            api_key="sk-test",
+            timeout=240.0,
+        )
+        async with _mock_client(_make_handler(f"{proto_name}:complete", complete_json)) as client:
+            await proto.complete(client, req)
+        assert captured_timeouts[f"{proto_name}:complete"]["connect"] == 15.0
+        assert captured_timeouts[f"{proto_name}:complete"]["read"] == 240.0
+
+        async with _mock_client(_make_handler(f"{proto_name}:models_long", models_json)) as client:
+            await proto.list_models(client, api_base, "sk-test", timeout=30.0)
+        assert captured_timeouts[f"{proto_name}:models_long"]["connect"] == 15.0
+        assert captured_timeouts[f"{proto_name}:models_long"]["read"] == 30.0
+
+        async with _mock_client(_make_handler(f"{proto_name}:models_short", models_json)) as client:
+            await proto.list_models(client, api_base, "sk-test", timeout=8.0)
+        assert captured_timeouts[f"{proto_name}:models_short"]["connect"] == 8.0
+        assert captured_timeouts[f"{proto_name}:models_short"]["read"] == 8.0
+
+
+@pytest.mark.asyncio
+async def test_other_httpx_services_preserve_connect_timeout_cap():
+    """验证 Embedding / Rerank(含降级重试) / TTS / SystemOne 均通过 build_http_timeout 保留 15s 建连上限。"""
+    from unittest.mock import patch
+
+    from src.services.embedding import EmbeddingService
+    from src.services.proactive.system_one import SystemOneClient
+    from src.services.rerank import execute_rerank_request
+    from src.services.tts.providers.openai_compat import OpenAICompatTTSProvider
+    from src.services.tts.types import TTSRequest
+
+    # 1. Embedding (timeout=30.0 -> connect=15.0, read=30.0)
+    emb_timeouts: list[dict[str, float | None]] = []
+
+    def emb_handler(request: httpx.Request) -> httpx.Response:
+        emb_timeouts.append(dict(request.extensions.get("timeout", {})))
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2]}]})
+
+    emb = EmbeddingService(timeout=30.0)
+    async with _mock_client(emb_handler) as client:
+        with patch("src.services.embedding.get_shared_http_client", return_value=client):
+            vecs = await emb._post_embeddings("m", "https://api.example.com/v1", "sk-k", ["hi"])
+    assert vecs == [[0.1, 0.2]]
+    assert emb_timeouts == [{"connect": 15.0, "read": 30.0, "write": 30.0, "pool": 30.0}]
+
+    # 2. Rerank 400 compat retry (timeout=25.0 -> 两次请求 connect=15.0, read=25.0)
+    rerank_timeouts: list[dict[str, float | None]] = []
+
+    def rerank_handler(request: httpx.Request) -> httpx.Response:
+        rerank_timeouts.append(dict(request.extensions.get("timeout", {})))
+        if len(rerank_timeouts) == 1:
+            return httpx.Response(400, text="unknown field return_documents")
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
+
+    async with _mock_client(rerank_handler) as client:
+        with patch("src.services.rerank.get_shared_http_client", return_value=client):
+            ranked = await execute_rerank_request(
+                "https://api.example.com/v1",
+                "sk-k",
+                "rerank-m",
+                "q",
+                [{"id": 1, "raw_content": "doc"}],
+                top_n=1,
+                timeout=25.0,
+            )
+    assert len(ranked) == 1
+    assert len(rerank_timeouts) == 2
+    assert all(t["connect"] == 15.0 and t["read"] == 25.0 for t in rerank_timeouts)
+
+    # 3. TTS (timeout=45.0 -> AsyncClient 收到 Timeout(45.0, connect=15.0))
+    tts_client_timeouts: list[httpx.Timeout] = []
+    real_async_client = httpx.AsyncClient
+
+    def _tts_client_factory(*args, **kwargs):
+        tts_client_timeouts.append(kwargs["timeout"])
+        return real_async_client(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"OGG")),
+            **kwargs,
+        )
+
+    tts_provider = OpenAICompatTTSProvider()
+    with patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", side_effect=_tts_client_factory):
+        res = await tts_provider.synthesize(
+            "https://api.example.com/v1",
+            "sk-k",
+            TTSRequest(text="你好", model_key="m", voice_id="v", timeout=45.0),
+        )
+    assert res.audio_bytes == b"OGG"
+    assert tts_client_timeouts == [httpx.Timeout(45.0, connect=15.0)]
+
+    # 4. SystemOne (timeout=30.0 -> AsyncClient 收到 Timeout(30.0, connect=15.0))
+    s1_client_timeouts: list[httpx.Timeout] = []
+
+    def _s1_client_factory(*args, **kwargs):
+        s1_client_timeouts.append(kwargs["timeout"])
+        return real_async_client(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    json={"answers": {"intent": {"choice": "utility", "probabilities": {"utility": 0.9}}}},
+                )
+            ),
+            **kwargs,
+        )
+
+    s1 = SystemOneClient(enabled=True, endpoint_url="http://127.0.0.1:8001", timeout=30.0)
+    with patch("src.services.proactive.system_one.httpx.AsyncClient", side_effect=_s1_client_factory):
+        decision = await s1.evaluate_utility("Alice", "怎么配置？")
+    assert decision is not None and decision.matched is True
+    assert s1_client_timeouts == [httpx.Timeout(30.0, connect=15.0)]
+
+
+

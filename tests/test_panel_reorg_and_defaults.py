@@ -738,3 +738,109 @@ async def test_review_l2_l3_m4_agent_bounds_none_inheritance_vision_and_repo_cle
     compiled = str(captured[0].compile(dialect=postgresql.dialect()))
     assert "agent_max_iterations" in compiled
     assert "ON CONFLICT (chat_id) DO UPDATE SET" in compiled
+
+
+@pytest.mark.asyncio
+async def test_llm_timeout_global_config_wiring_and_llmhub_host_direct():
+    """验证 llm_timeout 边界校验、Agent/Scorer 热生效以及托管于模型与供应商中心的完整编辑/重置回跳流程。"""
+    from src.services.global_config_schema import GlobalConfigValidationError
+    from src.services.llm_types import ResolvedScorerConfig
+    from src.services.proactive.scorer import _build_scorer_request
+
+    # 1. 默认值与边界校验 (0, 600]
+    spec = GLOBAL_CONFIG_SPECS["llm_timeout"]
+    assert GlobalConfigSnapshot().llm_timeout == 120.0
+    assert parse_and_validate_config_input(spec, "180") == 180.0
+    assert parse_and_validate_config_input(spec, "600") == 600.0
+    for bad in ("0", "-10", "601", "nan", "inf"):
+        with pytest.raises(GlobalConfigValidationError):
+            parse_and_validate_config_input(spec, bad)
+
+    # 2. Agent 与 ProactiveScorer 实时消费全局 llm_timeout
+    global_config_store.override_for_test(llm_timeout=210.0)
+    agent_req = AgentService._build_completion_request(
+        ResolvedLLMConfig(model="gpt-4o", api_key="k", api_base="https://api.test/v1"),
+        [{"role": "user", "content": "hi"}],
+        [],
+    )
+    scorer_req = _build_scorer_request(
+        ResolvedScorerConfig(model="gpt-4o-mini", api_key="k", api_base="https://api.test/v1"),
+        [{"role": "user", "content": "hi"}],
+    )
+    assert agent_req.timeout == 210.0
+    assert scorer_req.timeout == 210.0
+
+    # 3. 模型与供应商中心展示对话调用超时与直连编辑按钮
+    llm_text = _render_llmhub_text(None, [])
+    assert "对话调用超时" in llm_text and "210s" in llm_text
+    llm_btns = _all_buttons(_build_llmhub_keyboard(None, []))
+    assert any(b.callback_data == "adm:gc:e:llm_timeout" and "210s" in b.text for b in llm_btns)
+
+    # 4. host_direct 编辑、保存、重置、分类重定向与异常兜底均指向 adm:llmhub
+    store = GlobalConfigStore(repo=AsyncMock())
+    edit_cbs = [b.callback_data for b in _all_buttons(_build_gcfg_edit_keyboard(spec, store))]
+    assert edit_cbs[-1] == "adm:llmhub"
+
+    fsm = _make_fsm()
+    sf = FakeSessionFactory()
+    mock_llm_repo = AsyncMock()
+    mock_llm_repo.get_binding.return_value = None
+    mock_llm_repo.list_providers.return_value = []
+
+    await cb_gcfg_edit_start(_make_callback("adm:gc:e:llm_timeout"), fsm, config_store=store)
+    assert await fsm.get_state() == AdminGlobalConfigInputState.waiting_value
+
+    msg_llm = MagicMock(text="180", message_id=91, chat=MagicMock(id=123), bot=AsyncMock())
+    msg_llm.bot.send_message = AsyncMock()
+    await handle_gcfg_value_input(
+        msg_llm, fsm, sf, config_store=store, llm_repository=mock_llm_repo
+    )
+    assert store.get().llm_timeout == 180.0
+    saved_panel_call = msg_llm.bot.send_message.await_args_list[-1]
+    assert "模型与供应商管理" in saved_panel_call.kwargs["text"]
+    assert "180s" in saved_panel_call.kwargs["text"]
+    saved_kb_texts = [b.text for b in _all_buttons(saved_panel_call.kwargs["reply_markup"])]
+    assert any("180s" in t for t in saved_kb_texts)
+
+    cb_rst = _make_callback("adm:gc:r:llm_timeout")
+    await cb_gcfg_reset(
+        cb_rst, fsm, sf, config_store=store, llm_repository=mock_llm_repo
+    )
+    assert store.get().llm_timeout == 120.0
+    assert "模型与供应商管理" in cb_rst.message.edit_text.await_args.args[0]
+    assert "120s" in cb_rst.message.edit_text.await_args.args[0]
+
+    cb_llm_cat = _make_callback("adm:gc:c:llm")
+    await cb_gcfg_category(
+        cb_llm_cat, fsm, session_factory=sf, config_store=store, llm_repository=mock_llm_repo
+    )
+    assert "模型与供应商管理" in cb_llm_cat.message.edit_text.await_args.args[0]
+
+    cb_llm_no_sf = _make_callback("adm:gc:c:llm")
+    await cb_gcfg_category(cb_llm_no_sf, fsm, session_factory=None, config_store=store)
+    assert cb_llm_no_sf.answer.await_args.kwargs.get("show_alert") is True
+
+    failing_repo = AsyncMock()
+    failing_repo.get_binding.side_effect = RuntimeError("db error")
+    cb_rst_fail = _make_callback("adm:gc:r:llm_timeout")
+    await cb_gcfg_reset(
+        cb_rst_fail, fsm, sf, config_store=store, llm_repository=failing_repo
+    )
+    cb_rst_fail.answer.assert_awaited_once()
+    fb_cbs = [
+        b.callback_data
+        for b in _all_buttons(cb_rst_fail.message.edit_text.await_args.kwargs["reply_markup"])
+    ]
+    assert fb_cbs == ["adm:llmhub"]
+
+    await cb_gcfg_edit_start(_make_callback("adm:gc:e:llm_timeout"), fsm, config_store=store)
+    msg_llm_fail = MagicMock(text="150", message_id=92, chat=MagicMock(id=123), bot=AsyncMock())
+    msg_llm_fail.bot.send_message = AsyncMock()
+    await handle_gcfg_value_input(
+        msg_llm_fail, fsm, sf, config_store=store, llm_repository=failing_repo
+    )
+    assert store.get().llm_timeout == 150.0
+    save_fb_call = msg_llm_fail.bot.send_message.await_args_list[-1]
+    save_fb_cbs = [b.callback_data for b in _all_buttons(save_fb_call.kwargs["reply_markup"])]
+    assert save_fb_cbs == ["adm:llmhub"]
+

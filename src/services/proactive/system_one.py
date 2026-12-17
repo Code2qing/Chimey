@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from src.services.global_config import get_global_config
+from src.services.llm.base import build_http_timeout
 
 logger = logging.getLogger("chimey.proactive.system_one")
 
@@ -212,7 +213,7 @@ class SystemOneClient:
         }
         start_t = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=build_http_timeout(self.timeout)) as client:
                 resp = await client.post(endpoint, json=payload, headers=self._build_headers())
                 resp.raise_for_status()
                 data = resp.json()
