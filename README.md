@@ -54,6 +54,8 @@
 
 ### ⚡ 一键交互式部署（最推荐）
 
+> 💡 **平台说明**：**Linux / macOS**（及 Windows WSL2）可直接使用下方一键部署脚本；**Windows 原生环境**（PowerShell / CMD）请展开下方「手动部署指南」进行部署。
+
 提供引导式一键脚本 [`deploy.sh`](deploy.sh)，支持**全新服务器远端一键拉取部署**与**仓库内本地运行**，可在向导中自由选择 **Docker Compose（内置 PG18 扩展 + Redis）** 或 **本地 `uv` 源码部署**：
 
 ```bash
@@ -84,7 +86,7 @@ cd Chimey
 ```
 
 <details>
-<summary>🛠️ <b>点击展开手动部署指南（Docker Compose / 本地源码连接自建 PG18）</b></summary>
+<summary>🛠️ <b>点击展开手动部署指南（Windows 原生 / 手动 Docker Compose / 本地源码连接自建 PG18）</b></summary>
 
 ### 手动部署前置准备：创建 Telegram Bot 与配置 `.env`（通用）
 
