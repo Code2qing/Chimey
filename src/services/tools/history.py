@@ -16,13 +16,14 @@ from src.db.repositories import (
 
 async def _resolve_speaker_metadata(
     session: AsyncSession,
+    chat_id: int,
     speaker_name: str | None,
     user_repo: UserRepository,
 ) -> tuple[list[int], dict[str, Any] | None]:
-    """解析发言人不可变 user_id 与历史更名信息"""
+    """解析目标群组内发言人的不可变 user_id 与历史更名信息"""
     if not speaker_name:
         return [], None
-    resolved_users = await user_repo.resolve_user_by_name(session, speaker_name)
+    resolved_users = await user_repo.resolve_user_by_name(session, speaker_name, chat_id=chat_id)
     if not resolved_users:
         return [], None
     matched_ids = [u.user_id for u in resolved_users]
@@ -67,7 +68,7 @@ async def exec_search_chat_history(
 ) -> dict[str, Any]:
     """检索指定时间区间的原始群聊记录（支持不可变 user_id 实体消歧与时区防呆对齐）"""
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, speaker_name, user_repo
+        session, chat_id, speaker_name, user_repo
     )
 
     messages, has_more = await message_repo.search_chat_history(
@@ -107,7 +108,7 @@ async def exec_count_messages_or_events(
 ) -> dict[str, Any]:
     """统计时间段内的关键词匹配频次与样本提取（支持不可变 user_id 穿透改名与时区防呆对齐）"""
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, speaker_name, user_repo
+        session, chat_id, speaker_name, user_repo
     )
 
     stats = await message_repo.count_messages_or_events(

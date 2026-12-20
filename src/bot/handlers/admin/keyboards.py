@@ -259,9 +259,12 @@ def _render_chat_menu_text(
         f"- 主动讨论：{proactive_tag} ｜ 语音回复：{'🟢 开启' if tts_enabled else '🔴 关闭'}",
     ]
     if mem_stats is not None:
+        msg_raw = mem_stats.get("message_count", 0)
+        chunk_raw = mem_stats.get("chunk_count", 0)
+        msg_disp = f"~{msg_raw:,}" if mem_stats.get("message_count_estimated") else f"{msg_raw:,}"
+        chunk_disp = f"~{chunk_raw:,}" if mem_stats.get("chunk_count_estimated") else f"{chunk_raw:,}"
         lines.append(
-            f"- 记忆消息：<code>{mem_stats.get('message_count', 0)}</code> 条 / "
-            f"长期分块：<code>{mem_stats.get('chunk_count', 0)}</code> 块"
+            f"- 记忆消息：<code>{msg_disp}</code> 条 / 长期分块：<code>{chunk_disp}</code> 块"
         )
     if flow_stats is not None:
         lines.append(f"- 问答流控：{_format_flow_summary(chat, flow_stats)}")
@@ -305,7 +308,7 @@ async def _get_chat_menu_bundle(
         chat = chat or await repo.get_chat(session, chat_id)
         if not chat:
             return None, None, None, False
-        mem_stats = await repo.get_chat_message_counts(session, chat_id)
+        mem_stats = await repo.get_chat_message_counts(session, chat_id, prefer_estimate=True)
         llm_cfg = await repo.get_llm_config(session, chat_id)
         llm_model = (
             llm_cfg.main_model.display_name

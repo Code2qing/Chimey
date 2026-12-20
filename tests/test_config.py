@@ -23,3 +23,41 @@ def test_embedding_dimensions_rejects_out_of_hnsw_range():
         Settings(_env_file=None, EMBEDDING_DIMENSIONS=0)
     with pytest.raises(ValidationError):
         Settings(_env_file=None, EMBEDDING_DIMENSIONS=2001)
+
+
+def test_mcp_settings_defaults_and_parsing():
+    cfg_default = Settings(_env_file=None)
+    assert cfg_default.MCP_ENABLED is False
+    assert cfg_default.MCP_HOST == "0.0.0.0"
+    assert cfg_default.MCP_PORT == 8000
+    assert cfg_default.MCP_PATH == "/mcp"
+    assert cfg_default.MCP_AUTH_TOKEN is None
+    assert cfg_default.get_mcp_allowed_chat_ids() is None
+
+    cfg_csv = Settings(
+        _env_file=None,
+        MCP_ENABLED=True,
+        MCP_HOST="",
+        MCP_PORT="",
+        MCP_PATH="custom/mcp/",
+        MCP_AUTH_TOKEN="  secret-token  ",
+        MCP_ALLOWED_CHAT_IDS="-100111,-100222",
+    )
+    assert cfg_csv.MCP_HOST == "0.0.0.0"
+    assert cfg_csv.MCP_PORT == 8000
+    assert cfg_csv.MCP_PATH == "/custom/mcp"
+    assert cfg_csv.MCP_AUTH_TOKEN == "secret-token"
+    assert cfg_csv.get_mcp_allowed_chat_ids() == frozenset({-100111, -100222})
+
+    cfg_json = Settings(
+        _env_file=None,
+        MCP_ALLOWED_CHAT_IDS="[-100333, -100444]",
+        MCP_AUTH_TOKEN="   ",
+    )
+    assert cfg_json.MCP_AUTH_TOKEN is None
+    assert cfg_json.get_mcp_allowed_chat_ids() == frozenset({-100333, -100444})
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, MCP_ALLOWED_CHAT_IDS=", ,")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, MCP_ALLOWED_CHAT_IDS=True)

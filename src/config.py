@@ -132,6 +132,22 @@ class Settings(BaseSettings):
     TELETHON_SESSION: str = "chimey_userbot"
     TELETHON_PHONE: str | None = None
 
+    # MCP Server 可选配置 (供外部 Agent 通过无状态 Streamable HTTP 只读查询群聊记录)
+    MCP_ENABLED: bool = False
+    MCP_HOST: str = "0.0.0.0"
+    MCP_PORT: int = Field(default=8000, ge=1, le=65535)
+    MCP_PATH: str = "/mcp"
+    MCP_AUTH_TOKEN: str | None = None
+    MCP_ALLOWED_CHAT_IDS: list[int] | str = []
+
+    def get_mcp_allowed_chat_ids(self) -> frozenset[int] | None:
+        """返回允许 MCP 访问的群组 ID 白名单集合；未配置时返回 None 表示不限制。"""
+        if not self.MCP_ALLOWED_CHAT_IDS:
+            return None
+        if isinstance(self.MCP_ALLOWED_CHAT_IDS, list):
+            return frozenset(self.MCP_ALLOWED_CHAT_IDS)
+        return None
+
     def get_bot_tokens(self) -> list[str]:
         """合并并去重 TELEGRAM_BOT_TOKEN 与 TELEGRAM_BOT_TOKENS 中的所有有效 Token"""
         tokens: list[str] = []
@@ -163,9 +179,11 @@ class Settings(BaseSettings):
             return [str(x).strip() for x in v if str(x).strip()]
         return []
 
-    @field_validator("SUPER_ADMIN_IDS", mode="before")
+    @field_validator("SUPER_ADMIN_IDS", "MCP_ALLOWED_CHAT_IDS", mode="before")
     @classmethod
-    def parse_super_admin_ids(cls, v: Any) -> list[int]:
+    def parse_int_id_list(cls, v: Any) -> list[int]:
+        if isinstance(v, bool):
+            raise ValueError("Expected integer ID or list of integer IDs, not bool")
         if v is None or v == "":
             return []
         if isinstance(v, int):
@@ -175,15 +193,23 @@ class Settings(BaseSettings):
             if not v:
                 return []
             if v.startswith("[") and v.endswith("]"):
-                try:
-                    parsed = json.loads(v)
-                    return [int(x) for x in parsed]
-                except Exception:
-                    pass
-            return [int(x.strip()) for x in v.split(",") if x.strip()]
+                parsed = json.loads(v)
+                if not isinstance(parsed, list):
+                    raise ValueError("JSON value must be a list of integers")
+                return [cls._coerce_strict_int(x) for x in parsed]
+            tokens = [x.strip() for x in v.split(",") if x.strip()]
+            if not tokens:
+                raise ValueError("Invalid empty separator-only ID list")
+            return [cls._coerce_strict_int(x) for x in tokens]
         if isinstance(v, (list, set, tuple)):
-            return [int(x) for x in v]
-        return []
+            return [cls._coerce_strict_int(x) for x in v]
+        raise ValueError("Unsupported ID list format")
+
+    @staticmethod
+    def _coerce_strict_int(val: Any) -> int:
+        if isinstance(val, bool):
+            raise ValueError("Boolean is not a valid integer ID")
+        return int(val)
 
     @field_validator(
         "REDIS_PASSWORD",
@@ -191,13 +217,16 @@ class Settings(BaseSettings):
         "TELETHON_API_HASH",
         "TELETHON_PHONE",
         "LLM_CONFIG_ENCRYPTION_KEY",
+        "MCP_AUTH_TOKEN",
         mode="before",
     )
     @classmethod
     def empty_str_to_none(cls, v: Any) -> Any:
-        if v == "" or v is None:
+        if v is None:
             return None
-        return v
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator(
         "POSTGRES_PORT",
@@ -205,6 +234,7 @@ class Settings(BaseSettings):
         "REDIS_MAX_CONNECTIONS",
         "REDIS_POOL_TIMEOUT",
         "EMBEDDING_DIMENSIONS",
+        "MCP_PORT",
         mode="before",
     )
     @classmethod
@@ -216,9 +246,27 @@ class Settings(BaseSettings):
                 "REDIS_MAX_CONNECTIONS": 50,
                 "REDIS_POOL_TIMEOUT": 20.0,
                 "EMBEDDING_DIMENSIONS": 1024,
+                "MCP_PORT": 8000,
             }
             return defaults.get(info.field_name, v)
         return v
+
+    @field_validator("MCP_HOST", mode="before")
+    @classmethod
+    def normalize_mcp_host(cls, v: Any) -> str:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return "0.0.0.0"
+        return str(v).strip()
+
+    @field_validator("MCP_PATH", mode="before")
+    @classmethod
+    def normalize_mcp_path(cls, v: Any) -> str:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return "/mcp"
+        path = str(v).strip()
+        if not path.startswith("/"):
+            path = f"/{path}"
+        return path.rstrip("/") or "/"
 
     @field_validator("REDIS_STREAM_KEY", mode="before")
     @classmethod
