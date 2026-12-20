@@ -375,9 +375,16 @@ async def test_group_flowctl_max_iterations_ui_input_and_reset():
 @pytest.mark.asyncio
 async def test_superadmin_panel_reorganization_hierarchy_and_navigation():
     """验证首页收拢、全局配置 7 入口、视觉参数归属模型中心、TTS 超时直连 TTS 中心。"""
-    # 1. 首页精简为 5 按钮（移除最外层模型与 TTS 重复入口）
+    # 1. 首页保留精简两列入口（含 MCP 授权管理，移除最外层模型与 TTS 重复入口）
     root_cbs = [b.callback_data for b in _all_buttons(_build_root_keyboard())]
-    assert root_cbs == ["adm:groups", "adm:proxy", "adm:bots", "adm:personas:0", "adm:gcfg"]
+    assert root_cbs == [
+        "adm:groups",
+        "adm:proxy",
+        "adm:bots",
+        "adm:personas:0",
+        "adm:gcfg",
+        "adm:mo:p:0",
+    ]
 
     # 2. 全局配置中心包含 7 个内聚入口 + 返回控制台，且彻底移除 media 分类
     assert "media" not in GLOBAL_CONFIG_CATEGORIES
