@@ -21,6 +21,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.config import settings
 from src.db.base import Base
+from src.db.mcp_oauth_models import (  # noqa: F401
+    MCPOAuthClient,
+    MCPOAuthCode,
+    MCPOAuthOTPEvent,
+    MCPOAuthPendingAuth,
+    MCPOAuthToken,
+)
 from src.db.search_constants import (
     BIGM_MESSAGES_INDEX_NAME,
     BM25_CHUNKS_INDEX_NAME,

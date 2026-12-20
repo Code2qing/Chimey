@@ -139,6 +139,12 @@ class Settings(BaseSettings):
     MCP_PATH: str = "/mcp"
     MCP_AUTH_TOKEN: str | None = None
     MCP_ALLOWED_CHAT_IDS: list[int] | str = []
+    # MCP OAuth 2.1 单人 Telegram 一次性验证码鉴权（PostgreSQL 持久化，开启后可选兼容静态 MCP_AUTH_TOKEN）
+    MCP_OAUTH_ENABLED: bool = False
+    MCP_PUBLIC_URL: str | None = None
+    MCP_OAUTH_TELEGRAM_USER_ID: int | None = None
+    MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS: int = Field(default=2592000, ge=300, le=31536000)
 
     def get_mcp_allowed_chat_ids(self) -> frozenset[int] | None:
         """返回允许 MCP 访问的群组 ID 白名单集合；未配置时返回 None 表示不限制。"""
@@ -218,6 +224,8 @@ class Settings(BaseSettings):
         "TELETHON_PHONE",
         "LLM_CONFIG_ENCRYPTION_KEY",
         "MCP_AUTH_TOKEN",
+        "MCP_PUBLIC_URL",
+        "MCP_OAUTH_TELEGRAM_USER_ID",
         mode="before",
     )
     @classmethod
@@ -235,6 +243,8 @@ class Settings(BaseSettings):
         "REDIS_POOL_TIMEOUT",
         "EMBEDDING_DIMENSIONS",
         "MCP_PORT",
+        "MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS",
+        "MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS",
         mode="before",
     )
     @classmethod
@@ -247,6 +257,8 @@ class Settings(BaseSettings):
                 "REDIS_POOL_TIMEOUT": 20.0,
                 "EMBEDDING_DIMENSIONS": 1024,
                 "MCP_PORT": 8000,
+                "MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS": 3600,
+                "MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS": 2592000,
             }
             return defaults.get(info.field_name, v)
         return v

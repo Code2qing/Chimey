@@ -158,10 +158,9 @@ async def _shutdown_services(
 async def main() -> None:
     if settings.MCP_ENABLED:
         try:
-            from src.mcp.auth import validate_mcp_auth_token
+            from src.mcp import validate_mcp_server_config
 
-            MCPServerConfig.from_settings(settings)
-            validate_mcp_auth_token(settings.MCP_AUTH_TOKEN)
+            validate_mcp_server_config(MCPServerConfig.from_settings(settings))
         except MCPConfigError as exc:
             logger.error("MCP Server 启动预检失败：%s", exc)
             sys.exit(1)

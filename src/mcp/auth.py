@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hmac
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
+from pydantic import AnyHttpUrl, ValidationError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 
@@ -21,6 +22,53 @@ def validate_mcp_auth_token(token: str | None) -> str:
             "MCP_AUTH_TOKEN 不能为空：启用 MCP Server 时必须配置非空 Bearer Token，以防群聊记录未鉴权暴露。"
         )
     return cleaned
+
+
+def validate_mcp_public_url(public_url: str | None) -> str:
+    """校验 OAuth 公开基地址（要求 HTTPS 或本机回环 HTTP，且不含路径、查询串与锚点）。"""
+    cleaned = (public_url or "").strip().rstrip("/")
+    if not cleaned:
+        raise MCPConfigError(
+            "MCP_PUBLIC_URL 不能为空：启用 MCP OAuth 时必须配置公网 HTTPS 基地址（例如 https://mcp.example.com）。"
+        )
+    try:
+        parsed = AnyHttpUrl(cleaned)
+    except ValidationError as exc:
+        raise MCPConfigError(f"MCP_PUBLIC_URL 格式非法（{cleaned!r}）：{exc}") from exc
+
+    if parsed.scheme != "https" and parsed.host not in ("localhost", "127.0.0.1", "[::1]"):
+        raise MCPConfigError(
+            f"MCP_PUBLIC_URL 必须使用 https://（仅本机调试允许 localhost/127.0.0.1）：{cleaned!r}"
+        )
+    if parsed.query or parsed.fragment:
+        raise MCPConfigError(f"MCP_PUBLIC_URL 不能包含查询参数或锚点：{cleaned!r}")
+    if parsed.path and parsed.path != "/":
+        raise MCPConfigError(
+            f"MCP_PUBLIC_URL 只需填写域名根地址（例如 https://mcp.example.com），不要附加路径 {parsed.path!r}。"
+        )
+    return str(parsed).rstrip("/")
+
+
+def resolve_oauth_telegram_user_id(
+    explicit_user_id: int | None,
+    super_admin_ids: Sequence[int] = (),
+) -> int:
+    """解析单人 OAuth Telegram 一次性验证码接收者（显式指定优先，否则唯一超管自动回退）。"""
+    if explicit_user_id is not None:
+        if explicit_user_id <= 0:
+            raise MCPConfigError("MCP_OAUTH_TELEGRAM_USER_ID 必须是正整数 Telegram 用户 ID。")
+        return explicit_user_id
+
+    unique_admins = tuple(dict.fromkeys(int(uid) for uid in super_admin_ids if int(uid) > 0))
+    if len(unique_admins) == 1:
+        return unique_admins[0]
+    if not unique_admins:
+        raise MCPConfigError(
+            "启用 MCP OAuth 时必须配置 MCP_OAUTH_TELEGRAM_USER_ID（或在 SUPER_ADMIN_IDS 中配置唯一超管 ID）以接收一次性验证码。"
+        )
+    raise MCPConfigError(
+        "检测到多个 SUPER_ADMIN_IDS，为避免验证码发送给错误账号，请显式配置 MCP_OAUTH_TELEGRAM_USER_ID。"
+    )
 
 
 def _extract_bearer_token(scope: Scope) -> bytes | None:

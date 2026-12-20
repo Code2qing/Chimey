@@ -61,3 +61,34 @@ def test_mcp_settings_defaults_and_parsing():
         Settings(_env_file=None, MCP_ALLOWED_CHAT_IDS=", ,")
     with pytest.raises(ValidationError):
         Settings(_env_file=None, MCP_ALLOWED_CHAT_IDS=True)
+
+
+def test_mcp_oauth_settings_defaults_and_parsing():
+    cfg_default = Settings(_env_file=None)
+    assert cfg_default.MCP_OAUTH_ENABLED is False
+    assert cfg_default.MCP_PUBLIC_URL is None
+    assert cfg_default.MCP_OAUTH_TELEGRAM_USER_ID is None
+    assert cfg_default.MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS == 3600
+    assert cfg_default.MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS == 2592000
+
+    cfg_custom = Settings(
+        _env_file=None,
+        MCP_OAUTH_ENABLED=True,
+        MCP_PUBLIC_URL="  https://mcp.example.com  ",
+        MCP_OAUTH_TELEGRAM_USER_ID="123456",
+        MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS="",
+        MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS="",
+    )
+    assert cfg_custom.MCP_OAUTH_ENABLED is True
+    assert cfg_custom.MCP_PUBLIC_URL == "https://mcp.example.com"
+    assert cfg_custom.MCP_OAUTH_TELEGRAM_USER_ID == 123456
+    assert cfg_custom.MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS == 3600
+    assert cfg_custom.MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS == 2592000
+
+    cfg_empty = Settings(
+        _env_file=None,
+        MCP_PUBLIC_URL="   ",
+        MCP_OAUTH_TELEGRAM_USER_ID=" ",
+    )
+    assert cfg_empty.MCP_PUBLIC_URL is None
+    assert cfg_empty.MCP_OAUTH_TELEGRAM_USER_ID is None
