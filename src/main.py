@@ -16,6 +16,7 @@ from src.db.session import (
     init_db,
     probe_db_embedding_dimensions,
 )
+from src.mcp import MCPConfigError, MCPServerConfig, MCPServerRunner, MCPToolContext
 from src.services.global_config import global_config_store
 from src.services.llm import close_llm_http_clients
 from src.services.llm_config import check_encryption_key
@@ -68,6 +69,19 @@ async def _start_background_services(
     redis_client: Any,
 ) -> tuple[list[Any], list[asyncio.Task[Any]], TelethonUserbotListener | None]:
     """拉起所有常驻后台 Worker 及可选 Telethon Userbot 监听器。"""
+    workers: list[Any] = []
+    tasks: list[asyncio.Task[Any]] = []
+    if settings.MCP_ENABLED:
+        mcp_cfg = MCPServerConfig.from_settings(settings)
+        mcp_ctx = MCPToolContext(
+            session_factory=async_session_factory,
+            allowed_chat_ids=mcp_cfg.allowed_chat_ids,
+        )
+        mcp_runner = MCPServerRunner(mcp_cfg, mcp_ctx)
+        mcp_task = await mcp_runner.start_and_wait_ready()
+        workers.append(mcp_runner)
+        tasks.append(mcp_task)
+
     ingestion_worker = StreamIngestionWorker(
         redis_client=redis_client,
         session_factory=async_session_factory,
@@ -81,13 +95,15 @@ async def _start_background_services(
         redis_client=redis_client,
     )
 
-    workers = [ingestion_worker, chunker_worker, embedding_worker, proactive_worker]
-    tasks = [
-        asyncio.create_task(ingestion_worker.run()),
-        asyncio.create_task(chunker_worker.run()),
-        asyncio.create_task(embedding_worker.run()),
-        asyncio.create_task(proactive_worker.start()),
-    ]
+    workers.extend([ingestion_worker, chunker_worker, embedding_worker, proactive_worker])
+    tasks.extend(
+        [
+            asyncio.create_task(ingestion_worker.run()),
+            asyncio.create_task(chunker_worker.run()),
+            asyncio.create_task(embedding_worker.run()),
+            asyncio.create_task(proactive_worker.start()),
+        ]
+    )
     logger.info("All background workers started (Ingestion / Chunker / Embedding / Proactive).")
 
     userbot_listener = None
@@ -140,6 +156,16 @@ async def _shutdown_services(
 
 
 async def main() -> None:
+    if settings.MCP_ENABLED:
+        try:
+            from src.mcp.auth import validate_mcp_auth_token
+
+            MCPServerConfig.from_settings(settings)
+            validate_mcp_auth_token(settings.MCP_AUTH_TOKEN)
+        except MCPConfigError as exc:
+            logger.error("MCP Server 启动预检失败：%s", exc)
+            sys.exit(1)
+
     tokens = settings.get_bot_tokens()
     logger.info("Starting Chimey system...")
     await _prepare_infrastructure()
@@ -155,10 +181,13 @@ async def main() -> None:
     logger.info("Loaded %d active Telegram bots.", len(active_bots))
 
     dp = create_dispatcher(session_factory=async_session_factory, redis_client=redis_client)
-    workers, worker_tasks, userbot_listener = await _start_background_services(redis_client)
-    await bot_manager.setup_all_commands()
+    workers: list[Any] = []
+    worker_tasks: list[asyncio.Task[Any]] = []
+    userbot_listener: TelethonUserbotListener | None = None
 
     try:
+        workers, worker_tasks, userbot_listener = await _start_background_services(redis_client)
+        await bot_manager.setup_all_commands()
         logger.info("Starting aiogram polling loop for %d bots...", len(active_bots))
         await dp.start_polling(
             *active_bots,

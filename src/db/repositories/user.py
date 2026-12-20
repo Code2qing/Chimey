@@ -1,10 +1,10 @@
 from typing import Any
 
-from sqlalchemy import Text, cast, or_, select
+from sqlalchemy import Text, cast, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.models import User
+from src.db.models import Message, User
 from src.db.repositories.base import BaseRepository
 
 
@@ -95,21 +95,35 @@ class UserRepository(BaseRepository[User]):
         self,
         session: AsyncSession,
         speaker_name: str,
+        *,
+        chat_id: int | None = None,
     ) -> list[User]:
-        """根据输入的发言人昵称或用户名，从当前名称与历史曾用名中检索对齐出的全局不可变 User 实体列表"""
+        """根据输入的发言人昵称或用户名，从当前名称与历史曾用名中检索对齐出的不可变 User 实体列表。
+
+        当传入 chat_id 时，限定仅匹配在该群组发过言的用户，防止跨群泄露用户元数据。
+        """
         clean_name = speaker_name.lstrip("@").strip()
         if not clean_name:
             return []
 
-        # 构造模糊匹配条件：当前名称/用户名 OR 包含在 JSONB 数组中
-        # PostgreSQL JSONB 数组可以使用 string cast 或 @> 查询
+        escaped = clean_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         stmt = select(User).where(
             or_(
-                User.current_full_name.ilike(f"%{clean_name}%"),
-                User.current_username.ilike(f"%{clean_name}%"),
-                cast(User.historical_names, Text).ilike(f"%{clean_name}%"),
-                cast(User.historical_usernames, Text).ilike(f"%{clean_name}%"),
+                User.current_full_name.ilike(pattern, escape="\\"),
+                User.current_username.ilike(pattern, escape="\\"),
+                cast(User.historical_names, Text).ilike(pattern, escape="\\"),
+                cast(User.historical_usernames, Text).ilike(pattern, escape="\\"),
             )
         )
+        if chat_id is not None:
+            stmt = stmt.where(
+                exists(
+                    select(1).where(
+                        Message.chat_id == chat_id,
+                        Message.user_id == User.user_id,
+                    )
+                )
+            )
         res = await session.execute(stmt)
         return list(res.scalars().all())

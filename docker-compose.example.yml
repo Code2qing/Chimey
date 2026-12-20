@@ -82,6 +82,9 @@ services:
       # 覆盖指向 Docker 网络内的容器服务名
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+    # 如在 .env 开启了 MCP_ENABLED=true，取消注释以下端口映射（默认仅绑定宿主机 127.0.0.1，配合 Nginx/Caddy/隧道对外）
+    # ports:
+    #   - "127.0.0.1:${MCP_PORT:-8000}:${MCP_PORT:-8000}"
     depends_on:
       postgres:
         condition: service_healthy

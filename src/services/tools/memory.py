@@ -31,13 +31,14 @@ def _format_episodic_chunks(
 
 async def _resolve_episodic_user_id(
     session: AsyncSession,
+    chat_id: int,
     speaker_name: str | None,
     user_repo: UserRepository,
 ) -> int | None:
-    """解析长期记忆检索中的发言人不可变 user_id"""
+    """解析目标群组长期记忆检索中的发言人不可变 user_id"""
     if not speaker_name:
         return None
-    resolved_users = await user_repo.resolve_user_by_name(session, speaker_name)
+    resolved_users = await user_repo.resolve_user_by_name(session, speaker_name, chat_id=chat_id)
     if not resolved_users:
         return None
     return resolved_users[0].user_id
@@ -64,7 +65,7 @@ async def exec_search_episodic_memory(
         ``tests/test_search.py:226`` 仍在使用而保留，行为不变，未来删除前需先
         迁移该测试。
     """
-    user_id = await _resolve_episodic_user_id(session, speaker_name, user_repo)
+    user_id = await _resolve_episodic_user_id(session, chat_id, speaker_name, user_repo)
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
     et_dt = parse_iso_with_chat_timezone(end_time, timezone_str) if end_time else None
 
@@ -106,7 +107,7 @@ async def exec_search_episodic_memory_uow(
 
     query_vector, embed_elapsed = await search_service.compute_query_embedding(query)
     async with session_factory() as session:
-        user_id = await _resolve_episodic_user_id(session, speaker_name, user_repo)
+        user_id = await _resolve_episodic_user_id(session, chat_id, speaker_name, user_repo)
         candidates = await search_service.retrieve_stage1(
             session=session,
             chat_id=chat_id,

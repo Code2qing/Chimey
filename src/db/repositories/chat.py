@@ -7,6 +7,12 @@ from sqlalchemy.orm import selectinload
 
 from src.db.models import Chat, ChatLLMConfig, DialogueChunk, Message, PersonaPreset, TTSVoice
 from src.db.repositories.base import BaseRepository
+from src.db.repositories.chat_stats import (
+    fetch_chat_activity_probes,
+    fetch_table_chat_stats,
+    get_fast_chat_message_counts,
+    resolve_batch_chat_estimate,
+)
 from src.db.repositories.llm import _binding_load_options
 
 
@@ -30,6 +36,16 @@ class ChatRepository(BaseRepository[Chat]):
         )
         res = await session.execute(stmt)
         return res.scalar_one_or_none()
+
+    async def get_chat_metadata(
+        self, session: AsyncSession, chat_id: int
+    ) -> tuple[int, str, str] | None:
+        """轻量查询群组基础元信息 (chat_id, title, timezone)，不预加载人设/TTS 关联。"""
+        stmt = select(Chat.chat_id, Chat.title, Chat.timezone).where(Chat.chat_id == chat_id)
+        row = (await session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return int(row.chat_id), str(row.title or ""), str(row.timezone or "Asia/Shanghai")
 
     async def upsert_chat(
         self,
@@ -277,12 +293,75 @@ class ChatRepository(BaseRepository[Chat]):
         res = await session.execute(stmt)
         return list(res.scalars().all())
 
+    async def list_chats_with_activity(
+        self,
+        session: AsyncSession,
+        *,
+        allowed_chat_ids: frozenset[int] | None = None,
+        keyword: str | None = None,
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """列出群组及其活跃度摘要（索引探测最新消息时间 + pg_stats 零表扫描行数估算）。"""
+        stmt = select(Chat)
+        if allowed_chat_ids is not None:
+            if not allowed_chat_ids:
+                return []
+            stmt = stmt.where(Chat.chat_id.in_(allowed_chat_ids))
+        if active_only:
+            stmt = stmt.where(Chat.is_active.is_(True))
+        clean_kw = keyword.strip() if keyword else ""
+        if clean_kw:
+            escaped = clean_kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            stmt = stmt.where(Chat.title.ilike(f"%{escaped}%", escape="\\"))
+
+        chats = list((await session.execute(stmt)).scalars().all())
+        if not chats:
+            return []
+
+        chat_ids = [c.chat_id for c in chats]
+        probes = await fetch_chat_activity_probes(session, chat_ids)
+        stats_map = await fetch_table_chat_stats(session)
+        msg_stats = stats_map.get("messages")
+        chunk_stats = stats_map.get("dialogue_chunks")
+
+        items = []
+        for chat in chats:
+            probe = probes.get(chat.chat_id)
+            latest_at = probe.latest_message_at if probe else None
+            has_chunks = probe.has_chunks if probe else False
+            items.append(
+                {
+                    "chat": chat,
+                    "latest_message_at": latest_at,
+                    "estimated_message_count": resolve_batch_chat_estimate(
+                        msg_stats, chat.chat_id, has_records=latest_at is not None
+                    ),
+                    "estimated_chunk_count": resolve_batch_chat_estimate(
+                        chunk_stats, chat.chat_id, has_records=has_chunks
+                    ),
+                }
+            )
+        items.sort(
+            key=lambda item: (
+                item["latest_message_at"] is not None,
+                item["latest_message_at"].timestamp() if item["latest_message_at"] else 0.0,
+                item["chat"].updated_at.timestamp() if item["chat"].updated_at else 0.0,
+            ),
+            reverse=True,
+        )
+        return items
+
     async def get_chat_message_counts(
         self,
         session: AsyncSession,
         chat_id: int,
-    ) -> dict[str, int]:
-        """仅查记忆统计（2 个 COUNT），不重复查 chat 记录"""
+        *,
+        prefer_estimate: bool = False,
+    ) -> dict[str, Any]:
+        """查群记忆统计：prefer_estimate=True 时大群走 pg_stats 毫秒级估算，小群回退精确 COUNT。"""
+        if prefer_estimate:
+            return await get_fast_chat_message_counts(session, chat_id)
+
         msg_stmt = select(func.count(Message.id)).where(Message.chat_id == chat_id)
         msg_count = (await session.execute(msg_stmt)).scalar() or 0
 
