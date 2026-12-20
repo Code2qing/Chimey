@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.metadata
 import logging
 import socket
 from collections.abc import Generator
 from dataclasses import dataclass
 
 import uvicorn
+from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
@@ -41,6 +44,9 @@ from src.mcp.tools import MCPToolContext, register_chat_tools
 logger = logging.getLogger("chimey.mcp")
 
 _DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT = 5
+_SERVER_NAME = "chimey-chat-history"
+_SERVER_TITLE = "Chimey"
+_SERVER_DESCRIPTION = "Chimey 群聊记录与长期记忆只读检索服务"
 
 _SERVER_INSTRUCTIONS = (
     "Chimey 群聊记录只读查询服务。调用任何按群检索工具前，请先调用 list_chats 获取目标群组的 "
@@ -184,6 +190,42 @@ def _build_oauth_components(
     return auth_settings, provider
 
 
+def _get_server_version() -> str:
+    try:
+        return importlib.metadata.version("chimey")
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
+def _attach_protected_resource_name(
+    starlette_app: Starlette,
+    *,
+    auth_settings: AuthSettings,
+    resource_name: str,
+) -> None:
+    """为 SDK 生成的 RFC 9728 受保护资源元数据路由补齐标准 resource_name 字段。"""
+    if auth_settings.resource_server_url is None:
+        return
+    scopes = (
+        auth_settings.required_scopes
+        if auth_settings.scopes_supported is None
+        else auth_settings.scopes_supported
+    )
+    replacement_routes = create_protected_resource_routes(
+        resource_url=auth_settings.resource_server_url,
+        authorization_servers=[auth_settings.issuer_url],
+        scopes_supported=scopes,
+        resource_name=resource_name,
+    )
+    if not replacement_routes:
+        return
+    target_path = replacement_routes[0].path
+    starlette_app.router.routes[:] = [
+        replacement_routes[0] if getattr(route, "path", None) == target_path else route
+        for route in starlette_app.router.routes
+    ]
+
+
 def create_mcp_server(
     ctx: MCPToolContext | None = None,
     *,
@@ -195,7 +237,10 @@ def create_mcp_server(
     tool_ctx = ctx or MCPToolContext()
     norm_health = _normalize_http_path(health_path, default="/healthz")
     server = MCPServer(
-        name="chimey-chat-history",
+        name=_SERVER_NAME,
+        title=_SERVER_TITLE,
+        description=_SERVER_DESCRIPTION,
+        version=_get_server_version(),
         instructions=_SERVER_INSTRUCTIONS,
         log_level="INFO",
         auth=auth,
@@ -250,13 +295,19 @@ def create_mcp_http_app(
             provider,
             secure_cookie=public_url.startswith("https://"),
         )
-        return mcp_server.streamable_http_app(
+        starlette_app = mcp_server.streamable_http_app(
             streamable_http_path=config.path,
             json_response=True,
             stateless_http=True,
             transport_security=transport_security,
             host=config.host,
         )
+        _attach_protected_resource_name(
+            starlette_app,
+            auth_settings=auth_settings,
+            resource_name=_SERVER_TITLE,
+        )
+        return starlette_app
 
     token = validate_mcp_auth_token(config.auth_token)
     mcp_server = create_mcp_server(tool_ctx, health_path=config.health_path)
