@@ -82,6 +82,7 @@ def _build_root_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="⚙️ 全局配置", callback_data="adm:gcfg"),
+                InlineKeyboardButton(text="🔐 MCP 授权", callback_data="adm:mo:p:0"),
             ],
         ]
     )
@@ -121,7 +122,8 @@ def _render_root_text(
         "💬 <b>代理对话</b>：在私聊中代入指定群组记忆问答\n"
         "🤖 <b>机器人管理</b>：查看已加载的在线 Bot 与管辖群组\n"
         "🎭 <b>预设人设</b>：维护全局人设模板，支持群组复用与群管切换\n"
-        "⚙️ <b>全局配置</b>：统一管理模型与供应商、向量检索、语音 TTS、网络搜索、主动引擎与运维参数\n\n"
+        "⚙️ <b>全局配置</b>：统一管理模型与供应商、向量检索、语音 TTS、网络搜索、主动引擎与运维参数\n"
+        "🔐 <b>MCP 授权</b>：查看已授权的外部 MCP 客户端会话，支持单个注销或一键全部下线\n\n"
         "💡 文本输入过程中可随时发送 /cancel 取消。"
     )
 

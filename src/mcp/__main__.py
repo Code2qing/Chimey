@@ -1,8 +1,10 @@
 """MCP Server 独立启动入口（`python -m src.mcp`）。
 
-适用于不启动 Telegram Bot 轮询与后台 Worker 的纯只读查询部署或本地调试场景。
-注意：独立进程仅在启动时预热一次 `global_config_store`；若后续在 Telegram 超管面板
-修改了 Embedding/Rerank 配置，需重启本独立进程以同步最新配置。
+适用于不启动 Telegram Bot 轮询与后台 Worker 的独立部署或本地调试场景。
+注意：
+- 独立进程仅在启动时预热一次 `global_config_store`；若后续在 Telegram 超管面板修改了
+  Embedding/Rerank 配置，需重启本独立进程以同步最新配置；
+- 若开启了 `MCP_OAUTH_ENABLED=true`，数据库账号需具备 `mcp_oauth_*` 表的读写权限。
 """
 
 from __future__ import annotations
@@ -31,8 +33,8 @@ from src.services.llm_config import check_encryption_key
 logger = logging.getLogger("chimey.mcp")
 
 
-async def _prepare_standalone_runtime() -> None:
-    """独立模式预热：验证密钥、DB 扩展/向量维度（只读账号容错）与全局运行期配置。"""
+async def _prepare_standalone_runtime(*, oauth_enabled: bool = False) -> None:
+    """独立模式预热：验证密钥、DB 扩展/向量维度与全局运行期配置。"""
     enc_issue = check_encryption_key()
     if enc_issue:
         logger.warning("加密密钥未就绪，全局配置中的敏感凭据可能无法解密：%s", enc_issue)
@@ -40,7 +42,13 @@ async def _prepare_standalone_runtime() -> None:
     try:
         await init_db()
     except Exception as exc:
-        logger.warning("Could not auto-initialize database in MCP standalone mode: %s", exc)
+        if oauth_enabled:
+            logger.warning(
+                "MCP OAuth 独立模式自动建表失败（请确保已执行 alembic upgrade head 且账号对 mcp_oauth_* 表有写权限）: %s",
+                exc,
+            )
+        else:
+            logger.warning("Could not auto-initialize database in MCP standalone mode: %s", exc)
 
     try:
         db_dim = await probe_db_embedding_dimensions()
@@ -77,7 +85,7 @@ async def run_standalone(config: MCPServerConfig | None = None) -> None:
         allowed_chat_ids=resolved_cfg.allowed_chat_ids,
     )
     app = create_mcp_http_app(resolved_cfg, ctx)
-    await _prepare_standalone_runtime()
+    await _prepare_standalone_runtime(oauth_enabled=resolved_cfg.oauth_enabled)
 
     uv_cfg = uvicorn.Config(
         app=app,
@@ -91,13 +99,15 @@ async def run_standalone(config: MCPServerConfig | None = None) -> None:
     loop = asyncio.get_running_loop()
     registered_sigs = _install_standalone_signal_handlers(loop, server)
 
+    auth_mode = "OAuth 2.1 (Telegram OTP)" if resolved_cfg.oauth_enabled else "Bearer Token"
     logger.info(
-        "Starting standalone MCP Streamable HTTP server on http://%s:%d%s (health=%s). "
+        "Starting standalone MCP Streamable HTTP server on http://%s:%d%s (health=%s, auth=%s). "
         "Note: restart this process after updating Embedding/Rerank settings in admin panel.",
         resolved_cfg.host,
         resolved_cfg.port,
         resolved_cfg.path,
         resolved_cfg.health_path,
+        auth_mode,
     )
     try:
         await server.serve()
@@ -114,6 +124,8 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
         asyncio.run(run_standalone())
     except MCPConfigError as exc:

@@ -10,6 +10,7 @@ from collections.abc import Generator
 from dataclasses import dataclass
 
 import uvicorn
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -17,7 +18,24 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
 from src.config import Settings, settings
-from src.mcp.auth import BearerTokenAuthMiddleware, MCPConfigError, validate_mcp_auth_token
+from src.db.repositories.mcp_oauth import MCPOAuthRepository, mcp_oauth_repo
+from src.mcp.auth import (
+    BearerTokenAuthMiddleware,
+    MCPConfigError,
+    resolve_oauth_telegram_user_id,
+    validate_mcp_auth_token,
+    validate_mcp_public_url,
+)
+from src.mcp.oauth_constants import (
+    DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
+    DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
+    MCP_OAUTH_SCOPES,
+    OAUTH_RESERVED_PATHS,
+    OAUTH_RESERVED_PREFIXES,
+)
+from src.mcp.oauth_provider import MCPOAuthProvider
+from src.mcp.oauth_telegram import OTPNotifier, TelegramOTPNotifier
+from src.mcp.oauth_ui import register_oauth_ui_routes
 from src.mcp.tools import MCPToolContext, register_chat_tools
 
 logger = logging.getLogger("chimey.mcp")
@@ -51,6 +69,12 @@ class MCPServerConfig:
     allowed_chat_ids: frozenset[int] | None = None
     health_path: str = "/healthz"
     graceful_shutdown_timeout: int = _DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT
+    oauth_enabled: bool = False
+    public_url: str | None = None
+    oauth_telegram_user_id: int | None = None
+    oauth_access_token_ttl_seconds: int = DEFAULT_ACCESS_TOKEN_TTL_SECONDS
+    oauth_refresh_token_ttl_seconds: int = DEFAULT_REFRESH_TOKEN_TTL_SECONDS
+    telegram_bot_tokens: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         norm_path = _normalize_http_path(self.path, default="/mcp")
@@ -59,24 +83,113 @@ class MCPServerConfig:
             raise MCPConfigError(
                 f"MCP_PATH ({norm_path}) 不能与健康检查路径 ({norm_health}) 相同。"
             )
+        if self.oauth_enabled:
+            if norm_path in OAUTH_RESERVED_PATHS or norm_path.startswith(OAUTH_RESERVED_PREFIXES):
+                raise MCPConfigError(f"MCP_PATH ({norm_path}) 与 OAuth 保留路由冲突。")
+            if norm_health in OAUTH_RESERVED_PATHS or norm_health.startswith(
+                OAUTH_RESERVED_PREFIXES
+            ):
+                raise MCPConfigError(f"健康检查路径 ({norm_health}) 与 OAuth 保留路由冲突。")
+            if self.oauth_access_token_ttl_seconds <= 0 or self.oauth_refresh_token_ttl_seconds <= 0:
+                raise MCPConfigError("OAuth Token 有效期必须为正整数秒。")
+            if self.oauth_refresh_token_ttl_seconds < self.oauth_access_token_ttl_seconds:
+                raise MCPConfigError(
+                    "MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS 不能小于 MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS。"
+                )
         object.__setattr__(self, "path", norm_path)
         object.__setattr__(self, "health_path", norm_health)
 
     @classmethod
     def from_settings(cls, cfg: Settings = settings) -> MCPServerConfig:
+        oauth_user_id = (
+            resolve_oauth_telegram_user_id(
+                cfg.MCP_OAUTH_TELEGRAM_USER_ID,
+                cfg.SUPER_ADMIN_IDS if isinstance(cfg.SUPER_ADMIN_IDS, list) else (),
+            )
+            if cfg.MCP_OAUTH_ENABLED
+            else cfg.MCP_OAUTH_TELEGRAM_USER_ID
+        )
         return cls(
             host=cfg.MCP_HOST,
             port=cfg.MCP_PORT,
             path=cfg.MCP_PATH,
             auth_token=cfg.MCP_AUTH_TOKEN,
             allowed_chat_ids=cfg.get_mcp_allowed_chat_ids(),
+            oauth_enabled=cfg.MCP_OAUTH_ENABLED,
+            public_url=cfg.MCP_PUBLIC_URL,
+            oauth_telegram_user_id=oauth_user_id,
+            oauth_access_token_ttl_seconds=cfg.MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS,
+            oauth_refresh_token_ttl_seconds=cfg.MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS,
+            telegram_bot_tokens=tuple(cfg.get_bot_tokens()),
         )
+
+
+def validate_mcp_server_config(
+    config: MCPServerConfig,
+    *,
+    has_custom_notifier: bool = False,
+) -> tuple[str | None, int | None]:
+    """统一启动预检：静态模式校验 Bearer Token，OAuth 模式校验公网地址、接收者与 Bot 凭据。"""
+    if not config.oauth_enabled:
+        validate_mcp_auth_token(config.auth_token)
+        return None, None
+
+    public_url = validate_mcp_public_url(config.public_url)
+    owner_uid = resolve_oauth_telegram_user_id(config.oauth_telegram_user_id)
+    if not has_custom_notifier and not config.telegram_bot_tokens:
+        raise MCPConfigError(
+            "启用 MCP OAuth 时必须配置 TELEGRAM_BOT_TOKEN（或 TELEGRAM_BOT_TOKENS），用于发送一次性验证码。"
+        )
+    return public_url, owner_uid
+
+
+def _build_oauth_components(
+    config: MCPServerConfig,
+    tool_ctx: MCPToolContext,
+    *,
+    public_url: str,
+    owner_user_id: int,
+    otp_notifier: OTPNotifier | None,
+    oauth_repo: MCPOAuthRepository,
+) -> tuple[AuthSettings, MCPOAuthProvider]:
+    resource_server_url = public_url if config.path == "/" else f"{public_url}{config.path}"
+    auth_settings = AuthSettings.model_validate(
+        {
+            "issuer_url": public_url,
+            "resource_server_url": resource_server_url,
+            "client_registration_options": ClientRegistrationOptions(
+                enabled=True,
+                valid_scopes=list(MCP_OAUTH_SCOPES),
+                default_scopes=list(MCP_OAUTH_SCOPES),
+            ),
+            "revocation_options": RevocationOptions(enabled=True),
+            "required_scopes": list(MCP_OAUTH_SCOPES),
+            "scopes_supported": list(MCP_OAUTH_SCOPES),
+            "validate_token_resource": True,
+        }
+    )
+    notifier = otp_notifier or TelegramOTPNotifier(bot_tokens=config.telegram_bot_tokens)
+    provider = MCPOAuthProvider(
+        session_factory=tool_ctx.session_factory,
+        issuer_url=public_url,
+        resource_server_url=resource_server_url,
+        owner_telegram_user_id=owner_user_id,
+        notifier=notifier,
+        static_auth_token=config.auth_token,
+        access_token_ttl_seconds=config.oauth_access_token_ttl_seconds,
+        refresh_token_ttl_seconds=config.oauth_refresh_token_ttl_seconds,
+        scopes=MCP_OAUTH_SCOPES,
+        repo=oauth_repo,
+    )
+    return auth_settings, provider
 
 
 def create_mcp_server(
     ctx: MCPToolContext | None = None,
     *,
     health_path: str = "/healthz",
+    auth: AuthSettings | None = None,
+    auth_server_provider: MCPOAuthProvider | None = None,
 ) -> MCPServer:
     """创建并注册全部只读聊天工具的 MCPServer 实例。"""
     tool_ctx = ctx or MCPToolContext()
@@ -85,6 +198,8 @@ def create_mcp_server(
         name="chimey-chat-history",
         instructions=_SERVER_INSTRUCTIONS,
         log_level="INFO",
+        auth=auth,
+        auth_server_provider=auth_server_provider,
     )
     register_chat_tools(server, tool_ctx)
 
@@ -98,15 +213,53 @@ def create_mcp_server(
 def create_mcp_http_app(
     config: MCPServerConfig,
     ctx: MCPToolContext | None = None,
+    *,
+    otp_notifier: OTPNotifier | None = None,
+    oauth_repo: MCPOAuthRepository = mcp_oauth_repo,
 ) -> ASGIApp:
-    """构建无状态 Streamable HTTP ASGI 应用，外层包裹静态 Bearer Token 鉴权中间件。"""
-    token = validate_mcp_auth_token(config.auth_token)
+    """构建无状态 Streamable HTTP ASGI 应用（支持静态 Bearer Token 或单人 Telegram OTP OAuth 2.1）。"""
+    public_url, owner_uid = validate_mcp_server_config(
+        config,
+        has_custom_notifier=otp_notifier is not None,
+    )
     tool_ctx = ctx or MCPToolContext(allowed_chat_ids=config.allowed_chat_ids)
-    mcp_server = create_mcp_server(tool_ctx, health_path=config.health_path)
 
-    # 反向代理/隧道场景会传递自定义 Host 头；接口已强制静态 Bearer Token 鉴权，
+    # 反向代理/隧道场景会传递自定义 Host 头；接口已强制鉴权，
     # 关闭 DNS Rebinding Host 拦截以避免 421 Misdirected Request。
     transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+    if config.oauth_enabled:
+        if public_url is None or owner_uid is None:
+            raise MCPConfigError("OAuth 公开地址或验证码接收用户 ID 未完成初始化校验。")
+        auth_settings, provider = _build_oauth_components(
+            config,
+            tool_ctx,
+            public_url=public_url,
+            owner_user_id=owner_uid,
+            otp_notifier=otp_notifier,
+            oauth_repo=oauth_repo,
+        )
+        mcp_server = create_mcp_server(
+            tool_ctx,
+            health_path=config.health_path,
+            auth=auth_settings,
+            auth_server_provider=provider,
+        )
+        register_oauth_ui_routes(
+            mcp_server,
+            provider,
+            secure_cookie=public_url.startswith("https://"),
+        )
+        return mcp_server.streamable_http_app(
+            streamable_http_path=config.path,
+            json_response=True,
+            stateless_http=True,
+            transport_security=transport_security,
+            host=config.host,
+        )
+
+    token = validate_mcp_auth_token(config.auth_token)
+    mcp_server = create_mcp_server(tool_ctx, health_path=config.health_path)
     starlette_app = mcp_server.streamable_http_app(
         streamable_http_path=config.path,
         json_response=True,
@@ -130,11 +283,9 @@ class ManagedUvicornServer(uvicorn.Server):
 
     @contextlib.contextmanager
     def capture_signals(self) -> Generator[None, None, None]:
-        # 禁用 uvicorn 0.58+ 默认的信号劫持与退出重放，统一交由宿主事件循环管理停机
         yield
 
     def install_signal_handlers(self) -> None:
-        # 兼容旧版 uvicorn 钩子
         return
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
@@ -150,9 +301,11 @@ class MCPServerRunner:
         self,
         config: MCPServerConfig,
         ctx: MCPToolContext | None = None,
+        *,
+        otp_notifier: OTPNotifier | None = None,
     ) -> None:
         self.config = config
-        self._app = create_mcp_http_app(config, ctx)
+        self._app = create_mcp_http_app(config, ctx, otp_notifier=otp_notifier)
         uv_cfg = uvicorn.Config(
             app=self._app,
             host=config.host,
@@ -164,12 +317,14 @@ class MCPServerRunner:
         self._server = ManagedUvicornServer(uv_cfg)
 
     async def run(self) -> None:
+        auth_mode = "OAuth 2.1 (Telegram OTP)" if self.config.oauth_enabled else "Bearer Token"
         logger.info(
-            "Starting embedded MCP Streamable HTTP server on http://%s:%d%s (health=%s)",
+            "Starting embedded MCP Streamable HTTP server on http://%s:%d%s (health=%s, auth=%s)",
             self.config.host,
             self.config.port,
             self.config.path,
             self.config.health_path,
+            auth_mode,
         )
         try:
             await self._server.serve()
