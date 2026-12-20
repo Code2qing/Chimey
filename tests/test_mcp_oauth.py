@@ -547,6 +547,7 @@ def test_oauth_full_end_to_end_pkce_otp_refresh_reuse_and_revoke():
         prm = client.get("/.well-known/oauth-protected-resource/mcp")
         assert prm.status_code == 200
         assert prm.json()["resource"] == RESOURCE_URL
+        assert prm.json()["resource_name"] == "Chimey"
         assert prm.json()["authorization_servers"] == [PUBLIC_URL]
 
         asm = client.get("/.well-known/oauth-authorization-server")
@@ -658,6 +659,10 @@ def test_oauth_full_end_to_end_pkce_otp_refresh_reuse_and_revoke():
             },
         )
         assert init_resp.status_code == 200
+        server_info = init_resp.json()["result"]["serverInfo"]
+        assert server_info["name"] == "chimey-chat-history"
+        assert server_info["title"] == "Chimey"
+        assert server_info["description"]
         static_resp = client.post(
             "/mcp",
             headers={**mcp_headers, "Authorization": "Bearer legacy-static-token"},
