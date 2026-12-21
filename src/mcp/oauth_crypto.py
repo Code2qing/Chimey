@@ -1,12 +1,12 @@
-"""MCP OAuth 密钥、授权码、令牌与一次性验证码的哈希、脱敏及对称加解密工具。"""
+"""MCP OAuth 密钥、授权码、令牌与一次性验证码的哈希、脱敏、清洗及对称加解密工具。"""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
 import re
 import secrets
+import unicodedata
 
 from src.config import settings
 from src.mcp.oauth_constants import (
@@ -14,11 +14,10 @@ from src.mcp.oauth_constants import (
     SECRET_PREFIX_ENCRYPTED,
     SECRET_PREFIX_PLAIN,
 )
-from src.utils.crypto import SecretKeyConfigError, decrypt_secret, encrypt_secret
+from src.utils.crypto import decrypt_secret, encrypt_secret
 
-logger = logging.getLogger("chimey.mcp.oauth")
-_warned_plaintext_client_secret = False
 _BOT_TOKEN_URL_RE = re.compile(r"/bot[^/\s]+/")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
 
 
 def generate_random_token(nbytes: int = 32) -> str:
@@ -34,11 +33,11 @@ def generate_numeric_otp(digits: int = OTP_DIGITS) -> str:
 
 def sha256_hex(raw: str) -> str:
     """对原始令牌或授权码计算 SHA-256 十六进制摘要（数据库不落明文）。"""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def hmac_otp_hash(txn_id: str, otp_code: str) -> str:
-    """以服务端 Pepper（若已配置）+ 事务 ID 为密钥计算一次性验证码的 HMAC-SHA256 摘要。"""
+    """以服务端 Pepper + 事务 ID 为密钥计算一次性验证码的 HMAC-SHA256 摘要。"""
     pepper = (settings.LLM_CONFIG_ENCRYPTION_KEY or "").strip()
     key = f"{pepper}:{txn_id}".encode()
     return hmac.new(key, otp_code.strip().encode(), hashlib.sha256).hexdigest()
@@ -55,24 +54,26 @@ def redact_telegram_token(text: str) -> str:
     return _BOT_TOKEN_URL_RE.sub("/bot<REDACTED>/", text)
 
 
+def contains_control_chars(value: str) -> bool:
+    """检测字符串是否包含换行、制表符或其他 Unicode 控制字符（防止消息伪造注入）。"""
+    return any(unicodedata.category(ch).startswith("C") for ch in value)
+
+
+def sanitize_single_line(value: str) -> str:
+    """将任意换行、控制字符与连续空白折叠为单行安全文本。"""
+    cleaned = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in value)
+    return _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
+
+
 def encode_client_secret(plain_secret: str | None) -> str | None:
-    """持久化前对动态注册客户端密钥执行 Fernet 加密（未配主密钥时降级明文并告警）。"""
-    global _warned_plaintext_client_secret
+    """持久化前强制使用 Fernet 加密动态客户端密钥（禁止静默降级明文落库）。"""
     if plain_secret is None:
         return None
-    try:
-        return f"{SECRET_PREFIX_ENCRYPTED}{encrypt_secret(plain_secret)}"
-    except SecretKeyConfigError:
-        if not _warned_plaintext_client_secret:
-            logger.warning(
-                "未配置 LLM_CONFIG_ENCRYPTION_KEY，MCP OAuth 动态客户端 secret 将以明文回退存储。"
-            )
-            _warned_plaintext_client_secret = True
-        return f"{SECRET_PREFIX_PLAIN}{plain_secret}"
+    return f"{SECRET_PREFIX_ENCRYPTED}{encrypt_secret(plain_secret)}"
 
 
 def decode_client_secret(stored_secret: str | None) -> str | None:
-    """读取动态注册客户端密钥时自动还原 Fernet 密文。"""
+    """读取动态注册客户端密钥时自动还原 Fernet 密文（兼容读取历史 plain: 前缀）。"""
     if stored_secret is None:
         return None
     if stored_secret.startswith(SECRET_PREFIX_ENCRYPTED):

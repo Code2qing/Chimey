@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.mcp_oauth_models import MCPOAuthClient, MCPOAuthToken
+from src.db.repositories.mcp_oauth_locks import family_advisory_lock_key, lock_advisory_xact
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +32,10 @@ class MCPOAuthSessionRepository:
         self,
         session: AsyncSession,
         now: datetime,
+        *,
+        limit: int = 200,
     ) -> list[MCPOAuthSessionSummary]:
-        """按最近活跃时间倒序列出所有未吊销且未过期的 OAuth 授权会话家族。"""
+        """按最近活跃时间倒序列出未吊销且未过期的 OAuth 授权会话家族（带上限保护）。"""
         stmt = (
             select(
                 MCPOAuthToken.family_id,
@@ -54,6 +57,7 @@ class MCPOAuthSessionRepository:
                 MCPOAuthClient.client_name,
             )
             .order_by(func.max(MCPOAuthToken.created_at).desc())
+            .limit(max(1, limit))
         )
         rows = (await session.execute(stmt)).all()
         return [
@@ -76,7 +80,8 @@ class MCPOAuthSessionRepository:
         family_id: str,
         now: datetime,
     ) -> int:
-        """强制吊销指定 family_id 下的全部未吊销令牌（Access + Refresh 立即失效）。"""
+        """加 per-family 建议锁后强制吊销指定 family_id 下的全部未吊销令牌（与轮换严格串行）。"""
+        await lock_advisory_xact(session, family_advisory_lock_key(family_id))
         res = await session.execute(
             update(MCPOAuthToken)
             .where(
@@ -88,8 +93,16 @@ class MCPOAuthSessionRepository:
         )
         return int(res.rowcount or 0)
 
-    async def revoke_all_active_sessions(self, session: AsyncSession, now: datetime) -> int:
-        """一键强制吊销全部活跃 MCP OAuth 令牌，迫使所有外部客户端重新验证。"""
+    async def revoke_all_active_sessions(
+        self,
+        session: AsyncSession,
+        now: datetime,
+        *,
+        global_lock_key: int | None = None,
+    ) -> int:
+        """加全局排他建议锁后强制吊销全部活跃 MCP OAuth 令牌，杜绝与并发轮换竞态逃逸。"""
+        if global_lock_key is not None:
+            await lock_advisory_xact(session, global_lock_key)
         res = await session.execute(
             update(MCPOAuthToken)
             .where(

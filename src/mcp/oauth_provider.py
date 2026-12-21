@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import hmac
-import json
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -28,21 +26,17 @@ from src.db.repositories.mcp_oauth import MCPOAuthRepository, mcp_oauth_repo
 from src.db.session import SessionFactory
 from src.mcp.oauth_consent import MCPOAuthConsentService
 from src.mcp.oauth_constants import (
-    CODE_CHALLENGE_MAX_LENGTH,
-    CODE_CHALLENGE_MIN_LENGTH,
+    CLIENT_REG_ADVISORY_LOCK_KEY,
     DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
     DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
-    DISALLOWED_REDIRECT_SCHEMES,
-    LOOPBACK_HOSTS,
-    MAX_CLIENT_METADATA_BYTES,
-    MAX_CLIENT_NAME_LENGTH,
-    MAX_REDIRECT_URI_LENGTH,
     MAX_REGISTERED_CLIENTS,
     MCP_OAUTH_SCOPES,
     OAUTH_CONSENT_PATH,
     OWNER_SUBJECT_PREFIX,
     STALE_CLIENT_TTL_SECONDS,
     STATIC_TOKEN_CLIENT_ID,
+    TOKEN_GLOBAL_REVOKE_LOCK_KEY,
+    UNUSED_CLIENT_GRACE_SECONDS,
 )
 from src.mcp.oauth_crypto import (
     decode_client_secret,
@@ -51,12 +45,10 @@ from src.mcp.oauth_crypto import (
     sha256_hex,
 )
 from src.mcp.oauth_telegram import OTPNotifier
+from src.mcp.oauth_validators import validate_authorize_params, validate_client_registration
 from src.utils.crypto import SecretDecryptError, SecretKeyConfigError
 
 logger = logging.getLogger("chimey.mcp.oauth")
-
-_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
-_PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class ManagedRefreshToken(RefreshToken):
@@ -75,56 +67,6 @@ def _normalize_url(raw: str) -> str | None:
         return str(AnyHttpUrl(raw)).removesuffix("/")
     except ValidationError:
         return None
-
-
-def _validate_redirect_uri(raw_uri: str) -> None:
-    """按 OAuth 2.1 §2.3.1 / §7.1 与 RFC 8252 校验动态注册回调地址。"""
-    if len(raw_uri) > MAX_REDIRECT_URI_LENGTH:
-        raise RegistrationError("invalid_redirect_uri", "redirect_uri exceeds maximum length.")
-    parsed = urlparse(raw_uri)
-    if parsed.fragment:
-        raise RegistrationError("invalid_redirect_uri", "redirect_uri must not contain a fragment.")
-    scheme = (parsed.scheme or "").lower()
-    if not scheme or not _SCHEME_RE.match(scheme) or scheme in DISALLOWED_REDIRECT_SCHEMES:
-        raise RegistrationError("invalid_redirect_uri", f"Unsupported redirect_uri scheme: {scheme!r}")
-    if scheme == "https":
-        if not parsed.netloc:
-            raise RegistrationError("invalid_redirect_uri", "https redirect_uri must include host.")
-        return
-    if scheme == "http":
-        host = (parsed.hostname or "").lower()
-        if host not in LOOPBACK_HOSTS:
-            raise RegistrationError(
-                "invalid_redirect_uri",
-                "http redirect_uri is only allowed for loopback hosts (localhost/127.0.0.1/[::1]).",
-            )
-
-
-def _validate_client_registration(
-    client_info: OAuthClientInformationFull,
-    metadata: dict[str, Any],
-) -> None:
-    if client_info.client_name and len(client_info.client_name) > MAX_CLIENT_NAME_LENGTH:
-        raise RegistrationError(
-            "invalid_client_metadata",
-            f"client_name must not exceed {MAX_CLIENT_NAME_LENGTH} characters.",
-        )
-    if len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > MAX_CLIENT_METADATA_BYTES:
-        raise RegistrationError(
-            "invalid_client_metadata",
-            "Client metadata exceeds maximum allowed size.",
-        )
-    if not client_info.redirect_uris:
-        raise RegistrationError("invalid_redirect_uri", "At least one redirect_uri is required.")
-    for uri in client_info.redirect_uris:
-        _validate_redirect_uri(str(uri))
-
-
-def _validate_pkce_challenge(code_challenge: str) -> None:
-    if not (CODE_CHALLENGE_MIN_LENGTH <= len(code_challenge) <= CODE_CHALLENGE_MAX_LENGTH):
-        raise AuthorizeError("invalid_request", "Invalid PKCE code_challenge length.")
-    if not _PKCE_CHALLENGE_RE.match(code_challenge):
-        raise AuthorizeError("invalid_request", "Invalid PKCE code_challenge format.")
 
 
 def _deserialize_client(row: MCPOAuthClient) -> OAuthClientInformationFull | None:
@@ -194,20 +136,32 @@ class MCPOAuthProvider(
             raise RegistrationError("invalid_client_metadata", "client_id is required")
 
         metadata = client_info.model_dump(mode="json", exclude={"client_secret"})
-        _validate_client_registration(client_info, metadata)
+        validate_client_registration(client_info, metadata)
 
         now = _utc_now()
         stale_cutoff = now - timedelta(seconds=STALE_CLIENT_TTL_SECONDS)
         secret_enc = encode_client_secret(client_info.client_secret)
 
         slot_exhausted = False
+        grace_cutoff = now - timedelta(seconds=UNUSED_CLIENT_GRACE_SECONDS)
         async with self._session_factory() as session:
+            await self._repo.lock_advisory(session, lock_key=CLIENT_REG_ADVISORY_LOCK_KEY)
             await self._repo.prune_stale_clients(session, stale_cutoff)
             existing = await self._repo.get_client(session, client_info.client_id)
-            if existing is None and await self._repo.count_clients(session) >= MAX_REGISTERED_CLIENTS:
-                # 槽位满时优先淘汰最早的未授权 DCR 记录，防止未认证注册占坑锁死管理员
-                if not await self._repo.evict_oldest_unused_client(session):
-                    slot_exhausted = True
+            if existing is None:
+                total = await self._repo.count_clients(session)
+                if total >= MAX_REGISTERED_CLIENTS:
+                    needed = total - MAX_REGISTERED_CLIENTS + 1
+                    # 优先淘汰超过宽限期的未授权 DCR 客户端，避免误杀刚发起授权的合法客户端
+                    evicted = await self._repo.evict_oldest_unused_clients(
+                        session, limit=needed, older_than=grace_cutoff
+                    )
+                    if evicted < needed:
+                        evicted += await self._repo.evict_oldest_unused_clients(
+                            session, limit=needed - evicted
+                        )
+                    if evicted < needed:
+                        slot_exhausted = True
             if not slot_exhausted:
                 await self._repo.save_client(
                     session,
@@ -242,7 +196,7 @@ class MCPOAuthProvider(
     ) -> str:
         if not client.client_id:
             raise AuthorizeError("invalid_request", "Missing client_id")
-        _validate_pkce_challenge(params.code_challenge)
+        validate_authorize_params(params.code_challenge, params.state)
         target_resource = self._resolve_target_resource(params.resource)
         txn_id = await self.consent.create_pending_auth(
             client=client,
@@ -384,6 +338,11 @@ class MCPOAuthProvider(
         token_resp: OAuthToken | None = None
         error_desc: str | None = None
         async with self._session_factory() as session:
+            # 锁序：先取全局全量吊销共享锁，再取 per-family 排他锁，彻底消除吊销与轮换并发逃逸
+            await self._repo.lock_advisory_shared(session, lock_key=TOKEN_GLOBAL_REVOKE_LOCK_KEY)
+            if isinstance(refresh_token, ManagedRefreshToken):
+                await self._repo.lock_family(session, family_id=refresh_token.family_id)
+
             # OAuth 2.1 §4.3.1 重放检测：已吊销/已轮换的 Refresh Token 再次提交时立即吊销整个家族
             if isinstance(refresh_token, ManagedRefreshToken) and refresh_token.is_revoked:
                 await self._repo.revoke_family(session, family_id=refresh_token.family_id, now=now)

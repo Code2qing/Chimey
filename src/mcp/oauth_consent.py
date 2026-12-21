@@ -15,6 +15,7 @@ from src.db.repositories.mcp_oauth import MCPOAuthRepository, mcp_oauth_repo
 from src.db.session import SessionFactory
 from src.mcp.oauth_constants import (
     AUTH_CODE_TTL_SECONDS,
+    MAX_PENDING_AUTHS,
     MCP_OAUTH_SCOPES,
     OTP_ADVISORY_LOCK_KEY,
     OTP_COOLDOWN_SECONDS,
@@ -23,6 +24,7 @@ from src.mcp.oauth_constants import (
     OTP_MAX_ATTEMPTS,
     OTP_MAX_SENDS_PER_TXN,
     OTP_TTL_SECONDS,
+    PENDING_AUTH_ADVISORY_LOCK_KEY,
     PENDING_AUTH_TTL_SECONDS,
 )
 from src.mcp.oauth_crypto import (
@@ -140,7 +142,12 @@ class MCPOAuthConsentService:
         scopes = list(params.scopes) if params.scopes else list(self._scopes)
 
         async with self._session_factory() as session:
+            await self._repo.lock_advisory(session, lock_key=PENDING_AUTH_ADVISORY_LOCK_KEY)
             await self._repo.prune_expired_pending_auths(session, now)
+            total_pending = await self._repo.count_pending_auths(session)
+            if total_pending >= MAX_PENDING_AUTHS:
+                excess = total_pending - MAX_PENDING_AUTHS + 1
+                await self._repo.evict_oldest_pending_auths(session, limit=excess)
             await self._repo.create_pending_auth(
                 session,
                 txn_id=txn_id,
@@ -158,14 +165,23 @@ class MCPOAuthConsentService:
             await session.commit()
         return txn_id
 
-    async def prepare_consent_page(self, txn_id: str) -> tuple[PendingAuthView, str]:
-        """加载授权确认页并签发绑定到该事务的 CSRF 令牌。"""
+    async def prepare_consent_page(
+        self,
+        txn_id: str,
+        *,
+        existing_cookie_token: str | None = None,
+    ) -> tuple[PendingAuthView, str]:
+        """加载授权确认页并签发或复用绑定到该事务的 CSRF 令牌。"""
         now = _utc_now()
-        csrf_token = generate_random_token(32)
         async with self._session_factory() as session:
             row = await self._repo.get_pending_auth_for_update(session, txn_id)
             if row is None or row.expires_at <= now:
                 raise PendingAuthNotFoundError("授权请求不存在或已过期，请从 MCP 客户端重新发起连接。")
+            if existing_cookie_token and hmac.compare_digest(
+                sha256_hex(existing_cookie_token), row.csrf_token_hash
+            ):
+                return _build_pending_view(row, now), existing_cookie_token
+            csrf_token = generate_random_token(32)
             row.csrf_token_hash = sha256_hex(csrf_token)
             await session.commit()
             return _build_pending_view(row, now), csrf_token

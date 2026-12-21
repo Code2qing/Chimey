@@ -1,11 +1,11 @@
-"""MCP OAuth 2.1 PostgreSQL 数据访问层（负责 ORM 读写、行锁串行化与原子核销）。"""
+"""MCP OAuth 2.1 PostgreSQL 数据访问层（负责 ORM 读写、行锁/建议锁串行化与原子核销）。"""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.mcp_oauth_models import (
@@ -15,10 +15,30 @@ from src.db.mcp_oauth_models import (
     MCPOAuthPendingAuth,
     MCPOAuthToken,
 )
+from src.db.repositories.mcp_oauth_locks import (
+    family_advisory_lock_key,
+    lock_advisory_xact,
+    lock_advisory_xact_shared,
+)
 
 
 class MCPOAuthRepository:
     """封装 MCP OAuth 客户端、待确认授权事务、限流事件、授权码与令牌的 PostgreSQL 存取。"""
+
+    # ---- Advisory Locks ----
+
+    async def lock_advisory(self, session: AsyncSession, *, lock_key: int) -> None:
+        await lock_advisory_xact(session, lock_key)
+
+    async def lock_advisory_shared(self, session: AsyncSession, *, lock_key: int) -> None:
+        await lock_advisory_xact_shared(session, lock_key)
+
+    async def lock_family(self, session: AsyncSession, *, family_id: str) -> None:
+        await lock_advisory_xact(session, family_advisory_lock_key(family_id))
+
+    async def lock_global_otp_quota(self, session: AsyncSession, *, lock_key: int) -> None:
+        """获取 PostgreSQL 事务级建议锁，串行化全局验证码配额预占。"""
+        await lock_advisory_xact(session, lock_key)
 
     # ---- Clients ----
 
@@ -71,19 +91,24 @@ class MCPOAuthRepository:
         )
         return int(res.rowcount or 0)
 
-    async def evict_oldest_unused_client(self, session: AsyncSession) -> bool:
-        """槽位已满时淘汰最早注册且从未完成授权的 DCR 客户端，防止未认证注册占坑 DoS。"""
-        subq = (
-            select(MCPOAuthClient.client_id)
-            .where(MCPOAuthClient.last_used_at.is_(None))
-            .order_by(MCPOAuthClient.created_at.asc())
-            .limit(1)
-            .scalar_subquery()
-        )
+    async def evict_oldest_unused_clients(
+        self,
+        session: AsyncSession,
+        *,
+        limit: int = 1,
+        older_than: datetime | None = None,
+    ) -> int:
+        """按数量批量淘汰最早注册且未完成授权的 DCR 客户端（可选优先保护近期新注册客户端）。"""
+        if limit <= 0:
+            return 0
+        stmt = select(MCPOAuthClient.client_id).where(MCPOAuthClient.last_used_at.is_(None))
+        if older_than is not None:
+            stmt = stmt.where(MCPOAuthClient.created_at < older_than)
+        subq = stmt.order_by(MCPOAuthClient.created_at.asc()).limit(limit)
         res = await session.execute(
-            delete(MCPOAuthClient).where(MCPOAuthClient.client_id == subq)
+            delete(MCPOAuthClient).where(MCPOAuthClient.client_id.in_(subq))
         )
-        return bool(res.rowcount)
+        return int(res.rowcount or 0)
 
     # ---- Pending Auths (OTP Consent Transactions) ----
 
@@ -120,6 +145,23 @@ class MCPOAuthRepository:
         await session.flush()
         return row
 
+    async def count_pending_auths(self, session: AsyncSession) -> int:
+        res = await session.execute(select(func.count()).select_from(MCPOAuthPendingAuth))
+        return int(res.scalar_one())
+
+    async def evict_oldest_pending_auths(self, session: AsyncSession, *, limit: int) -> int:
+        if limit <= 0:
+            return 0
+        subq = (
+            select(MCPOAuthPendingAuth.txn_id)
+            .order_by(MCPOAuthPendingAuth.created_at.asc())
+            .limit(limit)
+        )
+        res = await session.execute(
+            delete(MCPOAuthPendingAuth).where(MCPOAuthPendingAuth.txn_id.in_(subq))
+        )
+        return int(res.rowcount or 0)
+
     async def get_pending_auth(
         self,
         session: AsyncSession,
@@ -132,7 +174,6 @@ class MCPOAuthRepository:
         session: AsyncSession,
         txn_id: str,
     ) -> MCPOAuthPendingAuth | None:
-        """加行级排他锁读取待确认事务，串行化同一事务上的并发验证码发送与校验。"""
         res = await session.execute(
             select(MCPOAuthPendingAuth)
             .where(MCPOAuthPendingAuth.txn_id == txn_id)
@@ -168,8 +209,7 @@ class MCPOAuthRepository:
             .values(otp_attempts=MCPOAuthPendingAuth.otp_attempts + 1)
             .returning(MCPOAuthPendingAuth.otp_attempts)
         )
-        val = res.scalar_one_or_none()
-        return int(val or 0)
+        return int(res.scalar_one_or_none() or 0)
 
     async def invalidate_pending_otp(
         self,
@@ -189,7 +229,6 @@ class MCPOAuthRepository:
         txn_id: str,
         now: datetime,
     ) -> MCPOAuthPendingAuth | None:
-        """原子删除并返回尚未过期的待确认授权事务（用于拒绝授权）。"""
         res = await session.execute(
             delete(MCPOAuthPendingAuth)
             .where(
@@ -209,7 +248,6 @@ class MCPOAuthRepository:
         max_attempts: int,
         now: datetime,
     ) -> MCPOAuthPendingAuth | None:
-        """纵深防御原子核销：仅在事务未过期、OTP 匹配未过期且未达试错上限时删除并返回。"""
         res = await session.execute(
             delete(MCPOAuthPendingAuth)
             .where(
@@ -230,13 +268,6 @@ class MCPOAuthRepository:
         return int(res.rowcount or 0)
 
     # ---- Persistent Global OTP Rate-Limit Events ----
-
-    async def lock_global_otp_quota(self, session: AsyncSession, *, lock_key: int) -> None:
-        """获取 PostgreSQL 事务级建议锁，串行化全局验证码配额预占，杜绝并发 TOCTOU 绕过。"""
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(:lock_key)"),
-            {"lock_key": lock_key},
-        )
 
     async def record_otp_event(self, session: AsyncSession, sent_at: datetime) -> None:
         session.add(MCPOAuthOTPEvent(sent_at=sent_at))
@@ -312,7 +343,6 @@ class MCPOAuthRepository:
         client_id: str,
         now: datetime,
     ) -> MCPOAuthCode | None:
-        """原子删除并返回有效的授权码，确保授权码严格单次使用。"""
         res = await session.execute(
             delete(MCPOAuthCode)
             .where(
@@ -398,7 +428,6 @@ class MCPOAuthRepository:
         client_id: str,
         now: datetime,
     ) -> MCPOAuthToken | None:
-        """读取未过期的 Refresh Token（含已吊销记录），供轮换重放检测与幂等吊销使用。"""
         res = await session.execute(
             select(MCPOAuthToken).where(
                 MCPOAuthToken.token_hash == token_hash,
@@ -417,7 +446,6 @@ class MCPOAuthRepository:
         client_id: str,
         now: datetime,
     ) -> MCPOAuthToken | None:
-        """原子吊销并返回有效的 Refresh Token，用于安全的 Refresh Token 轮换。"""
         res = await session.execute(
             update(MCPOAuthToken)
             .where(
@@ -456,14 +484,14 @@ class MCPOAuthRepository:
         token_hash: str,
         now: datetime,
     ) -> None:
-        """吊销指定令牌及其同 family_id 关联令牌（Access 与 Refresh 双向联动）。"""
+        """加家族排他建议锁后吊销指定令牌及其同 family_id 关联令牌，防止与并发刷新竞态逃逸。"""
         row = await session.get(MCPOAuthToken, token_hash)
         if row is None:
             return
+        await self.lock_family(session, family_id=row.family_id)
         await self.revoke_family(session, family_id=row.family_id, now=now)
 
     async def prune_expired_tokens(self, session: AsyncSession, cutoff: datetime) -> int:
-        """仅清理已过期的令牌记录，保留未过期的已吊销 Refresh Token 以支持重放检测。"""
         res = await session.execute(delete(MCPOAuthToken).where(MCPOAuthToken.expires_at <= cutoff))
         return int(res.rowcount or 0)
 

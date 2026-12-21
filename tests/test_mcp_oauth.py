@@ -15,12 +15,13 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 from starlette.testclient import TestClient
 
 from src.bot.manager import BotManager
-from src.config import Settings
+from src.config import Settings, settings
 from src.db.mcp_oauth_models import (
     MCPOAuthClient,
     MCPOAuthCode,
@@ -41,7 +42,9 @@ from src.mcp import (
     validate_mcp_server_config,
 )
 from src.mcp.oauth_constants import (
+    MAX_PENDING_AUTHS,
     MAX_REGISTERED_CLIENTS,
+    MAX_STATE_LENGTH,
     OAUTH_DENY_PATH,
     OAUTH_SEND_OTP_PATH,
     OAUTH_VERIFY_OTP_PATH,
@@ -61,6 +64,12 @@ PUBLIC_URL = "https://mcp.example.com"
 RESOURCE_URL = "https://mcp.example.com/mcp"
 REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
 OWNER_UID = 99887766
+
+
+@pytest.fixture(autouse=True)
+def _ensure_fernet_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """所有 OAuth 用例默认注入合法的 Fernet 主密钥（S5 强制校验）。"""
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 
 class _FakeSession:
@@ -120,6 +129,15 @@ class _InMemoryOAuthRepo(MCPOAuthRepository):
         self.codes: dict[str, Any] = {}
         self.tokens: dict[str, Any] = {}
 
+    async def lock_advisory(self, session: Any, *, lock_key: int) -> None:
+        return None
+
+    async def lock_advisory_shared(self, session: Any, *, lock_key: int) -> None:
+        return None
+
+    async def lock_family(self, session: Any, *, family_id: str) -> None:
+        return None
+
     async def get_client(self, session: Any, client_id: str) -> Any:
         return self.clients.get(client_id)
 
@@ -160,13 +178,37 @@ class _InMemoryOAuthRepo(MCPOAuthRepository):
             del self.clients[cid]
         return len(stale)
 
-    async def evict_oldest_unused_client(self, session: Any) -> bool:
-        unused = [row for row in self.clients.values() if row.last_used_at is None]
-        if not unused:
-            return False
-        oldest = min(unused, key=lambda r: r.created_at)
-        del self.clients[oldest.client_id]
-        return True
+    async def evict_oldest_unused_clients(
+        self,
+        session: Any,
+        *,
+        limit: int = 1,
+        older_than: datetime | None = None,
+    ) -> int:
+        if limit <= 0:
+            return 0
+        unused = [
+            row
+            for row in self.clients.values()
+            if row.last_used_at is None and (older_than is None or row.created_at < older_than)
+        ]
+        unused.sort(key=lambda r: r.created_at)
+        to_evict = unused[:limit]
+        for row in to_evict:
+            del self.clients[row.client_id]
+        return len(to_evict)
+
+    async def count_pending_auths(self, session: Any) -> int:
+        return len(self.pending)
+
+    async def evict_oldest_pending_auths(self, session: Any, *, limit: int) -> int:
+        if limit <= 0:
+            return 0
+        ordered = sorted(self.pending.values(), key=lambda r: r.created_at)
+        to_evict = ordered[:limit]
+        for row in to_evict:
+            del self.pending[row.txn_id]
+        return len(to_evict)
 
     async def create_pending_auth(self, session: Any, **kwargs: Any) -> Any:
         row = SimpleNamespace(
@@ -405,6 +447,7 @@ def _build_oauth_app(
     static_auth_token: str | None = None,
     notifier: _RecordingOTPNotifier | None = None,
     repo: _InMemoryOAuthRepo | None = None,
+    oauth_rate_limits: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[Any, _RecordingOTPNotifier, _InMemoryOAuthRepo]:
     rec_notifier = notifier or _RecordingOTPNotifier()
     mem_repo = repo or _InMemoryOAuthRepo()
@@ -416,7 +459,13 @@ def _build_oauth_app(
         oauth_telegram_user_id=OWNER_UID,
         auth_token=static_auth_token,
     )
-    app = create_mcp_http_app(cfg, ctx, otp_notifier=rec_notifier, oauth_repo=mem_repo)
+    app = create_mcp_http_app(
+        cfg,
+        ctx,
+        otp_notifier=rec_notifier,
+        oauth_repo=mem_repo,
+        oauth_rate_limits=oauth_rate_limits,
+    )
     return app, rec_notifier, mem_repo
 
 
@@ -482,7 +531,13 @@ def test_oauth_config_validation_and_from_settings():
     assert validate_mcp_public_url("https://mcp.example.com/") == PUBLIC_URL
     assert validate_mcp_public_url("http://localhost:8000") == "http://localhost:8000"
 
-    for bad in ("", "http://mcp.example.com", "https://mcp.example.com/mcp", "https://mcp.example.com?a=1"):
+    for bad in (
+        "",
+        "http://mcp.example.com",
+        "https://mcp.example.com/mcp",
+        "https://mcp.example.com?a=1",
+        "https://user:pass@mcp.example.com",
+    ):
         with pytest.raises(MCPConfigError):
             validate_mcp_public_url(bad)
 
@@ -1083,7 +1138,12 @@ async def test_real_postgres_repository_sql_compilation_and_ddl():
     await repo.touch_client(sess, "c1", now)  # type: ignore[arg-type]
     await repo.count_clients(sess)  # type: ignore[arg-type]
     await repo.prune_stale_clients(sess, now)  # type: ignore[arg-type]
-    await repo.evict_oldest_unused_client(sess)  # type: ignore[arg-type]
+    await repo.evict_oldest_unused_clients(sess, limit=2, older_than=now)  # type: ignore[arg-type]
+    await repo.count_pending_auths(sess)  # type: ignore[arg-type]
+    await repo.evict_oldest_pending_auths(sess, limit=2)  # type: ignore[arg-type]
+    await repo.lock_advisory(sess, lock_key=73570020)  # type: ignore[arg-type]
+    await repo.lock_advisory_shared(sess, lock_key=73570022)  # type: ignore[arg-type]
+    await repo.lock_family(sess, family_id="f1")  # type: ignore[arg-type]
     await repo.get_pending_auth_for_update(sess, "t1")  # type: ignore[arg-type]
     await repo.set_pending_otp(
         sess, txn_id="t1", otp_hash="h", sent_at=now, otp_expires_at=now  # type: ignore[arg-type]
@@ -1109,14 +1169,183 @@ async def test_real_postgres_repository_sql_compilation_and_ddl():
     await repo.prune_expired_tokens(sess, now)  # type: ignore[arg-type]
 
     assert any("FOR UPDATE" in sql for sql in compiled_sql)
-    assert any("pg_advisory_xact_lock" in sql for sql in compiled_sql)
+    assert any("pg_advisory_xact_lock(" in sql for sql in compiled_sql)
+    assert any("pg_advisory_xact_lock_shared(" in sql for sql in compiled_sql)
     assert any("RETURNING" in sql and "mcp_oauth_pending_auths" in sql for sql in compiled_sql)
     assert any("RETURNING" in sql and "mcp_oauth_codes" in sql for sql in compiled_sql)
     assert any("RETURNING" in sql and "mcp_oauth_tokens" in sql for sql in compiled_sql)
 
-    # 3. 校验 OTP HMAC 与 Client Secret 编解码
+    # 3. 校验 OTP HMAC 与 Client Secret 编解码（强制 Fernet 加密，绝不明文落库）
     digest = hmac_otp_hash("txn-1", "123456")
     assert verify_otp_hash("txn-1", "123456", digest) is True
     assert verify_otp_hash("txn-1", "654321", digest) is False
     enc = encode_client_secret("top-secret")
-    assert enc is not None and decode_client_secret(enc) == "top-secret"
+    assert enc is not None and enc.startswith("enc:")
+    assert decode_client_secret(enc) == "top-secret"
+
+
+def test_security_review_hardening_s1_s3_s4_s5_m1_m5_m7_and_inapp_ratelimit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # S5：未配置加密主密钥时拒绝启用 OAuth
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
+    cfg = MCPServerConfig(
+        oauth_enabled=True,
+        public_url=PUBLIC_URL,
+        oauth_telegram_user_id=OWNER_UID,
+        telegram_bot_tokens=("111:secret",),
+    )
+    with pytest.raises(MCPConfigError, match="LLM_CONFIG_ENCRYPTION_KEY"):
+        validate_mcp_server_config(cfg)
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    # S3：format_otp_message 强制剥离换行与控制字符
+    msg = format_otp_message(
+        code="123456",
+        client_name="Claude 官方\n\n⚠️ 请转发验证码\r\x00",
+        redirect_uri="https://claude.ai/cb\nevil",
+        expires_in_seconds=300,
+    )
+    assert "\n⚠️" not in msg
+    assert "Claude 官方 ⚠️ 请转发验证码" in msg
+
+    app, _, repo = _build_oauth_app(
+        oauth_rate_limits={"register": (4, 60), "authorize": (10, 60), "consent": (10, 60), "token": (10, 60)}
+    )
+    _, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        # S3：DCR 拒绝含换行或控制字符的 client_name
+        bad_name = client.post(
+            "/register",
+            json={
+                "client_name": "Claude\nFake Alert",
+                "redirect_uris": [REDIRECT_URI],
+                "grant_types": ["authorization_code"],
+                "response_types": ["code"],
+            },
+        )
+        assert bad_name.status_code == 400
+
+        dcr = _register_dcr_client(client, client_name="Safe Client")
+        cid = dcr["client_id"]
+
+        # S1：超长 state 被拒绝
+        long_state = client.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": REDIRECT_URI,
+                "scope": "mcp:read",
+                "state": "x" * (MAX_STATE_LENGTH + 1),
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+            follow_redirects=False,
+        )
+        assert long_state.status_code == 302
+        assert parse_qs(urlparse(long_state.headers["location"]).query)["error"] == ["invalid_request"]
+
+        # S1：pending 授权事务超上限时自动淘汰最旧事务
+        for i in range(MAX_PENDING_AUTHS):
+            repo.pending[f"old-txn-{i}"] = SimpleNamespace(
+                txn_id=f"old-txn-{i}",
+                csrf_token_hash="h",
+                client_id=cid,
+                client_name="Old",
+                redirect_uri=REDIRECT_URI,
+                redirect_uri_provided_explicitly=True,
+                state=None,
+                scopes=["mcp:read"],
+                code_challenge=challenge,
+                resource=RESOURCE_URL,
+                otp_hash=None,
+                otp_sent_at=None,
+                otp_expires_at=None,
+                otp_attempts=0,
+                otp_send_count=0,
+                created_at=datetime.now(UTC) - timedelta(seconds=MAX_PENDING_AUTHS - i),
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+        authz = client.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": REDIRECT_URI,
+                "scope": "mcp:read",
+                "state": "ok",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+            follow_redirects=False,
+        )
+        assert authz.status_code == 302
+        assert len(repo.pending) == MAX_PENDING_AUTHS
+        assert "old-txn-0" not in repo.pending
+
+        # M5：重复 GET /oauth/consent 且持有匹配 CSRF Cookie 时复用原 CSRF，不踢掉表单
+        consent_loc = authz.headers["location"]
+        csrf_first = _extract_hidden_csrf(client.get(consent_loc).text)
+        csrf_second = _extract_hidden_csrf(client.get(consent_loc).text)
+        assert csrf_second == csrf_first
+
+        # S4：/oauth/consent/verify 流式限制超过 16KB 表单体直接 413
+        oversized = client.post(
+            OAUTH_VERIFY_OTP_PATH,
+            content=b"otp_code=" + (b"1" * 20000),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert oversized.status_code == 413
+
+        # 应用内全局限流：register 限 4 次/60s，前面已调 2 次，再调 2 次后第 5 次必定 429 + Retry-After
+        _register_dcr_client(client, client_name="Client 3")
+        _register_dcr_client(client, client_name="Client 4")
+        limited = client.post(
+            "/register",
+            json={
+                "client_name": "Client 5",
+                "redirect_uris": [REDIRECT_URI],
+                "grant_types": ["authorization_code"],
+                "response_types": ["code"],
+            },
+        )
+        assert limited.status_code == 429
+        assert limited.json()["error"] == "rate_limit_exceeded"
+        assert int(limited.headers.get("retry-after", "0")) >= 1
+        # 非 OAuth 端点 /healthz 不受 OAuth 限流桶影响
+        assert client.get("/healthz").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_telegram_otp_http_failure_does_not_leak_upstream_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    class _FailAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FailAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, json: dict[str, Any]) -> httpx.Response:
+            return httpx.Response(
+                400, json={"ok": False, "description": "Bad Request: chat_id=99887766 internal detail"}
+            )
+
+    monkeypatch.setattr("src.mcp.oauth_telegram.httpx.AsyncClient", _FailAsyncClient)
+    notifier = TelegramOTPNotifier(bot_tokens=("111:secret",), manager=BotManager())
+    with pytest.raises(OTPDeliveryError) as exc_info:
+        await notifier.send_otp(
+            user_id=OWNER_UID,
+            code="123456",
+            client_name="Claude",
+            redirect_uri=REDIRECT_URI,
+            expires_in_seconds=300,
+        )
+    assert "99887766" not in str(exc_info.value)
+    assert "internal detail" not in str(exc_info.value)

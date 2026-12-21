@@ -242,7 +242,10 @@ class _ConsentRouteHandlers:
         if not txn_id:
             return _render_error_page("缺少授权参数", "缺少 txn 参数，请从 MCP 客户端重新发起授权。")
         try:
-            view, csrf_token = await self._consent.prepare_consent_page(txn_id)
+            view, csrf_token = await self._consent.prepare_consent_page(
+                txn_id,
+                existing_cookie_token=request.cookies.get(CSRF_COOKIE_NAME),
+            )
         except PendingAuthNotFoundError as exc:
             return _render_error_page("授权已失效", str(exc), status_code=400)
 
