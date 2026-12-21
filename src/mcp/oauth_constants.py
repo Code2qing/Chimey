@@ -60,7 +60,9 @@ STALE_CLIENT_TTL_SECONDS = 86400  # 未完成过授权的 DCR 客户端 24 小�
 # 优先保护处于待授权（10m）+ 授权码兑换（5m）生命周期内的未授权 DCR 客户端
 UNUSED_CLIENT_GRACE_SECONDS = PENDING_AUTH_TTL_SECONDS + AUTH_CODE_TTL_SECONDS
 MAX_PENDING_AUTHS = 100  # 待确认授权事务全局上限
-MAX_STATE_LENGTH = 512
+# Gemini 等客户端的 state 约 1.3KB（加密令牌），512 会直接拒绝其授权；4096 覆盖之，
+# 且回调 URL（redirect_uri ≤2048 + code + state）仍在 8000 字节预算内，灌表由 pending 上限兜底
+MAX_STATE_LENGTH = 4096
 MAX_CLIENT_NAME_LENGTH = 256
 MAX_CLIENT_METADATA_BYTES = 16384
 MAX_REDIRECT_URI_LENGTH = 2048

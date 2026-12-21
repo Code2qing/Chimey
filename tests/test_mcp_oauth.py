@@ -1330,6 +1330,62 @@ def test_security_review_hardening_s1_s3_s4_s5_m1_m5_m7_and_inapp_ratelimit(
         assert client.get("/healthz").status_code == 200
 
 
+def test_oauth_long_state_is_accepted_and_echoed_intact():
+    """回归：Gemini 等客户端 state 约 1.3KB，512 上限会直接拒绝其授权。"""
+    app, notifier, _repo = _build_oauth_app()
+    _, challenge = _pkce_pair()
+    # 含 +/= 的类加密令牌串，顺带验证回调 URL 编码往返不丢字符
+    long_state = ("Ab3-_+/=" * 163)[:1300]
+    assert len(long_state) == 1300
+
+    def authorize_params(client_id: str, state: str) -> dict[str, str]:
+        return {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": REDIRECT_URI,
+            "scope": "mcp:read",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": RESOURCE_URL,
+        }
+
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        cid = _register_dcr_client(client)["client_id"]
+
+        authz = client.get(
+            "/authorize", params=authorize_params(cid, long_state), follow_redirects=False
+        )
+        assert authz.status_code == 302, authz.text
+        consent_loc = authz.headers["location"]
+        txn_id = parse_qs(urlparse(consent_loc).query)["txn"][0]
+        csrf = _extract_hidden_csrf(client.get(consent_loc).text)
+        assert (
+            client.post(
+                OAUTH_SEND_OTP_PATH, data={"txn": txn_id, "csrf_token": csrf}
+            ).status_code
+            == 200
+        )
+        verify = client.post(
+            OAUTH_VERIFY_OTP_PATH,
+            data={"txn": txn_id, "csrf_token": csrf, "otp_code": notifier.sent[-1].code},
+            follow_redirects=False,
+        )
+        assert verify.status_code == 302, verify.text
+        callback_qs = parse_qs(urlparse(verify.headers["location"]).query)
+        assert callback_qs["state"] == [long_state]
+        assert callback_qs["code"]
+
+        # 恰好等于上限的 state 也应放行（超限拒绝由安全加固用例覆盖）
+        at_limit = client.get(
+            "/authorize",
+            params=authorize_params(cid, "y" * MAX_STATE_LENGTH),
+            follow_redirects=False,
+        )
+        assert at_limit.status_code == 302, at_limit.text
+        assert "txn" in parse_qs(urlparse(at_limit.headers["location"]).query)
+
+
 @pytest.mark.asyncio
 async def test_telegram_otp_http_failure_does_not_leak_upstream_error(
     monkeypatch: pytest.MonkeyPatch,
