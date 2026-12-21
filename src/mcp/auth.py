@@ -40,6 +40,8 @@ def validate_mcp_public_url(public_url: str | None) -> str:
         raise MCPConfigError(
             f"MCP_PUBLIC_URL 必须使用 https://（仅本机调试允许 localhost/127.0.0.1）：{cleaned!r}"
         )
+    if parsed.username or parsed.password:
+        raise MCPConfigError("MCP_PUBLIC_URL 不能包含用户名或密码凭据。")
     if parsed.query or parsed.fragment:
         raise MCPConfigError(f"MCP_PUBLIC_URL 不能包含查询参数或锚点：{cleaned!r}")
     if parsed.path and parsed.path != "/":

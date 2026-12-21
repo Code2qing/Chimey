@@ -10,7 +10,7 @@ from typing import Protocol
 import httpx
 
 from src.bot.manager import BotManager, bot_manager
-from src.mcp.oauth_crypto import redact_telegram_token
+from src.mcp.oauth_crypto import redact_telegram_token, sanitize_single_line
 
 logger = logging.getLogger("chimey.mcp.oauth.telegram")
 
@@ -51,10 +51,12 @@ def format_otp_message(
     redirect_uri: str,
     expires_in_seconds: int,
 ) -> str:
-    """构造带 HTML 转义与长度截断的 Telegram 私聊验证码消息（确保不超过 4096 字符限制）。"""
-    safe_code = html.escape(code)
-    safe_client = html.escape(_truncate(client_name or "未知 MCP 客户端", _MAX_DISPLAY_CLIENT_NAME))
-    safe_redirect = html.escape(_truncate(redirect_uri, _MAX_DISPLAY_REDIRECT_URI))
+    """构造带单行控制符清洗、HTML 转义与长度截断的 Telegram 私聊验证码消息。"""
+    safe_code = html.escape(sanitize_single_line(code))
+    clean_client = sanitize_single_line(client_name or "") or "未知 MCP 客户端"
+    clean_redirect = sanitize_single_line(redirect_uri or "")
+    safe_client = html.escape(_truncate(clean_client, _MAX_DISPLAY_CLIENT_NAME))
+    safe_redirect = html.escape(_truncate(clean_redirect, _MAX_DISPLAY_REDIRECT_URI))
     ttl_minutes = max(1, (expires_in_seconds + 59) // 60)
     return (
         "<b>🔐 Chimey MCP OAuth 授权验证码</b>\n\n"
@@ -150,6 +152,7 @@ class TelegramOTPNotifier:
             last_err = redact_telegram_token(str(data.get("description") or f"HTTP {resp.status_code}"))
             logger.warning("Telegram Bot API 拒绝发送验证码: %s", last_err)
 
+        logger.warning("MCP OAuth 全部 Bot Token 发送验证码均失败（末次错误: %s）", last_err)
         raise OTPDeliveryError(
-            f"Telegram 验证码发送失败（{last_err}），请确认已先私聊 Bot 并发送 /start。"
+            "Telegram 验证码发送失败，请确认已向 Bot 私聊发送 /start 并查看服务端日志。"
         )

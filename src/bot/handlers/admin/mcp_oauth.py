@@ -22,6 +22,7 @@ from src.db.repositories.mcp_oauth_sessions import (
     mcp_oauth_session_repo as default_oauth_session_repo,
 )
 from src.db.session import SessionFactory
+from src.mcp.oauth_constants import ADMIN_OAUTH_SESSIONS_LIMIT, TOKEN_GLOBAL_REVOKE_LOCK_KEY
 from src.services.persona import truncate_label
 
 from .utils import _build_confirm_keyboard, _build_pagination_row, _edit_panel, _paginate_items
@@ -149,7 +150,9 @@ async def _load_and_render_sessions(
 ) -> None:
     try:
         async with session_factory() as session:
-            sessions = await repo.list_active_sessions(session, _utc_now())
+            sessions = await repo.list_active_sessions(
+                session, _utc_now(), limit=ADMIN_OAUTH_SESSIONS_LIMIT
+            )
     except Exception as exc:
         logger.warning("读取 MCP OAuth 活跃会话失败: %s", exc)
         text = _render_oauth_sessions_text(
@@ -229,6 +232,12 @@ async def cb_admin_mcp_oauth_revoke_family(
             session, family_id=family_id, now=now
         )
         await session.commit()
+    logger.info(
+        "超管 %s 主动注销 MCP OAuth 会话 family=%s（吊销 %d 个令牌）",
+        callback.from_user.id,
+        family_id[:8],
+        revoked,
+    )
 
     await _load_and_render_sessions(
         callback, session_factory, page=page, repo=oauth_session_repo
@@ -266,8 +275,15 @@ async def cb_admin_mcp_oauth_revoke_all(
     await state.clear()
     now = _utc_now()
     async with session_factory() as session:
-        revoked = await oauth_session_repo.revoke_all_active_sessions(session, now)
+        revoked = await oauth_session_repo.revoke_all_active_sessions(
+            session, now, global_lock_key=TOKEN_GLOBAL_REVOKE_LOCK_KEY
+        )
         await session.commit()
+    logger.info(
+        "超管 %s 触发一键注销全部 MCP OAuth 会话（共吊销 %d 个令牌）",
+        callback.from_user.id,
+        revoked,
+    )
 
     await _load_and_render_sessions(
         callback, session_factory, page=0, repo=oauth_session_repo

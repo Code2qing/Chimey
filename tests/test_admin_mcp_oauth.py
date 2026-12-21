@@ -155,7 +155,7 @@ async def test_oauth_session_repository_postgres_sql_compilation():
     compiled_sql: list[str] = []
 
     class _RecordingSession:
-        async def execute(self, stmt: Any) -> Any:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
             compiled_sql.append(str(stmt.compile(dialect=dialect)))
             return SimpleNamespace(all=lambda: [], rowcount=2)
 
@@ -163,10 +163,11 @@ async def test_oauth_session_repository_postgres_sql_compilation():
     sess = _RecordingSession()
     now = datetime.now(UTC)
 
-    assert await repo.list_active_sessions(sess, now) == []  # type: ignore[arg-type]
+    assert await repo.list_active_sessions(sess, now, limit=200) == []  # type: ignore[arg-type]
     assert await repo.revoke_session_family(sess, family_id="fam-1", now=now) == 2  # type: ignore[arg-type]
-    assert await repo.revoke_all_active_sessions(sess, now) == 2  # type: ignore[arg-type]
+    assert await repo.revoke_all_active_sessions(sess, now, global_lock_key=73570022) == 2  # type: ignore[arg-type]
 
-    assert any("GROUP BY" in sql and "mcp_oauth_tokens" in sql for sql in compiled_sql)
+    assert any("GROUP BY" in sql and "LIMIT" in sql and "mcp_oauth_tokens" in sql for sql in compiled_sql)
+    assert any("pg_advisory_xact_lock" in sql for sql in compiled_sql)
     assert any("UPDATE mcp_oauth_tokens" in sql and "family_id" in sql for sql in compiled_sql)
     assert any("UPDATE mcp_oauth_tokens" in sql and "revoked_at IS NULL" in sql for sql in compiled_sql)

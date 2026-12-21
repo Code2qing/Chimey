@@ -7,7 +7,7 @@ import contextlib
 import importlib.metadata
 import logging
 import socket
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 
 import uvicorn
@@ -37,9 +37,11 @@ from src.mcp.oauth_constants import (
     OAUTH_RESERVED_PREFIXES,
 )
 from src.mcp.oauth_provider import MCPOAuthProvider
+from src.mcp.oauth_ratelimit import OAuthProtectionMiddleware
 from src.mcp.oauth_telegram import OTPNotifier, TelegramOTPNotifier
 from src.mcp.oauth_ui import register_oauth_ui_routes
 from src.mcp.tools import MCPToolContext, register_chat_tools
+from src.utils.crypto import SecretKeyConfigError, encrypt_secret
 
 logger = logging.getLogger("chimey.mcp")
 
@@ -146,6 +148,12 @@ def validate_mcp_server_config(
         raise MCPConfigError(
             "启用 MCP OAuth 时必须配置 TELEGRAM_BOT_TOKEN（或 TELEGRAM_BOT_TOKENS），用于发送一次性验证码。"
         )
+    try:
+        encrypt_secret("mcp-oauth-startup-check")
+    except SecretKeyConfigError as exc:
+        raise MCPConfigError(
+            f"启用 MCP OAuth 时必须配置合法的 LLM_CONFIG_ENCRYPTION_KEY（用于加密客户端密钥与 OTP Pepper）：{exc}"
+        ) from exc
     return public_url, owner_uid
 
 
@@ -261,6 +269,7 @@ def create_mcp_http_app(
     *,
     otp_notifier: OTPNotifier | None = None,
     oauth_repo: MCPOAuthRepository = mcp_oauth_repo,
+    oauth_rate_limits: Mapping[str, tuple[int, int]] | None = None,
 ) -> ASGIApp:
     """构建无状态 Streamable HTTP ASGI 应用（支持静态 Bearer Token 或单人 Telegram OTP OAuth 2.1）。"""
     public_url, owner_uid = validate_mcp_server_config(
@@ -307,7 +316,7 @@ def create_mcp_http_app(
             auth_settings=auth_settings,
             resource_name=_SERVER_TITLE,
         )
-        return starlette_app
+        return OAuthProtectionMiddleware(starlette_app, rate_limits=oauth_rate_limits)
 
     token = validate_mcp_auth_token(config.auth_token)
     mcp_server = create_mcp_server(tool_ctx, health_path=config.health_path)
