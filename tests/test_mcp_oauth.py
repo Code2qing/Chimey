@@ -184,13 +184,25 @@ class _InMemoryOAuthRepo(MCPOAuthRepository):
         *,
         limit: int = 1,
         older_than: datetime | None = None,
+        active_pending_now: datetime | None = None,
     ) -> int:
         if limit <= 0:
             return 0
+        active_cids = (
+            {
+                row.client_id
+                for row in self.pending.values()
+                if row.expires_at > active_pending_now
+            }
+            if active_pending_now is not None
+            else set()
+        )
         unused = [
             row
             for row in self.clients.values()
-            if row.last_used_at is None and (older_than is None or row.created_at < older_than)
+            if row.last_used_at is None
+            and (older_than is None or row.created_at < older_than)
+            and row.client_id not in active_cids
         ]
         unused.sort(key=lambda r: r.created_at)
         to_evict = unused[:limit]
@@ -1138,7 +1150,7 @@ async def test_real_postgres_repository_sql_compilation_and_ddl():
     await repo.touch_client(sess, "c1", now)  # type: ignore[arg-type]
     await repo.count_clients(sess)  # type: ignore[arg-type]
     await repo.prune_stale_clients(sess, now)  # type: ignore[arg-type]
-    await repo.evict_oldest_unused_clients(sess, limit=2, older_than=now)  # type: ignore[arg-type]
+    await repo.evict_oldest_unused_clients(sess, limit=2, older_than=now, active_pending_now=now)  # type: ignore[arg-type]
     await repo.count_pending_auths(sess)  # type: ignore[arg-type]
     await repo.evict_oldest_pending_auths(sess, limit=2)  # type: ignore[arg-type]
     await repo.lock_advisory(sess, lock_key=73570020)  # type: ignore[arg-type]

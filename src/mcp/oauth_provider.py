@@ -152,9 +152,9 @@ class MCPOAuthProvider(
                 total = await self._repo.count_clients(session)
                 if total >= MAX_REGISTERED_CLIENTS:
                     needed = total - MAX_REGISTERED_CLIENTS + 1
-                    # 优先淘汰超过宽限期的未授权 DCR 客户端，避免误杀刚发起授权的合法客户端
+                    # 优先淘汰超过宽限期且无活跃待确认授权流程的未授权 DCR 客户端
                     evicted = await self._repo.evict_oldest_unused_clients(
-                        session, limit=needed, older_than=grace_cutoff
+                        session, limit=needed, older_than=grace_cutoff, active_pending_now=now
                     )
                     if evicted < needed:
                         evicted += await self._repo.evict_oldest_unused_clients(

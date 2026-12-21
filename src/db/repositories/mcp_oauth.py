@@ -97,13 +97,19 @@ class MCPOAuthRepository:
         *,
         limit: int = 1,
         older_than: datetime | None = None,
+        active_pending_now: datetime | None = None,
     ) -> int:
-        """按数量批量淘汰最早注册且未完成授权的 DCR 客户端（可选优先保护近期新注册客户端）。"""
+        """按数量批量淘汰最早注册且未完成授权的 DCR 客户端（可选优先保护近期注册或有活跃授权流程的客户端）。"""
         if limit <= 0:
             return 0
         stmt = select(MCPOAuthClient.client_id).where(MCPOAuthClient.last_used_at.is_(None))
         if older_than is not None:
             stmt = stmt.where(MCPOAuthClient.created_at < older_than)
+        if active_pending_now is not None:
+            active_cids = select(MCPOAuthPendingAuth.client_id).where(
+                MCPOAuthPendingAuth.expires_at > active_pending_now
+            )
+            stmt = stmt.where(~MCPOAuthClient.client_id.in_(active_cids))
         subq = stmt.order_by(MCPOAuthClient.created_at.asc()).limit(limit)
         res = await session.execute(
             delete(MCPOAuthClient).where(MCPOAuthClient.client_id.in_(subq))
@@ -162,22 +168,14 @@ class MCPOAuthRepository:
         )
         return int(res.rowcount or 0)
 
-    async def get_pending_auth(
-        self,
-        session: AsyncSession,
-        txn_id: str,
-    ) -> MCPOAuthPendingAuth | None:
+    async def get_pending_auth(self, session: AsyncSession, txn_id: str) -> MCPOAuthPendingAuth | None:
         return await session.get(MCPOAuthPendingAuth, txn_id)
 
     async def get_pending_auth_for_update(
-        self,
-        session: AsyncSession,
-        txn_id: str,
+        self, session: AsyncSession, txn_id: str
     ) -> MCPOAuthPendingAuth | None:
         res = await session.execute(
-            select(MCPOAuthPendingAuth)
-            .where(MCPOAuthPendingAuth.txn_id == txn_id)
-            .with_for_update()
+            select(MCPOAuthPendingAuth).where(MCPOAuthPendingAuth.txn_id == txn_id).with_for_update()
         )
         return res.scalar_one_or_none()
 
@@ -224,17 +222,11 @@ class MCPOAuthRepository:
         await session.execute(stmt.values(otp_hash=None, otp_expires_at=None))
 
     async def consume_pending_auth(
-        self,
-        session: AsyncSession,
-        txn_id: str,
-        now: datetime,
+        self, session: AsyncSession, txn_id: str, now: datetime
     ) -> MCPOAuthPendingAuth | None:
         res = await session.execute(
             delete(MCPOAuthPendingAuth)
-            .where(
-                MCPOAuthPendingAuth.txn_id == txn_id,
-                MCPOAuthPendingAuth.expires_at > now,
-            )
+            .where(MCPOAuthPendingAuth.txn_id == txn_id, MCPOAuthPendingAuth.expires_at > now)
             .returning(MCPOAuthPendingAuth)
         )
         return res.scalar_one_or_none()
@@ -460,30 +452,15 @@ class MCPOAuthRepository:
         )
         return res.scalar_one_or_none()
 
-    async def revoke_family(
-        self,
-        session: AsyncSession,
-        *,
-        family_id: str,
-        now: datetime,
-    ) -> int:
+    async def revoke_family(self, session: AsyncSession, *, family_id: str, now: datetime) -> int:
         res = await session.execute(
             update(MCPOAuthToken)
-            .where(
-                MCPOAuthToken.family_id == family_id,
-                MCPOAuthToken.revoked_at.is_(None),
-            )
+            .where(MCPOAuthToken.family_id == family_id, MCPOAuthToken.revoked_at.is_(None))
             .values(revoked_at=now)
         )
         return int(res.rowcount or 0)
 
-    async def revoke_token(
-        self,
-        session: AsyncSession,
-        *,
-        token_hash: str,
-        now: datetime,
-    ) -> None:
+    async def revoke_token(self, session: AsyncSession, *, token_hash: str, now: datetime) -> None:
         """加家族排他建议锁后吊销指定令牌及其同 family_id 关联令牌，防止与并发刷新竞态逃逸。"""
         row = await session.get(MCPOAuthToken, token_hash)
         if row is None:
