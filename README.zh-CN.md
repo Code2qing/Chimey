@@ -14,7 +14,7 @@
 [![Redis](https://img.shields.io/badge/Redis-7.2%2B%20Stream-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 
-[界面预览](#-界面与使用预览) · [快速部署](#-快速开始与部署) · [核心特性](#-核心特性) · [使用与管理](#-群聊交互与控制台操作) · [系统架构](#-系统架构) · [运维脚本](#-实用工具与历史数据管理)
+[界面预览](#-界面与使用预览) · [快速部署](#-快速开始与部署) · [核心特性](#-核心特性) · [使用与管理](#-群聊交互与控制台操作) · [MCP 服务](#-mcp-server-与-oauth-21) · [系统架构](#-系统架构) · [运维脚本](#-实用工具与历史数据管理)
 
 </div>
 
@@ -303,6 +303,40 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 ---
 
+## 🔌 MCP Server 与 OAuth 2.1
+
+Chimey 内嵌了无状态 **Streamable HTTP MCP Server**（默认关闭），方便 Claude.ai、Claude Desktop、Cursor、ChatGPT、Gemini CLI 等外部 AI 客户端以**只读**方式安全检索你的 Telegram 群聊历史与情景记忆。
+
+- **5 个只读记忆工具**：`list_chats`（基于 `pg_stats`/`reltuples` 毫秒级大群估算与最新时间探测）、`search_chat_history`、`get_message_context`、`count_messages_or_events`、`search_episodic_memory`，另提供免鉴权 `GET /healthz` 探针。
+- **标准元数据**：支持 RFC 9728 `/.well-known/oauth-protected-resource/mcp`（`resource_name: "Chimey"`）以及 MCP `serverInfo`（`title`、`description` 与包版本号 `version`）。
+- **两种鉴权模式**：
+
+```dotenv
+# 开启内嵌 MCP Server（默认监听 0.0.0.0:8000/mcp）
+# Docker Compose 部署同时取消 docker-compose.yml 中的 MCP 端口映射注释
+MCP_ENABLED=true
+# 可选：限制允许暴露的群组 ID 白名单（留空表示允许全部已入库群组）
+# MCP_ALLOWED_CHAT_IDS=-1001234567890,-1009876543210
+
+# 方式 1：静态 Bearer Token（适合本地或自托管 MCP 客户端）
+# 生成：python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+MCP_AUTH_TOKEN=your-secret-token
+
+# 方式 2：单人 OAuth 2.1（Telegram 一次性验证码 + PostgreSQL 持久化，适合 Claude.ai / ChatGPT / Gemini 等远程客户端）
+# 启用时强制要求配置合法的 LLM_CONFIG_ENCRYPTION_KEY；MCP_AUTH_TOKEN 留空即仅允许 OAuth
+MCP_OAUTH_ENABLED=true
+MCP_PUBLIC_URL=https://mcp.example.com
+# 可选：接收 6 位一次性验证码的 Telegram 用户 ID（SUPER_ADMIN_IDS 仅有一个时可留空自动复用）
+# MCP_OAUTH_TELEGRAM_USER_ID=123456789
+```
+
+- **安全与体验**：
+  - 网页授权确认页与错误页内置中英双语切换（`?lang=` / Cookie / `Accept-Language`，无 JS 依赖），Telegram OTP 通知同步本地化。
+  - 内置应用层全局滑动窗口限流（`OAuthProtectionMiddleware`）、流式请求体字节上限、令牌轮换/吊销事务级建议锁，并支持最高 4096 字符的 OAuth `state` 以兼容 Gemini 等客户端。
+  - 可在超管私聊 **「🔐 MCP 授权」** 随时查看或一键吊销单个会话 / 全部客户端授权。
+
+---
+
 ## 🏗 系统架构
 
 ```text
@@ -426,7 +460,7 @@ Chimey/
 │   ├── userbot/listener.py            # 可选 Telethon MTProto 旁路监听
 │   ├── utils/                         # 加密、时区守卫、耗时统计、Stream 工具
 │   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker 常驻进程
-└── tests/                             # 500+ 自动化单元与集成测试用例
+└── tests/                             # 600+ 自动化单元与集成测试用例
 ```
 
 </details>
@@ -533,7 +567,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ### 运行测试与代码检查
 
-项目包含 **500+ 自动化单元与集成测试用例**，覆盖流控与 Credits、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
+项目包含 **600+ 自动化单元与集成测试用例**，覆盖流控与 Credits、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
 
 ```bash
 # 运行全量测试
