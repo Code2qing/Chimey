@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.i18n import t
+
 LLM_PROTOCOL_LABELS: dict[str, str] = {
     "openai_compat": "OpenAI 兼容",
     "anthropic": "Anthropic 原生",
@@ -19,6 +21,14 @@ def normalize_llm_protocol(raw: str | None) -> str:
     """规范化协议名称，未知值回退为 openai_compat。"""
     cleaned = (raw or "").strip().lower()
     return cleaned if cleaned in LLM_PROTOCOL_LABELS else DEFAULT_LLM_PROTOCOL
+
+
+def get_llm_protocol_label(protocol: str | None, locale: str | None = None) -> str:
+    """返回本地化的 LLM 协议可读名称。"""
+    cleaned = (protocol or "").strip().lower() or DEFAULT_LLM_PROTOCOL
+    key = f"adm.llm.proto.{cleaned}"
+    translated = t(key, locale)
+    return translated if translated != key else LLM_PROTOCOL_LABELS.get(cleaned, cleaned)
 
 
 @dataclass(slots=True)

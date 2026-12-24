@@ -155,11 +155,13 @@ class GlobalConfigStore:
         session_factory: SessionFactory,
         key: str,
         raw_input: str,
+        *,
+        locale: str | None = None,
     ) -> Any:
         """解析校验原始文本输入、落库并写透刷新内存快照，返回保存后的强类型值。"""
         spec = _get_spec_or_raise(key)
-        parsed = parse_and_validate_config_input(spec, raw_input)
-        await self.set_value(session_factory, key, parsed)
+        parsed = parse_and_validate_config_input(spec, raw_input, locale=locale)
+        await self.set_value(session_factory, key, parsed, locale=locale)
         return parsed
 
     async def set_value(
@@ -167,10 +169,12 @@ class GlobalConfigStore:
         session_factory: SessionFactory,
         key: str,
         value: Any,
+        *,
+        locale: str | None = None,
     ) -> GlobalConfigSnapshot:
         """将已校验的强类型值落库，并在事务提交后原子刷新内存快照。"""
         spec = _get_spec_or_raise(key)
-        validated = validate_typed_config_value(spec, value)
+        validated = validate_typed_config_value(spec, value, locale=locale)
         async with self._write_lock:
             return await self._write_locked(session_factory, spec, validated)
 

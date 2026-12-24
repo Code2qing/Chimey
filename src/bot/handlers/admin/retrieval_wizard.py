@@ -1,6 +1,7 @@
 """超管私聊控制台：🧠 Embedding / Rerank 厂商接入向导、连通性测试与清空存量向量处理器。"""
 
 import html
+from typing import Any
 
 from aiogram import F
 from aiogram.fsm.context import FSMContext
@@ -13,6 +14,7 @@ from src.bot.utils.sender import safe_send_message
 from src.db.repositories import DialogueChunkRepository
 from src.db.repositories import chunk_repo as default_chunk_repo
 from src.db.session import SessionFactory, get_db_embedding_dimensions
+from src.i18n import resolve_admin_locale, t
 from src.services.embedding import EmbeddingService
 from src.services.global_config import GlobalConfigStore, global_config_store
 from src.services.global_config_schema import (
@@ -48,29 +50,25 @@ async def _delete_secret_safe(message: Message) -> None:
 async def cb_retrieval_wizard_choose_vendor(callback: CallbackQuery, state: FSMContext) -> None:
     """选择 Embedding 或 Rerank 接入厂商预设。"""
     await state.clear()
+    locale = resolve_admin_locale(callback)
     kind = (callback.data or "").split(":", 3)[-1]
     if kind not in ("embed", "rerank"):
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("gcfg.err.param", locale), show_alert=True)
         return
     if kind == "embed":
-        presets = load_embedding_provider_templates()
-        title = "🧭 <b>Embedding 厂商接入向导</b>"
-        desc = (
-            f"当前数据库向量列维度：<code>{get_db_embedding_dimensions()} 维</code>。\n"
-            "请选择你要接入的厂商（自动预填接口地址与推荐模型；Cloudflare 只需填写 Account ID 与 Token）："
-        )
+        presets = load_embedding_provider_templates(locale=locale)
+        title = t("ret.wiz.embed_title", locale)
+        desc = t("ret.wiz.embed_desc", locale, dim=get_db_embedding_dimensions())
     else:
-        presets = load_rerank_provider_templates()
-        title = "🧭 <b>Rerank 厂商接入向导</b>"
-        desc = (
-            "请选择你要接入的 Rerank 厂商（自动适配 Cloudflare / DashScope / Voyage / 标准 /rerank 协议）："
-        )
+        presets = load_rerank_provider_templates(locale=locale)
+        title = t("ret.wiz.rerank_title", locale)
+        desc = t("ret.wiz.rerank_desc", locale)
     btns = [
         InlineKeyboardButton(text=f"🏢 {tpl.name}", callback_data=f"adm:ret:tpl:{kind}:{tpl.id}")
         for tpl in presets
     ]
     rows = _grid_buttons(btns, cols=2)
-    rows.append([InlineKeyboardButton(text="🔙 返回向量与检索", callback_data="adm:gc:c:retrieval")])
+    rows.append([InlineKeyboardButton(text=t("ret.wiz.btn_back_ret", locale), callback_data="adm:gc:c:retrieval")])
     await _edit_panel(callback, f"{title}\n\n{desc}", InlineKeyboardMarkup(inline_keyboard=rows), is_html=True)
     await callback.answer()
 
@@ -78,18 +76,19 @@ async def cb_retrieval_wizard_choose_vendor(callback: CallbackQuery, state: FSMC
 @admin_router.callback_query(F.data.startswith("adm:ret:tpl:"), SuperAdminFilter())
 async def cb_retrieval_wizard_select_template(callback: CallbackQuery, state: FSMContext) -> None:
     """选中具体厂商模板后引导输入凭据（Cloudflare 需 Account ID + Token，其余仅需 Key）。"""
+    locale = resolve_admin_locale(callback)
     parts = (callback.data or "").split(":", 4)
     if len(parts) < 5 or parts[3] not in ("embed", "rerank"):
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("gcfg.err.param", locale), show_alert=True)
         return
     kind, tpl_id = parts[3], parts[4]
     tpl = (
-        get_embedding_provider_template(tpl_id)
+        get_embedding_provider_template(tpl_id, locale=locale)
         if kind == "embed"
-        else get_rerank_provider_template(tpl_id)
+        else get_rerank_provider_template(tpl_id, locale=locale)
     )
     if tpl is None:
-        await callback.answer("厂商模板不存在", show_alert=True)
+        await callback.answer(t("ret.wiz.tpl_missing", locale), show_alert=True)
         return
 
     await state.clear()
@@ -97,28 +96,26 @@ async def cb_retrieval_wizard_select_template(callback: CallbackQuery, state: FS
     await state.update_data(wizard_kind=kind, wizard_tpl_id=tpl_id)
 
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回厂商列表", callback_data=f"adm:ret:wiz:{kind}")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("ret.wiz.btn_back_vendors", locale), callback_data=f"adm:ret:wiz:{kind}")]
+        ]
     )
     kind_label = "Embedding" if kind == "embed" else "Rerank"
     hint_line = f"\n💡 {html.escape(tpl.hint)}" if tpl.hint else ""
     if tpl.requires_account_id:
-        input_guide = (
-            "请按 <b>2~3 行</b> 发送凭据（发送后原消息自动撤回）：\n"
-            "第 1 行：Cloudflare <code>Account ID</code>\n"
-            "第 2 行：Cloudflare <code>API Token</code>\n"
-            f"第 3 行（可选）：覆盖模型 ID（默认 <code>{html.escape(tpl.default_model)}</code>）"
-        )
+        input_guide = t("ret.wiz.guide_cf", locale, model=html.escape(tpl.default_model))
         base_disp = html.escape(tpl.api_base_template)
     else:
         key_hint = (
-            "第 1 行：<code>API Key</code>（本地 Ollama 可发 <code>-</code> 留空）\n"
+            t("ret.wiz.key_ollama", locale)
             if (kind == "embed" and tpl.id == "ollama")
-            else "第 1 行：<code>API Key</code>（必填）\n"
+            else t("ret.wiz.key_required", locale)
         )
-        input_guide = (
-            "请发送 <b>1~2 行</b>（发送后原消息自动撤回）：\n"
-            f"{key_hint}"
-            f"第 2 行（可选）：覆盖模型 ID（默认 <code>{html.escape(tpl.default_model)}</code>）"
+        input_guide = t(
+            "ret.wiz.guide_std",
+            locale,
+            key_hint=key_hint,
+            model=html.escape(tpl.default_model),
         )
         base_disp = html.escape(tpl.api_base)
 
@@ -126,21 +123,117 @@ async def cb_retrieval_wizard_select_template(callback: CallbackQuery, state: FS
     if kind == "embed":
         db_dim = get_db_embedding_dimensions()
         if tpl.default_dimensions != db_dim:
-            dim_warn = (
-                f"\n⚠️ 注意：该推荐模型默认输出 <code>{tpl.default_dimensions}</code> 维，"
-                f"当前数据库列为 <code>{db_dim}</code> 维，请确保模型维度一致。"
-            )
+            dim_warn = t("ret.wiz.dim_warn", locale, tpl_dim=tpl.default_dimensions, db_dim=db_dim)
 
     await _edit_panel(
         callback,
-        f"🧭 <b>{kind_label} 向导 — {html.escape(tpl.name)}</b>\n\n"
-        f"- 接口地址：<code>{base_disp}</code>\n"
-        f"- 推荐模型：<code>{html.escape(tpl.default_model)}</code>{dim_warn}{hint_line}\n\n"
-        f"{input_guide}\n\n发送 /cancel 可取消。",
+        t(
+            "ret.wiz.tpl_body",
+            locale,
+            kind=kind_label,
+            name=html.escape(tpl.name),
+            api_base=base_disp,
+            model=html.escape(tpl.default_model),
+            dim_warn=dim_warn,
+            hint_line=hint_line,
+            input_guide=input_guide,
+        ),
         kb,
         is_html=True,
     )
     await callback.answer()
+
+
+def _parse_wizard_credentials(
+    tpl: Any, kind: str, lines: list[str], locale: str
+) -> tuple[str, str, str] | str:
+    """解析向导多行凭据输入，成功返回 `(api_base, api_key, model)`，失败返回错误文案。"""
+    if tpl.requires_account_id:
+        if len(lines) < 2:
+            return t("ret.wiz.err_cf_lines", locale)
+        account_id, api_key = lines[0], lines[1]
+        model = lines[2] if len(lines) >= 3 else tpl.default_model
+        return tpl.resolve_api_base(account_id), api_key, model
+
+    allow_empty_key = kind == "embed" and tpl.id == "ollama"
+    if not lines:
+        tip = t("ret.wiz.ollama_tip", locale) if allow_empty_key else ""
+        return t("ret.wiz.err_empty_key", locale, tip=tip)
+    raw_key = lines[0]
+    if raw_key in ("-", "无", "none", "None", "NONE"):
+        if not allow_empty_key:
+            return t("ret.wiz.err_key_required", locale)
+        api_key = ""
+    else:
+        api_key = raw_key
+    model = lines[1] if len(lines) >= 2 else tpl.default_model
+    return tpl.resolve_api_base(), api_key, model
+
+
+def _build_wizard_updates(
+    kind: str, tpl: Any, api_base: str, api_key: str, model: str, locale: str
+) -> list[tuple[str, Any]]:
+    """校验并组装检索向导待持久化的 `(key, value)` 列表。"""
+    if api_key:
+        enc_issue = check_encryption_key()
+        if enc_issue:
+            raise GlobalConfigValidationError(t("ret.wiz.err_encrypt", locale, issue=enc_issue))
+    if kind == "embed":
+        raw_pairs = [
+            ("embedding_api_base", api_base),
+            ("embedding_api_key", api_key),
+            ("embedding_model", model),
+            ("embedding_query_instruction", tpl.default_query_instruction),
+        ]
+    else:
+        raw_pairs = [
+            ("rerank_api_base", api_base),
+            ("rerank_api_key", api_key),
+            ("rerank_model", model),
+        ]
+    return [
+        (cfg_key, validate_typed_config_value(GLOBAL_CONFIG_SPECS[cfg_key], raw_val, locale=locale))
+        for cfg_key, raw_val in raw_pairs
+    ]
+
+
+async def _send_wizard_saved_panel(
+    message: Message,
+    config_store: GlobalConfigStore,
+    session_factory: SessionFactory,
+    kind: str,
+    tpl: Any,
+    api_base: str,
+    model: str,
+    locale: str,
+) -> None:
+    """保存向导配置后回发带引导提示的检索配置面板。"""
+    stats = await _load_retrieval_stats_safe(session_factory, config_store)
+    label = "Embedding" if kind == "embed" else "Rerank"
+    snap_after = config_store.get()
+    is_enabled = snap_after.embedding_enabled if kind == "embed" else snap_after.rerank_enabled
+    switch_tip = (
+        t("ret.wiz.tip_enable", locale, label=label)
+        if not is_enabled
+        else t("ret.wiz.tip_test", locale, label=label)
+    )
+    prefix = t(
+        "ret.wiz.saved_prefix",
+        locale,
+        label=label,
+        name=html.escape(tpl.name),
+        api_base=html.escape(api_base),
+        model=html.escape(model),
+        switch_tip=switch_tip,
+    )
+    body = _render_gcfg_category_text("retrieval", config_store, retrieval_stats=stats, locale=locale)
+    await _send_panel_message(
+        message.bot,
+        message.chat.id,
+        f"{prefix}\n\n{body}",
+        reply_markup=_build_gcfg_category_keyboard("retrieval", config_store, locale=locale),
+        is_html=True,
+    )
 
 
 @admin_router.message(
@@ -157,114 +250,42 @@ async def handle_retrieval_wizard_input(
 ) -> None:
     """解析向导凭据输入，自动组装 URL 并批量保存 Embedding / Rerank 配置。"""
     await _delete_secret_safe(message)
+    locale = resolve_admin_locale(message, config_store=config_store)
     data = await state.get_data()
     kind = str(data.get("wizard_kind") or "")
     tpl_id = str(data.get("wizard_tpl_id") or "")
     tpl = (
-        get_embedding_provider_template(tpl_id)
+        get_embedding_provider_template(tpl_id, locale=locale)
         if kind == "embed"
-        else get_rerank_provider_template(tpl_id)
+        else get_rerank_provider_template(tpl_id, locale=locale)
     )
     if tpl is None:
         await state.clear()
-        await safe_send_message(message.bot, message.chat.id, "⚠️ 向导状态已失效，请重新进入。", parse_mode=None)
+        await safe_send_message(
+            message.bot, message.chat.id, t("ret.wiz.state_expired", locale), parse_mode=None
+        )
         return
 
     lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
-    if tpl.requires_account_id:
-        if len(lines) < 2:
-            await safe_send_message(
-                message.bot,
-                message.chat.id,
-                "❌ 请至少发送 2 行（第 1 行 Account ID，第 2 行 API Token，可选第 3 行模型 ID），或发送 /cancel 取消。",
-                parse_mode=None,
-            )
-            return
-        account_id, api_key = lines[0], lines[1]
-        model = lines[2] if len(lines) >= 3 else tpl.default_model
-        api_base = tpl.resolve_api_base(account_id)
-    else:
-        allow_empty_key = kind == "embed" and tpl.id == "ollama"
-        if not lines:
-            tip = "（本地 Ollama 可发送 - 留空）" if allow_empty_key else ""
-            await safe_send_message(
-                message.bot,
-                message.chat.id,
-                f"❌ 请输入 API Key{tip}，或发送 /cancel 取消。",
-                parse_mode=None,
-            )
-            return
-        raw_key = lines[0]
-        if raw_key in ("-", "无", "none", "None", "NONE"):
-            if not allow_empty_key:
-                await safe_send_message(
-                    message.bot,
-                    message.chat.id,
-                    "❌ 该服务商需要填写有效的 API Key，不可留空；请重新发送或 /cancel 取消。",
-                    parse_mode=None,
-                )
-                return
-            api_key = ""
-        else:
-            api_key = raw_key
-        model = lines[1] if len(lines) >= 2 else tpl.default_model
-        api_base = tpl.resolve_api_base()
+    parsed = _parse_wizard_credentials(tpl, kind, lines, locale)
+    if isinstance(parsed, str):
+        await safe_send_message(message.bot, message.chat.id, parsed, parse_mode=None)
+        return
+    api_base, api_key, model = parsed
 
-    # 写入前先完成全量字段与加密密钥预检，避免部分键落库
     try:
-        if api_key:
-            enc_issue = check_encryption_key()
-            if enc_issue:
-                raise GlobalConfigValidationError(f"无法加密保存 API Key：{enc_issue}")
-        if kind == "embed":
-            pending_updates = [
-                ("embedding_api_base", validate_typed_config_value(GLOBAL_CONFIG_SPECS["embedding_api_base"], api_base)),
-                ("embedding_api_key", validate_typed_config_value(GLOBAL_CONFIG_SPECS["embedding_api_key"], api_key)),
-                ("embedding_model", validate_typed_config_value(GLOBAL_CONFIG_SPECS["embedding_model"], model)),
-                (
-                    "embedding_query_instruction",
-                    validate_typed_config_value(
-                        GLOBAL_CONFIG_SPECS["embedding_query_instruction"],
-                        tpl.default_query_instruction,
-                    ),
-                ),
-            ]
-        else:
-            pending_updates = [
-                ("rerank_api_base", validate_typed_config_value(GLOBAL_CONFIG_SPECS["rerank_api_base"], api_base)),
-                ("rerank_api_key", validate_typed_config_value(GLOBAL_CONFIG_SPECS["rerank_api_key"], api_key)),
-                ("rerank_model", validate_typed_config_value(GLOBAL_CONFIG_SPECS["rerank_model"], model)),
-            ]
+        pending_updates = _build_wizard_updates(kind, tpl, api_base, api_key, model, locale)
         for cfg_key, cfg_val in pending_updates:
-            await config_store.set_value(session_factory, cfg_key, cfg_val)
+            await config_store.set_value(session_factory, cfg_key, cfg_val, locale=locale)
     except GlobalConfigValidationError as exc:
         await safe_send_message(
-            message.bot, message.chat.id, f"❌ 保存失败：{exc}\n请重新发送或 /cancel 取消。", parse_mode=None
+            message.bot, message.chat.id, t("ret.wiz.err_save", locale, err=exc), parse_mode=None
         )
         return
 
     await state.clear()
-    stats = await _load_retrieval_stats_safe(session_factory, config_store)
-    label = "Embedding" if kind == "embed" else "Rerank"
-    snap_after = config_store.get()
-    is_enabled = snap_after.embedding_enabled if kind == "embed" else snap_after.rerank_enabled
-    switch_tip = (
-        f"⚠️ <b>注意：当前 {label} 总开关仍为关闭状态</b>，请先点击下方「🔌 测试 {label}」确认连通，再点击「⚡ 一键开启 {label}」使其生效！"
-        if not is_enabled
-        else f"💡 建议点击下方「🔌 测试 {label}」验证新配置连通性。"
-    )
-    prefix = (
-        f"✅ <b>{label} 已按 {html.escape(tpl.name)} 模板保存！</b>（原密钥消息已尝试撤回）\n"
-        f"• API Base：<code>{html.escape(api_base)}</code>\n"
-        f"• 模型：<code>{html.escape(model)}</code>\n"
-        f"{switch_tip}"
-    )
-    await _send_panel_message(
-        message.bot,
-        message.chat.id,
-        f"{prefix}\n\n{_render_gcfg_category_text('retrieval', config_store, retrieval_stats=stats)}",
-        reply_markup=_build_gcfg_category_keyboard("retrieval", config_store),
-        is_html=True,
+    await _send_wizard_saved_panel(
+        message, config_store, session_factory, kind, tpl, api_base, model, locale
     )
 
 
@@ -277,11 +298,12 @@ async def cb_retrieval_test_connection(
 ) -> None:
     """实测 Embedding（含维度校验）或 Rerank 连通性。"""
     await state.clear()
+    locale = resolve_admin_locale(callback, config_store=config_store)
     kind = (callback.data or "").split(":", 3)[-1]
     if kind not in ("embed", "rerank"):
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("gcfg.err.param", locale), show_alert=True)
         return
-    await callback.answer("🔌 正在发起连通性测试…")
+    await callback.answer(t("ret.test.starting", locale))
     snap = config_store.get()
     if kind == "embed":
         try:
@@ -290,24 +312,24 @@ async def cb_retrieval_test_connection(
                 api_base=snap.embedding_api_base,
                 api_key=snap.embedding_api_key,
             )
-            dim, elapsed = await test_svc.test_connection()
-            prefix = f"✅ <b>Embedding 连通性测试通过！</b>（实际维度：<code>{dim} 维</code>，与库列一致，耗时 <code>{elapsed:.2f}s</code>）"
+            dim, elapsed = await test_svc.test_connection(locale=locale)
+            prefix = t("ret.test.embed_ok", locale, dim=dim, elapsed=elapsed)
             if not snap.embedding_enabled:
-                prefix += "\n⚠️ <b>提示：Embedding 总开关当前尚未开启</b>，请点击下方「⚡ 一键开启 Embedding」使其生效！"
+                prefix += t("ret.test.embed_enable_tip", locale)
         except Exception as exc:
-            prefix = f"❌ <b>Embedding 连通性测试失败</b>：{html.escape(str(exc))}"
+            prefix = t("ret.test.embed_fail", locale, err=html.escape(str(exc)))
     else:
         try:
             top_score, elapsed = await test_rerank_connection(
-                snap.rerank_api_base, snap.rerank_api_key, snap.rerank_model
+                snap.rerank_api_base, snap.rerank_api_key, snap.rerank_model, locale=locale
             )
-            prefix = f"✅ <b>Rerank 连通性测试通过！</b>（Top1 得分 <code>{top_score:.4f}</code>，耗时 <code>{elapsed:.2f}s</code>）"
+            prefix = t("ret.test.rerank_ok", locale, score=top_score, elapsed=elapsed)
             if not snap.rerank_enabled:
-                prefix += "\n⚠️ <b>提示：Rerank 总开关当前尚未开启</b>，请点击下方「⚡ 一键开启 Rerank」使其生效！"
+                prefix += t("ret.test.rerank_enable_tip", locale)
         except Exception as exc:
-            prefix = f"❌ <b>Rerank 连通性测试失败</b>：{html.escape(str(exc))}"
+            prefix = t("ret.test.rerank_fail", locale, err=html.escape(str(exc)))
     await _refresh_category_panel(
-        callback, "retrieval", config_store, session_factory=session_factory, prefix=prefix
+        callback, "retrieval", config_store, session_factory=session_factory, prefix=prefix, locale=locale
     )
 
 
@@ -315,15 +337,14 @@ async def cb_retrieval_test_connection(
 async def cb_retrieval_clear_vectors_confirm(callback: CallbackQuery, state: FSMContext) -> None:
     """弹出清空存量向量的二次确认面板。"""
     await state.clear()
-    kb = _build_confirm_keyboard("⚠️ 确认清空全部存量向量", "adm:ret:clearvecok", "adm:gc:c:retrieval")
-    await _edit_panel(
-        callback,
-        "🧹 <b>确认清空全部存量向量？</b>\n\n"
-        "此操作会将所有历史分块的 <code>embedding</code> 置空（<b>不会删除任何原始消息与纯文本分块，BM25 全文检索完全不受影响</b>）。\n"
-        "清空后若 Embedding 开关处于开启状态，后台 <code>EmbeddingWorker</code> 将按当前新模型从新到旧自动重新补齐。",
-        kb,
-        is_html=True,
+    locale = resolve_admin_locale(callback)
+    kb = _build_confirm_keyboard(
+        t("ret.clear.confirm_btn", locale),
+        "adm:ret:clearvecok",
+        "adm:gc:c:retrieval",
+        locale=locale,
     )
+    await _edit_panel(callback, t("ret.clear.confirm_body", locale), kb, is_html=True)
     await callback.answer()
 
 
@@ -337,10 +358,11 @@ async def cb_retrieval_clear_vectors_exec(
 ) -> None:
     """确认清空所有分块向量并刷新检索面板。"""
     await state.clear()
+    locale = resolve_admin_locale(callback, config_store=config_store)
     async with session_factory.begin() as session:
         cleared = await chunk_repository.clear_all_embeddings(session)
-    prefix = f"✅ 已清空 <code>{cleared}</code> 条分块的存量向量（BM25 全文分块保留完好）。"
+    prefix = t("ret.clear.done_prefix", locale, count=cleared)
     await _refresh_category_panel(
-        callback, "retrieval", config_store, session_factory=session_factory, prefix=prefix
+        callback, "retrieval", config_store, session_factory=session_factory, prefix=prefix, locale=locale
     )
-    await callback.answer(f"已清空 {cleared} 条向量")
+    await callback.answer(t("ret.clear.done_toast", locale, count=cleared))

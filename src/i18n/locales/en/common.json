@@ -1,0 +1,20 @@
+{
+  "common.lang.zh_cn": "简体中文",
+  "common.lang.en": "English",
+  "common.lang.auto": "Auto",
+  "common.lang.follow_global": "Follow Global",
+  "common.status.on": "On",
+  "common.status.off": "Off",
+  "common.status.enabled": "Enabled",
+  "common.status.disabled": "Disabled",
+  "common.status.unset": "Not set",
+  "common.status.none": "None",
+  "common.btn.back": "🔙 Back",
+  "common.btn.cancel": "Cancel",
+  "common.btn.cancel_back": "🔙 Cancel",
+  "common.btn.prev_page": "⬅️ Prev",
+  "common.btn.next_page": "➡️ Next",
+  "common.alert.chat_not_found": "Group {chat_id} not found",
+  "common.unknown_group": "Unknown Group",
+  "common.group_member": "Member"
+}

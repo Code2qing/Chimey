@@ -1,0 +1,20 @@
+{
+  "common.lang.zh_cn": "简体中文",
+  "common.lang.en": "English",
+  "common.lang.auto": "自动适配",
+  "common.lang.follow_global": "跟随全局",
+  "common.status.on": "开启",
+  "common.status.off": "关闭",
+  "common.status.enabled": "已启用",
+  "common.status.disabled": "未启用",
+  "common.status.unset": "未设置",
+  "common.status.none": "无",
+  "common.btn.back": "🔙 返回",
+  "common.btn.cancel": "取消",
+  "common.btn.cancel_back": "🔙 取消返回",
+  "common.btn.prev_page": "⬅️ 上一页",
+  "common.btn.next_page": "➡️ 下一页",
+  "common.alert.chat_not_found": "未找到群组 {chat_id} 的记录",
+  "common.unknown_group": "未知群组",
+  "common.group_member": "群友"
+}

@@ -10,7 +10,6 @@ from aiogram.types import Message, MessageReactionUpdated
 
 from src.bot.filters.invocation import BotInvocationFilter, BotInvokedInactiveFilter
 from src.bot.handlers.chat_helpers import (
-    AGENT_USAGE_TEXT,
     INACTIVE_PROMPT_COOLDOWN_SECONDS,
     ChatAgentContext,
     apply_negative_feedback_penalty,
@@ -21,6 +20,7 @@ from src.bot.handlers.chat_helpers import (
     is_negative_feedback_reply,
     load_chat_agent_context,
     push_reply_chunks_to_stream,
+    resolve_message_chat_locale,
     safe_record_usage_list,
     settle_usage_and_append_footer,
     should_send_empty_usage,
@@ -50,6 +50,7 @@ from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import llm_repo as default_llm_repo
 from src.db.repositories import message_repo as default_message_repo
 from src.db.session import SessionFactory
+from src.i18n import extract_telegram_language_code, t
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.global_config import get_global_config
@@ -73,16 +74,14 @@ async def check_and_handle_negative_feedback(
     if not is_negative_feedback_reply(message, user_query, bot_id):
         return False
     chat_id = message.chat.id
+    locale = await resolve_message_chat_locale(redis_client, message, session_factory)
     window_count = await apply_negative_feedback_penalty(
         session_factory, chat_repo, redis_client, chat_id
     )
     if window_count >= 3:
-        notice = (
-            "🤐 收到，本群一周内已多次提醒，我先关闭本群的主动插话啦。\n"
-            "管理员可随时在私聊控制台（群组管理 → 主动讨论）重新开启。"
-        )
+        notice = t("chat.neg_feedback_disabled", locale)
     else:
-        notice = f"🤐 收到，4 小时内我先不主动插话（一周内累计 {window_count}/3 次将自动关闭）。"
+        notice = t("chat.neg_feedback_cooldown", locale, count=window_count)
     await safe_send_message(
         bot=bot, chat_id=chat_id, text=notice, reply_to_message_id=message.message_id, parse_mode="HTML"
     )
@@ -106,8 +105,16 @@ def empty_query_short_circuit():
                 return await func(*args, **kwargs)
             user_id = message.from_user.id if message.from_user else 0
             if await should_send_empty_usage(kwargs.get("redis_client"), message.chat.id, user_id):
+                locale = await resolve_message_chat_locale(
+                    kwargs.get("redis_client"),
+                    message,
+                    kwargs.get("session_factory"),
+                )
                 await safe_send_message(
-                    bot, message.chat.id, AGENT_USAGE_TEXT, reply_to_message_id=message.message_id
+                    bot,
+                    message.chat.id,
+                    t("chat.usage_help", locale),
+                    reply_to_message_id=message.message_id,
                 )
             return None
 
@@ -121,6 +128,8 @@ async def resolve_user_query_and_image(
     message: Message,
     bot_username: str | None,
     quoted_message_info: dict[str, Any] | None,
+    *,
+    locale: str | None = None,
 ) -> tuple[str, str | None]:
     """提取经过清理的用户提问文本，并按需提取图片 Base64 Data URL"""
     raw_text = message.text or message.caption or ""
@@ -128,9 +137,9 @@ async def resolve_user_query_and_image(
     image_data_url = await extract_and_download_photo(bot, message)
     if not query:
         if image_data_url:
-            query = "请帮我查看并分析这张图片。"
+            query = t("chat.default_photo_query", locale)
         elif quoted_message_info:
-            query = "你怎么看这条消息？请简要评价或解答。"
+            query = t("chat.default_reply_query", locale)
     return query, image_data_url
 
 
@@ -160,6 +169,7 @@ async def handle_inactive_group_prompt(
     message: Message,
     bot: Bot,
     redis_client: aioredis.Redis | None = None,
+    session_factory: SessionFactory | None = None,
 ) -> None:
     """非激活群组被呼叫时的友好提示（与 handle_agent_chat 互斥，按群原子冷却防刷）。"""
     r = redis_client or get_redis_client()
@@ -168,24 +178,19 @@ async def handle_inactive_group_prompt(
     allowed, lock_held = await _acquire_inactive_prompt_lock(r, cooldown_key)
     if not allowed:
         return
+    locale = await resolve_message_chat_locale(r, message, session_factory)
     admin = (get_global_config().inactive_prompt_admin_username or "").strip()
     if admin:
         admin_handle = admin if admin.startswith("@") else f"@{admin}"
-        contact_line = (
-            f"请联系 BOT 管理员 {admin_handle} 激活本群后再试～\n"
-            f"（管理员私聊发送 `/activate {chat_id}` 即可启用）"
+        contact_line = t(
+            "chat.inactive_contact_admin",
+            locale,
+            admin_handle=admin_handle,
+            chat_id=chat_id,
         )
     else:
-        contact_line = (
-            f"请联系 BOT 管理员激活本群后再试～\n"
-            f"（管理员私聊发送 `/activate {chat_id}` 即可启用）"
-        )
-    text = (
-        "👋 您好！我是 **Chimey（轻铃）**\n\n"
-        "❗️本群尚未激活，我暂不回复消息，也不会记录本群聊天内容。\n\n"
-        f"🆔 群组 ID：`{chat_id}`\n\n"
-        + contact_line
-    )
+        contact_line = t("chat.inactive_contact_generic", locale, chat_id=chat_id)
+    text = t("chat.inactive_header", locale, chat_id=chat_id) + contact_line
     try:
         await safe_send_message(
             bot=bot, chat_id=chat_id, text=text, reply_to_message_id=message.message_id
@@ -203,6 +208,7 @@ async def _handle_agent_turn_exception(
     bot: Bot,
     message: Message,
     is_custom_llm: bool,
+    locale: str | None = None,
 ) -> None:
     """Agent 对话失败时落账部分用量，并在自定义 Key 失效时发群通知。"""
     partial_records = extract_partial_usage_records(exc)
@@ -214,7 +220,7 @@ async def _handle_agent_turn_exception(
         await safe_send_message(
             bot=bot,
             chat_id=message.chat.id,
-            text="⚠️ 本群 LLM 配置的 API Key 已失效（无效或欠费），问答已暂停，请联系超管检查配置。",
+            text=t("chat.custom_llm_auth_error", locale),
             reply_to_message_id=message.message_id,
         )
         return
@@ -256,10 +262,12 @@ async def _run_agent_chat_turn(
             chat_kwargs["tts_config"] = ctx.tts_cfg
         if ctx.max_iterations is not None:
             chat_kwargs["max_iterations"] = ctx.max_iterations
+        if ctx.locale:
+            chat_kwargs["chat_language"] = ctx.locale
         return await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_agent_turn_exception(
-            exc, session_factory, l_repo, bot, message, ctx.llm_cfg.is_custom
+            exc, session_factory, l_repo, bot, message, ctx.llm_cfg.is_custom, locale=ctx.locale
         )
         return None
 
@@ -283,6 +291,7 @@ async def _send_and_stream_reply(
         tts_config=ctx.tts_cfg,
         scene="tts",
         source_chat_id=chat_id,
+        locale=ctx.locale,
     )
     attach_tts_usage(reply_content, delivery.usage)
     clean_reply = resolve_telegram_message_links(
@@ -292,6 +301,7 @@ async def _send_and_stream_reply(
     display_reply = await settle_usage_and_append_footer(
         session_factory, l_repo, chat_id, sender_id, message.message_id,
         ctx.timezone_str, ctx.daily_limit, reply_content, visible_reply,
+        locale=ctx.locale,
     )
     text_messages = await deliver_voice_or_text(
         bot=bot,
@@ -333,6 +343,7 @@ async def _invoke_and_reply_agent(
         message.message_id,
         quoted_message_id,
         bot_info.id,
+        client_language_code=extract_telegram_language_code(message),
     )
     if ctx is None:
         if err_text:
@@ -366,15 +377,16 @@ async def handle_agent_chat(
         return
     bot: Bot = message.bot  # type: ignore
     bot_info = await bot.me()
+    locale = await resolve_message_chat_locale(redis_client, message, session_factory)
     quoted_message_info = extract_reply_info(message)
     user_query, image_data_url = await resolve_user_query_and_image(
-        bot, message, bot_info.username, quoted_message_info
+        bot, message, bot_info.username, quoted_message_info, locale=locale
     )
     if extract_target_photo(message) is not None and not image_data_url:
         await safe_send_message(
             bot=bot,
             chat_id=message.chat.id,
-            text="⚠️ 图片获取失败，请稍后重新发送图片重试。",
+            text=t("chat.image_fetch_failed", locale),
             reply_to_message_id=message.message_id,
         )
         return

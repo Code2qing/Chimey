@@ -108,6 +108,7 @@ class ChatProactiveSnapshot:
     banter_delay_seconds: float = DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS
     quiet_hours: str | None = "01:00-08:00"
     timezone: str = "Asia/Shanghai"
+    language: str | None = None
     bot_id: int | None = None
 
     @classmethod
@@ -122,6 +123,8 @@ class ChatProactiveSnapshot:
         bot_id = raw_bot if isinstance(raw_bot, int) and not isinstance(raw_bot, bool) else None
         raw_quiet = get_val("quiet_hours")
         quiet_hours = raw_quiet if isinstance(raw_quiet, str) else None
+        raw_lang = get_val("language")
+        language = raw_lang.strip() if isinstance(raw_lang, str) and raw_lang.strip() else None
         return cls(
             is_active=is_active,
             proactive_enabled=proactive_enabled,
@@ -147,6 +150,7 @@ class ChatProactiveSnapshot:
             ),
             quiet_hours=quiet_hours,
             timezone=str(get_val("timezone") or "Asia/Shanghai"),
+            language=language,
             bot_id=bot_id,
         )
 

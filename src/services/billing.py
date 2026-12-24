@@ -4,11 +4,19 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from src.i18n import t
+
 GLOBAL_CONFIG_CHAT_ID = 0
 DEFAULT_DAILY_CREDITS_LIMIT = 1000.0
 
 _QUOTA_FOOTER_RE = re.compile(
-    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*本次消耗\s*`?[^`\r\n]+`?\s*(?:积分|Credits)(?:[（(]\s*`?[^`\r\n)）]+`?\s*[Tt]okens?[)）])?\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?(?:</blockquote>)?[ \t]*\Z"
+    r"(?:\r?\n){1,2}(?:>\s*|<blockquote>)?⚡\s*"
+    r"(?:"
+    r"本次消耗\s*`?[^`\r\n]+`?\s*(?:积分|Credits)(?:[（(]\s*`?[^`\r\n)）]+`?\s*[Tt]okens?[)）])?\s*[｜|]\s*今日剩余\s*`?[^`\r\n]+`?"
+    r"|"
+    r"Cost\s*`?[^`\r\n]+`?\s*Credits(?:\s*\(\s*`?[^`\r\n)]+`?\s*[Tt]okens?\s*\))?\s*[｜|]\s*Remaining today\s*`?[^`\r\n]+`?"
+    r")"
+    r"(?:</blockquote>)?[ \t]*\Z"
 )
 
 
@@ -130,15 +138,20 @@ def format_quota_footer(
     remaining: float,
     daily_limit: float,
     total_tokens: int = 0,
+    locale: str | None = None,
 ) -> str:
     """生成追加在群聊被动回复末尾的积分消耗、总 Token 数与剩余额度 Markdown 块"""
     cost_str = format_credit_amount(cost)
     rem_str = format_credit_amount(max(0.0, remaining))
     limit_str = format_limit_amount(daily_limit)
     tok_str = f"{max(0, int(total_tokens or 0)):,}"
-    return (
-        f"\n\n> ⚡ 本次消耗 `{cost_str}` Credits（`{tok_str}` Tokens）"
-        f" ｜ 今日剩余 `{rem_str} / {limit_str}`"
+    return t(
+        "billing.quota_footer",
+        locale,
+        cost=cost_str,
+        tokens=tok_str,
+        remaining=rem_str,
+        limit=limit_str,
     )
 
 
@@ -148,11 +161,12 @@ def append_quota_footer(
     remaining: float,
     daily_limit: float,
     total_tokens: int = 0,
+    locale: str | None = None,
 ) -> str:
     """在回复文本末尾追加积分与 Token 统计尾巴"""
     clean_body = (text or "").rstrip()
     return clean_body + format_quota_footer(
-        cost, remaining, daily_limit, total_tokens=total_tokens
+        cost, remaining, daily_limit, total_tokens=total_tokens, locale=locale
     )
 
 

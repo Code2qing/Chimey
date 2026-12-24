@@ -62,6 +62,7 @@ class TTSRequest:
     response_format: str = "opus"
     extra_headers: dict[str, str] = field(default_factory=dict)
     timeout: float = 25.0
+    locale: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

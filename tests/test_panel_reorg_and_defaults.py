@@ -375,7 +375,7 @@ async def test_group_flowctl_max_iterations_ui_input_and_reset():
 @pytest.mark.asyncio
 async def test_superadmin_panel_reorganization_hierarchy_and_navigation():
     """验证首页收拢、全局配置 7 入口、视觉参数归属模型中心、TTS 超时直连 TTS 中心。"""
-    # 1. 首页保留精简两列入口（含 MCP 授权管理，移除最外层模型与 TTS 重复入口）
+    # 1. 首页保留精简两列入口（含 MCP 授权管理 + 底部语言快速切换，移除最外层模型与 TTS 重复入口）
     root_cbs = [b.callback_data for b in _all_buttons(_build_root_keyboard())]
     assert root_cbs == [
         "adm:groups",
@@ -384,6 +384,7 @@ async def test_superadmin_panel_reorganization_hierarchy_and_navigation():
         "adm:personas:0",
         "adm:gcfg",
         "adm:mo:p:0",
+        "adm:lang_toggle",
     ]
 
     # 2. 全局配置中心包含 7 个内聚入口 + 返回控制台，且彻底移除 media 分类
@@ -640,7 +641,7 @@ async def test_review_l2_l3_m4_agent_bounds_none_inheritance_vision_and_repo_cle
     # M4: 未配置默认主模型错误提示使用新菜单路径
     empty_repo = AsyncMock()
     empty_repo.get_llm_config.return_value = None
-    with pytest.raises(LLMNotConfiguredError, match="⚙️ 全局配置 -> 🌐 模型与供应商"):
+    with pytest.raises(LLMNotConfiguredError, match="⚙️ 全局配置 → 🌐 模型与供应商"):
         await resolve_chat_llm_config(AsyncMock(), -1001, repo=empty_repo)
 
     # build_chat_config_if_eligible 与 ProactiveWorker 归零覆盖

@@ -60,10 +60,10 @@ def test_format_image_content_block():
     assert block.startswith("<image_content>")
     assert block.endswith("</image_content>")
     assert "这是测试识别结果" in block
-    assert "安全声明" in block
+    assert "Security notice" in block
 
     empty_block = format_image_content_block("")
-    assert "【无明确视觉内容】" in empty_block
+    assert "[No clear visual content]" in empty_block
 
 
 @pytest.mark.asyncio
@@ -136,6 +136,6 @@ async def test_vision_service_describe_image_error_fallback():
     with patch("src.services.vision.llm_complete", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
         res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
         assert "<image_content>" in res.content_block
-        assert "【提示：图片视觉模型解析暂时不可用】" in res.content_block
+        assert "[Notice: Vision model analysis is temporarily unavailable]" in res.content_block
         assert mock_call.call_count == 2
         assert res.usage is None

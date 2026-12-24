@@ -110,6 +110,16 @@ class ChatRepository(BaseRepository[Chat]):
         """更新群组时区"""
         await self.upsert_chat(session, chat_id=chat_id, title=title, timezone=timezone)
 
+    async def update_language(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        language: str | None,
+        title: str | None = None,
+    ) -> None:
+        """更新群组界面与交互语言覆写（None 表示跟随全局配置）"""
+        await self.upsert_chat(session, chat_id=chat_id, title=title, language=language)
+
     async def update_system_prompt(
         self,
         session: AsyncSession,

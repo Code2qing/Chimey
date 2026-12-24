@@ -12,6 +12,7 @@ from src.db.models import ChatLLMConfig
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, t
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID
 from src.services.llm import DEFAULT_LLM_PROTOCOL
 from src.services.llm_config import (
@@ -61,9 +62,10 @@ async def _persist_new_provider(
     api_base: str,
     api_key: str,
     protocol: str,
+    locale: str | None = None,
 ) -> None:
     try:
-        validate_provider_fields(name, api_base, api_key, protocol=protocol)
+        validate_provider_fields(name, api_base, api_key, protocol=protocol, locale=locale)
         key_enc = encrypt_api_key(api_key)
     except LLMConfigValidationError as exc:
         await safe_send_message(message.bot, message.chat.id, f"❌ {exc}", parse_mode=None)
@@ -71,7 +73,9 @@ async def _persist_new_provider(
     async with session_factory() as session:
         existing = await repo.get_provider_by_name(session, name)
     if existing:
-        await safe_send_message(message.bot, message.chat.id, f"❌ 供应商 {name} 已存在。", parse_mode=None)
+        await safe_send_message(
+            message.bot, message.chat.id, t("adm.llm.in.prov_exists", locale, name=name), parse_mode=None
+        )
         return
     try:
         async with session_factory.begin() as session:
@@ -82,25 +86,27 @@ async def _persist_new_provider(
         await safe_send_message(
             message.bot,
             message.chat.id,
-            f"❌ 供应商 {name} 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            t("adm.llm.in.prov_race", locale, name=name),
             parse_mode=None,
         )
         await state.clear()
         return
 
     await state.clear()
-    probe_note = ""
     try:
-        models = await fetch_provider_models(api_base=api_base, api_key=api_key, protocol=protocol, timeout=8.0)
-        probe_note = f"\n🔌 连通性自检通过（探测到 <code>{len(models)}</code> 个远端模型，可点下方「📡 拉取模型列表」直接导入）。"
+        models = await fetch_provider_models(
+            api_base=api_base, api_key=api_key, protocol=protocol, timeout=8.0, locale=locale
+        )
+        probe_note = t("adm.llm.in.probe_ok", locale, count=len(models))
     except LLMConfigValidationError:
-        probe_note = "\n💡 供应商已保存，可直接点击下方「📡 拉取模型列表」或「➕ 手动新增模型」。"
+        probe_note = t("adm.llm.in.probe_fallback", locale)
 
     async with session_factory() as session:
         fresh = await repo.get_provider(session, provider.id)
         panel = (
-            f"✅ 供应商 <b>{html.escape(fresh.name)}</b> 已创建！{probe_note}\n\n{_render_provider_text(fresh)}",
-            _build_provider_keyboard(fresh),
+            f"{t('adm.llm.in.prov_created', locale, name=html.escape(fresh.name), probe_note=probe_note)}\n\n"
+            f"{_render_provider_text(fresh, locale=locale)}",
+            _build_provider_keyboard(fresh, locale=locale),
         ) if fresh else None
     if panel:
         await _send_panel_reply(message, *panel)
@@ -112,16 +118,15 @@ async def _handle_add_provider_input(
     session_factory: SessionFactory,
     repo: LLMRepository,
     protocol: str = DEFAULT_LLM_PROTOCOL,
+    *,
+    locale: str | None = None,
 ) -> None:
     """处理自定义新增供应商的 3 行文本输入（含 Key 自动撤回）。"""
     await _delete_secret_input_safe(message)
     lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
     if len(lines) < 3:
         await safe_send_message(
-            message.bot,
-            message.chat.id,
-            "❌ 格式不正确：请分 3 行发送（第1行名称、第2行 API Base、第3行 API Key），或发送 /cancel 取消。",
-            parse_mode=None,
+            message.bot, message.chat.id, t("adm.llm.in.err_3lines", locale), parse_mode=None
         )
         return
     await _persist_new_provider(
@@ -133,6 +138,7 @@ async def _handle_add_provider_input(
         api_base=lines[1],
         api_key=lines[2],
         protocol=protocol,
+        locale=locale,
     )
 
 
@@ -142,13 +148,15 @@ async def _handle_add_provider_preset_input(
     session_factory: SessionFactory,
     repo: LLMRepository,
     data: dict[str, Any],
+    *,
+    locale: str | None = None,
 ) -> None:
     """处理厂商预设快速建档输入（1 行 API Key 或 2 行 名称+API Key）。"""
     await _delete_secret_input_safe(message)
     lines = [ln.strip() for ln in (message.text or "").strip().splitlines() if ln.strip()]
     if not lines:
         await safe_send_message(
-            message.bot, message.chat.id, "❌ 请输入 API Key，或发送 /cancel 取消。", parse_mode=None
+            message.bot, message.chat.id, t("adm.llm.in.err_key_req", locale), parse_mode=None
         )
         return
     if len(lines) == 1:
@@ -167,16 +175,17 @@ async def _handle_add_provider_preset_input(
         api_base=api_base,
         api_key=api_key,
         protocol=protocol,
+        locale=locale,
     )
 
 
-def _build_provider_updates(key: str, raw: str) -> dict:
+def _build_provider_updates(key: str, raw: str, *, locale: str | None = None) -> dict:
     """将供应商单字段编辑输入转换为 update_provider 字典并完成格式校验/加密。"""
     if key == "edit_provider_name":
         return {"name": raw}
     if key == "edit_provider_base":
         if not raw.startswith(("http://", "https://")):
-            raise LLMConfigValidationError("API Base 必须以 http:// 或 https:// 开头")
+            raise LLMConfigValidationError(t("adm.llm.in.err_base_scheme", locale))
         return {"api_base": raw}
     if key == "edit_provider_key":
         return {"api_key_enc": encrypt_api_key(raw)}
@@ -184,17 +193,24 @@ def _build_provider_updates(key: str, raw: str) -> dict:
 
 
 async def _handle_edit_provider_input(
-    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository, key: str, provider_id: int
+    message: Message,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    repo: LLMRepository,
+    key: str,
+    provider_id: int,
+    *,
+    locale: str | None = None,
 ) -> None:
     """处理修改供应商名称 / API Base / API Key 的输入。"""
     raw = (message.text or "").strip()
     if key == "edit_provider_key":
         await _delete_secret_input_safe(message)
     if not raw:
-        await safe_send_message(message.bot, message.chat.id, "❌ 内容不能为空。", parse_mode=None)
+        await safe_send_message(message.bot, message.chat.id, t("adm.llm.in.err_empty", locale), parse_mode=None)
         return
     try:
-        updates = _build_provider_updates(key, raw)
+        updates = _build_provider_updates(key, raw, locale=locale)
     except LLMConfigValidationError as exc:
         await safe_send_message(message.bot, message.chat.id, f"❌ {exc}", parse_mode=None)
         return
@@ -203,40 +219,43 @@ async def _handle_edit_provider_input(
             await repo.update_provider(session, provider_id, **updates)
     except IntegrityError:
         await safe_send_message(
-            message.bot, message.chat.id, f"❌ 供应商名称 {raw} 已存在，请换一个名称。", parse_mode=None
+            message.bot, message.chat.id, t("adm.llm.in.err_prov_dup", locale, name=raw), parse_mode=None
         )
         return
     await state.clear()
     async with session_factory() as session:
         provider = await repo.get_provider(session, provider_id)
-        panel = ("✅ 供应商信息已更新！\n\n" + _render_provider_text(provider), _build_provider_keyboard(provider)) if provider else None
+        panel = (
+            f"{t('adm.llm.in.prov_updated', locale)}\n\n{_render_provider_text(provider, locale=locale)}",
+            _build_provider_keyboard(provider, locale=locale),
+        ) if provider else None
     if panel:
         await _send_panel_reply(message, *panel)
 
 
-def _parse_add_model_spec(raw: str) -> dict[str, Any]:
+def _parse_add_model_spec(raw: str, *, locale: str | None = None) -> dict[str, Any]:
     """解析 `model_key [| display_name [| vision,reasoning [| in,cache,out]]]`。"""
     parts = [p.strip() for p in raw.split("|")]
     model_key = parts[0] if parts else ""
     if not model_key:
-        raise LLMConfigValidationError("模型标识不能为空")
+        raise LLMConfigValidationError(t("adm.llm.in.err_model_key_empty", locale))
     display_name = parts[1] if len(parts) >= 2 and parts[1] else model_key
     supports_vision = False
     supports_reasoning = False
     if len(parts) >= 3 and parts[2]:
-        tags = {t.strip().lower() for t in parts[2].replace("，", ",").split(",") if t.strip()}
+        tags = {tok.strip().lower() for tok in parts[2].replace("，", ",").split(",") if tok.strip()}
         supports_vision = bool(tags & {"vision", "v", "多模态", "视觉"})
         supports_reasoning = bool(tags & {"reasoning", "r", "思考", "推理"})
     in_price, cache_price, out_price = 0.0, None, 0.0
     if len(parts) >= 4 and parts[3]:
         nums = [x.strip() for x in parts[3].replace("，", ",").split(",")]
         if len(nums) != 3:
-            raise LLMConfigValidationError("单价段需为 3 个逗号分隔数字：输入价,缓存价,输出价（缓存价可填 -）")
-        ok_in, v_in, err_in = _parse_price_input(nums[0], allow_clear=False)
-        ok_ca, v_ca, err_ca = _parse_price_input(nums[1], allow_clear=True)
-        ok_out, v_out, err_out = _parse_price_input(nums[2], allow_clear=False)
+            raise LLMConfigValidationError(t("adm.llm.in.err_price_3nums", locale))
+        ok_in, v_in, err_in = _parse_price_input(nums[0], allow_clear=False, locale=locale)
+        ok_ca, v_ca, err_ca = _parse_price_input(nums[1], allow_clear=True, locale=locale)
+        ok_out, v_out, err_out = _parse_price_input(nums[2], allow_clear=False, locale=locale)
         if not (ok_in and ok_ca and ok_out):
-            raise LLMConfigValidationError(err_in or err_ca or err_out or "单价格式无效")
+            raise LLMConfigValidationError(err_in or err_ca or err_out or t("adm.llm.in.err_price_fmt", locale))
         in_price, cache_price, out_price = float(v_in or 0.0), v_ca, float(v_out or 0.0)
     return {
         "model_key": model_key,
@@ -257,13 +276,14 @@ async def _handle_add_model_input(
     provider_id: int,
     *,
     auto_test: bool = False,
+    locale: str | None = None,
 ) -> None:
     """处理新增模型输入：支持一步填写 model_key / 显示名 / 能力标签 / 三档单价，并可选自动测连通。"""
     raw = (message.text or "").strip()
     try:
-        spec = _parse_add_model_spec(raw)
+        spec = _parse_add_model_spec(raw, locale=locale)
     except LLMConfigValidationError as exc:
-        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}。", parse_mode=None)
+        await safe_send_message(message.bot, message.chat.id, f"❌ {exc}", parse_mode=None)
         return
     try:
         async with session_factory.begin() as session:
@@ -272,7 +292,7 @@ async def _handle_add_model_input(
         await safe_send_message(
             message.bot,
             message.chat.id,
-            f"❌ 模型 {spec['model_key']} 已存在（可能刚刚被其他管理员创建），请刷新面板后查看。",
+            t("adm.llm.in.model_race", locale, key=spec["model_key"]),
             parse_mode=None,
         )
         await state.clear()
@@ -294,57 +314,70 @@ async def _handle_add_model_input(
     test_note = ""
     if auto_test and fresh.provider is not None:
         try:
-            api_key = decrypt_api_key(fresh.provider.api_key_enc)
+            api_key = decrypt_api_key(fresh.provider.api_key_enc, locale=locale)
             proto = getattr(fresh.provider, "protocol", DEFAULT_LLM_PROTOCOL) or DEFAULT_LLM_PROTOCOL
-            await test_llm_triple(fresh.model_key, api_key, fresh.provider.api_base, fresh.display_name, protocol=proto)
-            test_note = "\n🔌 <b>自动连通性测试通过！</b>"
+            await test_llm_triple(
+                fresh.model_key,
+                api_key,
+                fresh.provider.api_base,
+                fresh.display_name,
+                protocol=proto,
+                locale=locale,
+            )
+            test_note = t("adm.llm.in.autotest_ok", locale)
         except (LLMConfigError, LLMConfigValidationError) as exc:
-            test_note = f"\n⚠️ 自动连通性测试未通过：{html.escape(str(exc))}"
-    bind_tip = (
-        "\n💡 检测到尚未绑定全局默认主模型，可点击下方「🎯 设为全局默认主模型」一键启用。"
-        if show_set_global_main
-        else ""
-    )
+            test_note = t("adm.llm.in.autotest_fail", locale, err=html.escape(str(exc)))
+    bind_tip = t("adm.llm.in.bind_main_tip", locale) if show_set_global_main else ""
     await _send_panel_reply(
         message,
-        f"✅ 模型 <b>{html.escape(fresh.display_name)}</b> 已创建！{test_note}{bind_tip}\n\n{_render_model_text(fresh)}",
-        _build_model_keyboard(fresh, show_set_global_main=show_set_global_main),
+        f"{t('adm.llm.in.model_created', locale, name=html.escape(fresh.display_name), test_note=test_note, bind_tip=bind_tip)}\n\n"
+        f"{_render_model_text(fresh, locale=locale)}",
+        _build_model_keyboard(fresh, show_set_global_main=show_set_global_main, locale=locale),
     )
 
 
 def _parse_price_input(
-    raw: str, allow_clear: bool = False
+    raw: str, allow_clear: bool = False, *, locale: str | None = None
 ) -> tuple[bool, float | None, str]:
     """解析价格输入：返回 (ok, price, err_msg)"""
-    t = raw.strip()
-    if allow_clear and t in ("-", "－", "无", "clear", "清除"):
+    val_str = raw.strip()
+    if allow_clear and val_str in ("-", "－", "无", "clear", "清除", "none", "None"):
         return True, None, ""
     try:
-        val = float(t)
+        val = float(val_str)
     except ValueError:
-        return False, None, "请输入非负数字"
+        return False, None, t("adm.llm.in.err_price_num", locale)
     if val < 0:
-        return False, None, "单价不能为负数"
+        return False, None, t("adm.llm.in.err_price_neg", locale)
     return True, val, ""
 
 
 async def _handle_edit_model_input(
-    message: Message, state: FSMContext, session_factory: SessionFactory, repo: LLMRepository, key: str, model_id: int
+    message: Message,
+    state: FSMContext,
+    session_factory: SessionFactory,
+    repo: LLMRepository,
+    key: str,
+    model_id: int,
+    *,
+    locale: str | None = None,
 ) -> None:
     """处理修改模型显示名称、model_key 与三档积分单价输入。"""
     raw = (message.text or "").strip()
     if key == "edit_model_name":
         if not raw:
-            await safe_send_message(message.bot, message.chat.id, "❌ 名称不能为空。", parse_mode=None)
+            await safe_send_message(message.bot, message.chat.id, t("adm.llm.in.err_name_empty", locale), parse_mode=None)
             return
         updates = {"display_name": raw}
     elif key == "edit_model_key":
         if not raw:
-            await safe_send_message(message.bot, message.chat.id, "❌ model_key 不能为空。", parse_mode=None)
+            await safe_send_message(message.bot, message.chat.id, t("adm.llm.in.err_key_empty", locale), parse_mode=None)
             return
         updates = {"model_key": raw}
     else:
-        ok, price_val, err = _parse_price_input(raw, allow_clear=(key == "edit_model_cache_price"))
+        ok, price_val, err = _parse_price_input(
+            raw, allow_clear=(key == "edit_model_cache_price"), locale=locale
+        )
         if not ok:
             await safe_send_message(message.bot, message.chat.id, f"❌ {err}", parse_mode=None)
             return
@@ -359,13 +392,16 @@ async def _handle_edit_model_input(
             await repo.update_model(session, model_id, **updates)
     except IntegrityError:
         await safe_send_message(
-            message.bot, message.chat.id, f"❌ 同供应商下已存在 model_key：{raw}。", parse_mode=None
+            message.bot, message.chat.id, t("adm.llm.in.err_key_dup", locale, key=raw), parse_mode=None
         )
         return
     await state.clear()
     async with session_factory() as session:
         fresh = await repo.get_model(session, model_id)
-        panel = ("✅ 模型配置已更新！\n\n" + _render_model_text(fresh), _build_model_keyboard(fresh)) if fresh else None
+        panel = (
+            f"{t('adm.llm.in.model_updated', locale)}\n\n{_render_model_text(fresh, locale=locale)}",
+            _build_model_keyboard(fresh, locale=locale),
+        ) if fresh else None
     if panel:
         await _send_panel_reply(message, *panel)
 
@@ -389,17 +425,24 @@ async def handle_llm_hub_input(
     llm_repository: LLMRepository = default_llm_repo,
 ) -> None:
     """统一分发「🌐 模型与供应商」面板的文本输入。"""
+    locale = resolve_admin_locale(message)
     data = await state.get_data()
     key = data.get("config_key")
     if key == "add_provider_preset":
-        await _handle_add_provider_preset_input(message, state, session_factory, llm_repository, data)
+        await _handle_add_provider_preset_input(
+            message, state, session_factory, llm_repository, data, locale=locale
+        )
         return
     if key == "add_provider":
         proto = str(data.get("custom_protocol") or DEFAULT_LLM_PROTOCOL)
-        await _handle_add_provider_input(message, state, session_factory, llm_repository, protocol=proto)
+        await _handle_add_provider_input(
+            message, state, session_factory, llm_repository, protocol=proto, locale=locale
+        )
         return
     if key in _EDIT_PROVIDER_KEYS and data.get("provider_id"):
-        await _handle_edit_provider_input(message, state, session_factory, llm_repository, key, int(data["provider_id"]))
+        await _handle_edit_provider_input(
+            message, state, session_factory, llm_repository, key, int(data["provider_id"]), locale=locale
+        )
         return
     if key == "add_model" and data.get("provider_id"):
         await _handle_add_model_input(
@@ -409,7 +452,10 @@ async def handle_llm_hub_input(
             llm_repository,
             int(data["provider_id"]),
             auto_test=bool(data.get("auto_test_model")),
+            locale=locale,
         )
         return
     if key in _EDIT_MODEL_KEYS and data.get("model_id"):
-        await _handle_edit_model_input(message, state, session_factory, llm_repository, key, int(data["model_id"]))
+        await _handle_edit_model_input(
+            message, state, session_factory, llm_repository, key, int(data["model_id"]), locale=locale
+        )

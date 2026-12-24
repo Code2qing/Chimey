@@ -167,3 +167,44 @@ AGENT_FLOW_CONTROL_ITEMS: dict[str, tuple[str, str, str]] = {
         "请输入本群单次问答允许调用几轮检索/搜索工具（整数，1 ~ 20），发送 <code>-</code> 恢复跟随全局默认",
     ),
 }
+
+
+def get_proactive_mode_label(mode: str, locale: str | None = None) -> str:
+    """按语言返回主动讨论介入模式的展示名称。"""
+    from src.i18n import t
+
+    if mode in PROACTIVE_MODES:
+        return t(f"adm.pro.mode.{mode}", locale)
+    return str(mode)
+
+
+def get_advanced_config_item(key: str, locale: str | None = None) -> tuple[str, str, str]:
+    """按语言返回主动讨论高级配置项的 (db_field, label, hint)。"""
+    from src.i18n import t
+
+    db_field = ADVANCED_CONFIG_ITEMS[key][0]
+    return db_field, t(f"adm.adv.{key}.label", locale), t(f"adm.adv.{key}.hint", locale)
+
+
+def get_flow_control_item(key: str, locale: str | None = None) -> tuple[str, str, str]:
+    """按语言返回问答流控配置项的 (db_field, label, hint)。"""
+    from src.i18n import t
+
+    db_field = AGENT_FLOW_CONTROL_ITEMS[key][0]
+    return db_field, t(f"adm.flow.{key}.label", locale), t(f"adm.flow.{key}.hint", locale)
+
+
+def get_llm_slot_label(slot: str, locale: str | None = None) -> str:
+    """按语言返回 LLM 角色槽位名称。"""
+    from src.i18n import t
+
+    if slot in LLM_SLOT_LABELS:
+        return t(f"adm.llm.slot.{slot}", locale)
+    return str(slot)
+
+
+def get_llm_hub_input_field(key: str, locale: str | None = None) -> tuple[str, str]:
+    """按语言返回供应商/模型输入项的 (label, hint)。"""
+    from src.i18n import t
+
+    return t(f"adm.llm.field.{key}.label", locale), t(f"adm.llm.field.{key}.hint", locale)

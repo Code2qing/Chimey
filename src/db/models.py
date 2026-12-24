@@ -109,6 +109,7 @@ class Chat(Base):
         Integer, ForeignKey("persona_presets.id", ondelete="SET NULL"), nullable=True
     )  # 绑定的预设人设 ID（与 system_prompt 互斥）
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
+    language: Mapped[str | None] = mapped_column(String(16), default=None, nullable=True)
     ingestion_source: Mapped[str] = mapped_column(
         String(16), default="bot", nullable=False
     )  # 消息导入源: 'bot' (默认) 或 'userbot'

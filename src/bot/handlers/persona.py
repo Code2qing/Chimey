@@ -18,13 +18,14 @@ from src.bot.handlers.persona_panel import (
     render_group_persona_panel_text,
 )
 from src.bot.manager import bot_manager
-from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
+from src.bot.utils.chat_status import get_chat_language, get_or_elect_chat_bot, is_chat_active
 from src.config import settings
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, PersonaPresetRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
+from src.i18n import extract_telegram_language_code, resolve_chat_locale, t
 from src.services.persona import resolve_chat_persona
 
 logger = logging.getLogger("chimey.persona")
@@ -32,9 +33,6 @@ logger = logging.getLogger("chimey.persona")
 persona_router = Router(name="persona_router")
 
 _PERSONA_CMD_RE = re.compile(r"^/persona(?:@([A-Za-z0-9_]+))?(?:\s|$)", re.IGNORECASE)
-_NO_PERMISSION_ALERT = "仅限具有「修改群组信息」权限的群管理员操作"
-_LOCKED_CUSTOM_ALERT = "当前为超管维护的自定义人设，暂不支持在群内修改"
-_EXPIRED_PANEL_ALERT = "该面板已过期，请重新发送 /persona"
 
 
 def _is_group_persona_sender(message: Message) -> bool:
@@ -130,13 +128,23 @@ async def _load_group_persona_bundle(
     return chat, presets
 
 
-def _format_operator_name(callback: CallbackQuery, *, is_anonymous: bool = False) -> str:
+def _format_operator_name(
+    callback: CallbackQuery, *, is_anonymous: bool = False, locale: str | None = None
+) -> str:
     if is_anonymous:
-        return "匿名管理员"
+        return t("persona.operator.anonymous", locale)
     user = callback.from_user
     if not user:
-        return "管理员"
-    return user.full_name or (f"@{user.username}" if user.username else "管理员")
+        return t("persona.operator.admin", locale)
+    return user.full_name or (f"@{user.username}" if user.username else t("persona.operator.admin", locale))
+
+
+def _resolve_persona_locale(chat: Any = None, event: Any = None) -> str:
+    raw_lang = getattr(chat, "language", None) if chat is not None else None
+    return resolve_chat_locale(
+        raw_lang if isinstance(raw_lang, str) else None,
+        client_language_code=extract_telegram_language_code(event),
+    )
 
 
 async def _verify_group_mutation_access(
@@ -147,11 +155,12 @@ async def _verify_group_mutation_access(
     page: int,
 ) -> tuple[Any, list[Any], bool] | None:
     """统一校验群内切换人设时的群聊环境、管理员权限、激活状态与自定义锁定。"""
+    fallback_locale = _resolve_persona_locale(None, callback)
     if not _is_accessible_group_message(callback):
         alert = (
-            _EXPIRED_PANEL_ALERT
+            t("persona.alert.expired", fallback_locale)
             if isinstance(callback.message, InaccessibleMessage)
-            else "请在群组内操作"
+            else t("persona.alert.group_only", fallback_locale)
         )
         await callback.answer(alert, show_alert=True)
         return None
@@ -159,21 +168,22 @@ async def _verify_group_mutation_access(
     user_id = callback.from_user.id if callback.from_user else 0
     allowed, is_anonymous = await check_group_persona_permission(callback.bot, chat_id, user_id)
     if not allowed:
-        await callback.answer(_NO_PERMISSION_ALERT, show_alert=True)
+        await callback.answer(t("persona.alert.no_permission", fallback_locale), show_alert=True)
         return None
     chat, presets = await _load_group_persona_bundle(
         session_factory, chat_id, chat_repo, persona_repo
     )
+    locale = _resolve_persona_locale(chat, callback)
     if not chat or not chat.is_active:
-        await callback.answer("本群尚未激活，无法修改人设", show_alert=True)
+        await callback.answer(t("persona.alert.inactive", locale), show_alert=True)
         return None
     if resolve_chat_persona(chat).mode == "custom":
         await edit_group_panel(
             callback,
-            render_group_persona_panel_text(chat, presets, page=page),
-            build_group_persona_panel_keyboard(chat, presets, page=page),
+            render_group_persona_panel_text(chat, presets, page=page, locale=locale),
+            build_group_persona_panel_keyboard(chat, presets, page=page, locale=locale),
         )
-        await callback.answer(_LOCKED_CUSTOM_ALERT, show_alert=True)
+        await callback.answer(t("persona.alert.locked_custom", locale), show_alert=True)
         return None
     return chat, presets, is_anonymous
 
@@ -202,39 +212,41 @@ async def _apply_group_persona_update(
         latest_chat, latest_presets = await _load_group_persona_bundle(
             session_factory, chat_id, chat_repo, persona_repo
         )
+        locale = _resolve_persona_locale(latest_chat, callback)
         await edit_group_panel(
             callback,
-            render_group_persona_panel_text(latest_chat, latest_presets, page=0),
-            build_group_persona_panel_keyboard(latest_chat, latest_presets, page=0),
+            render_group_persona_panel_text(latest_chat, latest_presets, page=0, locale=locale),
+            build_group_persona_panel_keyboard(latest_chat, latest_presets, page=0, locale=locale),
         )
-        await callback.answer("该预设人设已不存在，列表已刷新", show_alert=True)
+        await callback.answer(t("persona.alert.preset_missing", locale), show_alert=True)
         return
 
     refreshed_chat, refreshed_presets = await _load_group_persona_bundle(
         session_factory, chat_id, chat_repo, persona_repo
     )
+    locale = _resolve_persona_locale(refreshed_chat, callback)
     if not updated:
         await edit_group_panel(
             callback,
-            render_group_persona_panel_text(refreshed_chat, refreshed_presets, page=page),
-            build_group_persona_panel_keyboard(refreshed_chat, refreshed_presets, page=page),
+            render_group_persona_panel_text(refreshed_chat, refreshed_presets, page=page, locale=locale),
+            build_group_persona_panel_keyboard(refreshed_chat, refreshed_presets, page=page, locale=locale),
         )
         if refreshed_chat is None:
-            reason = "群组记录不存在，请重新发送 /persona"
+            reason = t("persona.alert.chat_missing", locale)
         elif resolve_chat_persona(refreshed_chat).mode == "custom":
-            reason = _LOCKED_CUSTOM_ALERT
+            reason = t("persona.alert.locked_custom", locale)
         else:
-            reason = "本群尚未激活，无法修改人设"
+            reason = t("persona.alert.inactive", locale)
         await callback.answer(reason, show_alert=True)
         return
 
-    operator_name = _format_operator_name(callback, is_anonymous=is_anonymous)
+    operator_name = _format_operator_name(callback, is_anonymous=is_anonymous, locale=locale)
     await edit_group_panel(
         callback,
         render_group_persona_panel_text(
-            refreshed_chat, refreshed_presets, page=page, operator_name=operator_name
+            refreshed_chat, refreshed_presets, page=page, operator_name=operator_name, locale=locale
         ),
-        build_group_persona_panel_keyboard(refreshed_chat, refreshed_presets, page=page),
+        build_group_persona_panel_keyboard(refreshed_chat, refreshed_presets, page=page, locale=locale),
     )
     await callback.answer(success_toast)
 
@@ -250,8 +262,9 @@ async def cmd_group_persona(
     chat, presets = await _load_group_persona_bundle(
         session_factory, message.chat.id, chat_repo, persona_repo
     )
-    text = render_group_persona_panel_text(chat, presets, page=0)
-    kb = build_group_persona_panel_keyboard(chat, presets, page=0)
+    locale = _resolve_persona_locale(chat, message)
+    text = render_group_persona_panel_text(chat, presets, page=0, locale=locale)
+    kb = build_group_persona_panel_keyboard(chat, presets, page=0, locale=locale)
     await _send_panel_message(
         message.bot,
         message.chat.id,
@@ -276,9 +289,10 @@ async def cb_group_persona_page(
     persona_repo: PersonaPresetRepository = default_persona_repo,
 ) -> None:
     """群内人设面板翻页（只读浏览，所有群员可翻页）。"""
+    fallback_locale = _resolve_persona_locale(None, callback)
     if not _is_accessible_group_message(callback):
         if isinstance(callback.message, InaccessibleMessage):
-            await callback.answer(_EXPIRED_PANEL_ALERT, show_alert=True)
+            await callback.answer(t("persona.alert.expired", fallback_locale), show_alert=True)
         else:
             await callback.answer()
         return
@@ -286,13 +300,14 @@ async def cb_group_persona_page(
     chat, presets = await _load_group_persona_bundle(
         session_factory, callback.message.chat.id, chat_repo, persona_repo
     )
+    locale = _resolve_persona_locale(chat, callback)
     if not chat or not chat.is_active:
-        await callback.answer("本群尚未激活", show_alert=True)
+        await callback.answer(t("persona.alert.inactive_short", locale), show_alert=True)
         return
     await edit_group_panel(
         callback,
-        render_group_persona_panel_text(chat, presets, page=page),
-        build_group_persona_panel_keyboard(chat, presets, page=page),
+        render_group_persona_panel_text(chat, presets, page=page, locale=locale),
+        build_group_persona_panel_keyboard(chat, presets, page=page, locale=locale),
     )
     await callback.answer()
 
@@ -308,7 +323,10 @@ async def cb_group_persona_set(
     preset_id = _parse_cb_int(callback.data, 2)
     page = max(0, _parse_cb_int(callback.data, 3) or 0)
     if preset_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(
+            t("persona.alert.invalid_param", _resolve_persona_locale(None, callback)),
+            show_alert=True,
+        )
         return
     verified = await _verify_group_mutation_access(
         callback, session_factory, chat_repo, persona_repo, page
@@ -316,14 +334,15 @@ async def cb_group_persona_set(
     if verified is None:
         return
     chat, presets, is_anonymous = verified
+    locale = _resolve_persona_locale(chat, callback)
     target = next((p for p in presets if p.id == preset_id), None)
     if target is None:
         await edit_group_panel(
             callback,
-            render_group_persona_panel_text(chat, presets, page=0),
-            build_group_persona_panel_keyboard(chat, presets, page=0),
+            render_group_persona_panel_text(chat, presets, page=0, locale=locale),
+            build_group_persona_panel_keyboard(chat, presets, page=0, locale=locale),
         )
-        await callback.answer("该预设人设已不存在，列表已刷新", show_alert=True)
+        await callback.answer(t("persona.alert.preset_missing", locale), show_alert=True)
         return
     await _apply_group_persona_update(
         callback,
@@ -334,7 +353,7 @@ async def cb_group_persona_set(
         preset_id=preset_id,
         page=page,
         is_anonymous=is_anonymous,
-        success_toast=f"已切换为「{target.name}」",
+        success_toast=t("persona.toast.switched", locale, name=target.name),
     )
 
 
@@ -353,6 +372,7 @@ async def cb_group_persona_reset(
     if verified is None:
         return
     chat, _presets, is_anonymous = verified
+    locale = _resolve_persona_locale(chat, callback)
     await _apply_group_persona_update(
         callback,
         session_factory,
@@ -362,28 +382,41 @@ async def cb_group_persona_reset(
         preset_id=None,
         page=page,
         is_anonymous=is_anonymous,
-        success_toast="已恢复系统默认人设",
+        success_toast=t("persona.toast.reset", locale),
     )
 
 
 @persona_router.callback_query(F.data == "grp_persona:close")
-async def cb_group_persona_close(callback: CallbackQuery) -> None:
+async def cb_group_persona_close(
+    callback: CallbackQuery,
+    session_factory: SessionFactory | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> None:
     """群管理员点击关闭（删除或收起）群内人设面板。"""
+    locale = _resolve_persona_locale(None, callback)
     if not _is_accessible_group_message(callback):
         if isinstance(callback.message, InaccessibleMessage):
-            await callback.answer(_EXPIRED_PANEL_ALERT, show_alert=True)
+            await callback.answer(t("persona.alert.expired", locale), show_alert=True)
         else:
             await callback.answer()
         return
+    chat_id = callback.message.chat.id
+    if redis_client is not None or session_factory is not None:
+        r = redis_client or get_redis_client()
+        chat_lang = await get_chat_language(r, chat_id, session_factory=session_factory)
+        locale = resolve_chat_locale(
+            chat_lang,
+            client_language_code=extract_telegram_language_code(callback),
+        )
     user_id = callback.from_user.id if callback.from_user else 0
-    if not await has_group_persona_permission(callback.bot, callback.message.chat.id, user_id):
-        await callback.answer("仅限具有「修改群组信息」权限的群管理员关闭面板", show_alert=True)
+    if not await has_group_persona_permission(callback.bot, chat_id, user_id):
+        await callback.answer(t("persona.alert.no_permission_close", locale), show_alert=True)
         return
     try:
         await callback.message.delete()
     except Exception:
         try:
-            await callback.message.edit_text("🎭 人设面板已关闭。", reply_markup=None)
+            await callback.message.edit_text(t("persona.closed_text", locale), reply_markup=None)
         except Exception:
             pass
-    await callback.answer("已关闭")
+    await callback.answer(t("persona.toast.closed", locale))

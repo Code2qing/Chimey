@@ -807,6 +807,7 @@ async def test_proxy_chat_fsm_flow(mock_bot, monkeypatch):
         sender_name="管理员大佬",
         bot_name="测试Bot",
         image_data_url=None,
+        chat_language="zh-CN",
     )
     mock_bot.send_message.assert_called_once()
     assert mock_bot.send_message.call_args.kwargs["chat_id"] == 888
@@ -881,6 +882,7 @@ async def test_proxy_chat_with_image(mock_bot, monkeypatch):
         sender_name="管理员",
         bot_name="测试Bot",
         image_data_url="data:image/jpeg;base64,proxyimg",
+        chat_language="zh-CN",
     )
     mock_bot.send_message.assert_called_once()
     assert "500 内部服务器错误" in mock_bot.send_message.call_args.kwargs["text"]
@@ -1156,6 +1158,7 @@ async def test_proxy_chat_message_forwards_chat_and_llm_repos(monkeypatch):
         sender_name="Admin",
         bot_name="Bot",
         image_data_url=None,
+        chat_language="zh-CN",
     )
     resolved_cfg = mock_run_agent.call_args.kwargs["llm_config"]
     assert resolved_cfg.model == "deepseek-chat"

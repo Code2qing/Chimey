@@ -4,6 +4,7 @@ import time
 from typing import Any
 
 from src.db.session import SessionFactory, async_session_factory
+from src.i18n import t
 from src.services.agent_prompt import (
     build_agent_system_prompt,
     build_runtime_time_message,
@@ -97,8 +98,9 @@ class AgentService:
             }, None
 
         unsupported_hint = (
-            "\n\n[系统提示：用户发送了图片，但当前系统配置的主模型为纯文本模型且未配置独立视觉模型，"
-            "无法查看图片内容。请向用户委婉说明无法看图并尝试基于已知文字回答。]"
+            "\n\n[System note: The user attached an image, but the current main model is text-only "
+            "and no standalone vision model is configured. Politely explain that you cannot view "
+            "images and help based on the text if possible.]"
         )
         return {"role": "user", "content": f"{formatted_query}{unsupported_hint}"}, None
 
@@ -118,6 +120,7 @@ class AgentService:
         image_data_url: str | None,
         tts_config: ResolvedTTSConfig | None = None,
         scene_instruction: str | None = None,
+        chat_language: str | None = None,
     ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
         tts_section = build_tts_prompt_section(tts_config) if tts_config is not None else None
         runtime_time_msg, current_time_str = build_runtime_time_message(timezone_str)
@@ -129,6 +132,7 @@ class AgentService:
             custom_system_prompt=custom_system_prompt,
             tts_prompt_section=tts_section,
             scene_instruction=scene_instruction,
+            chat_language=chat_language,
         )
         formatted_query = format_user_query_message(
             user_query=user_query,
@@ -316,6 +320,7 @@ class AgentService:
         tracker: _UsageAccumulator,
         start_time: float,
         max_iterations: int | None = None,
+        chat_language: str | None = None,
     ) -> AgentChatResponse:
         """执行 ReAct 循环并汇总最终响应（含触达最大轮数时的收尾总结）。"""
         effective_max = self._resolve_effective_max_iterations(max_iterations)
@@ -342,13 +347,17 @@ class AgentService:
                 tool_t,
                 tools_invoked,
                 done_resp.choices[0].message.content,
-                "抱歉，此类问题我无法回答，换个问法试试吧。",
+                t("agent.fallback_refused", chat_language),
                 finish_reason=getattr(done_resp.choices[0], "finish_reason", None),
             )
         messages.append(
             {
                 "role": "user",
-                "content": "[系统提示] 已达到最大查询步数。请基于以上工具查询结果，直接给出你的最终回答（不要调用工具，直接输出文本；若信息不足请如实说明）。",
+                "content": (
+                    "[System note] Maximum tool-calling steps reached. Based on the retrieved "
+                    "results above, provide your final answer directly in text without calling "
+                    "more tools (if information is insufficient, state so honestly)."
+                ),
             }
         )
         final_summary, final_llm_t = await self._call_completion(
@@ -365,7 +374,7 @@ class AgentService:
             tool_t,
             tools_invoked,
             final_summary.choices[0].message.content,
-            "未能收集到足够信息以回答此问题，请尝试更换时间范围或关键词后再次提问。",
+            t("agent.fallback_max_rounds", chat_language),
         )
 
     async def chat(
@@ -386,6 +395,7 @@ class AgentService:
         tts_config: ResolvedTTSConfig | None = None,
         scene_instruction: str | None = None,
         max_iterations: int | None = None,
+        chat_language: str | None = None,
     ) -> AgentChatResponse:
         """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
@@ -404,6 +414,7 @@ class AgentService:
             image_data_url,
             tts_config=tts_config,
             scene_instruction=scene_instruction,
+            chat_language=chat_language,
         )
         tracker = _UsageAccumulator()
         if vision_usage is not None:
@@ -419,6 +430,7 @@ class AgentService:
                 tracker,
                 time.perf_counter(),
                 max_iterations=max_iterations,
+                chat_language=chat_language,
             )
         except Exception as exc:
             tracker.attach_partial_usage(exc)

@@ -144,11 +144,11 @@ class _UsageAccumulator:
 
 
 def clean_bot_response(content: str | None) -> str:
-    """防御性清理：剔除个别模型因少样本模仿而误加的 [时间戳] 昵称 (本助手): 前缀"""
+    """防御性清理：剔除个别模型因少样本模仿而误加的 [时间戳] 昵称 (本助手)/(assistant): 前缀"""
     if not content:
         return ""
     text = re.sub(
-        r"^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\]\s*(?:.*?(?:\(本助手\))?\s*[:：]\s*)?",
+        r"^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\]\s*(?:.*?(?:\((?:本助手|assistant)\))?\s*[:：]\s*)?",
         "",
         content.strip(),
     )

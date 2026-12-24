@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 from collections.abc import Callable
@@ -86,6 +87,9 @@ async def _load_chat_field_from_db(
     try:
         async with factory() as session:
             chat = await default_chat_repo.get_chat(session, chat_id)
+            if inspect.iscoroutine(chat):
+                chat.close()
+                return None
             return extractor(chat)
     except Exception:
         return None
@@ -231,6 +235,7 @@ async def get_chat_proactive_config(
             redis_client, chat_id, session_factory=session_factory
         ),
         quiet_hours=None,
+        language=await get_chat_language(redis_client, chat_id, session_factory=session_factory),
     )
 
 
@@ -408,4 +413,49 @@ async def set_chat_assigned_bot_id(
         )
     cache_key = f"tg:chat:{chat_id}:bot_id"
     await sync_redis_cache_value(redis_client, cache_key, str(bot_id) if bot_id is not None else None)
+    await invalidate_chat_proactive_config(redis_client, chat_id)
+
+
+def _extract_chat_language_str(chat: Any) -> str:
+    raw = getattr(chat, "language", None) if chat is not None else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+async def get_chat_language(
+    redis_client: aioredis.Redis,
+    chat_id: int,
+    session_factory: SessionFactory | None = None,
+) -> str | None:
+    """获取群组语言覆写（None 表示跟随全局；优先读 Redis，未命中回源 DB）。"""
+    val = await _get_cached_or_db_str(
+        redis_client,
+        f"tg:chat:{chat_id}:language",
+        chat_id,
+        "",
+        _extract_chat_language_str,
+        session_factory,
+    )
+    return val or None
+
+
+async def set_chat_language(
+    redis_client: aioredis.Redis,
+    session_factory: SessionFactory | None,
+    chat_id: int,
+    language: str | None,
+    title: str | None = "Telegram Group",
+    chat_repo: Any = default_chat_repo,
+) -> None:
+    """更新群组语言覆写并在事务提交后同步 Redis 缓存。"""
+    factory = session_factory or async_session_factory
+    async with factory.begin() as session:
+        if title is None:
+            await chat_repo.update_language(session, chat_id=chat_id, language=language)
+        else:
+            await chat_repo.update_language(
+                session, chat_id=chat_id, language=language, title=title
+            )
+    await sync_redis_cache_value(
+        redis_client, f"tg:chat:{chat_id}:language", language if language else ""
+    )
     await invalidate_chat_proactive_config(redis_client, chat_id)

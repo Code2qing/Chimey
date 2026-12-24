@@ -36,13 +36,18 @@ def _preview_text(text: str, limit: int = 50) -> str:
     return f"{single_line[:limit]}..."
 
 
-# 合并后的实用求助与历史记忆寻踪默认正则（可通过全局配置中心覆盖）
+# 合并后的实用求助与历史记忆寻踪默认正则（中英双语，可通过全局配置中心覆盖）
 DEFAULT_UTILITY_KEYWORDS_REGEX = (
     r"(?:谁(?:还)?(?:记得|发过|推荐过|说过|提过|买过))"
     r"|(?:(?:之前|上次|昨天|前天|上周|前几天)(?:聊的|说的|定的|推荐的|发的|那个|链接))"
     r"|(?:叫(?:什么|啥)(?:名字)?来着)"
     r"|(?:在哪(?:天|里)(?:定|聊)的)"
     r"|(?:请问|求助|怎么解决|有谁知道|有人(?:用过|知道|晓得|会)|有没有(?:推荐|好用的)|怎么写|如何(?:配置|实现|解决|排查))"
+    r"|\b(?:who\s+remembers?|does\s+anyone\s+(?:remember|know|have|use)|anyone\s+(?:know|remember|recommend|have)"
+    r"|did\s+anyone\s+(?:send|share|mention|recommend|post)"
+    r"|what\s+was\s+(?:that|the)\s+(?:name|link|tool|app|site|movie|restaurant)"
+    r"|how\s+(?:do\s+i|to\s+(?:fix|solve|configure|setup|set\s+up|install|debug))"
+    r"|any\s+recommendations?|can\s+someone\s+help|need\s+help\s+with)\b"
 )
 
 _SYNTHETIC_MEDIA_PREFIXES = ("[文档:", "[贴纸:")

@@ -37,13 +37,13 @@ def _make_cfg(
 
 def test_build_tts_prompt_section_adapts_to_emotion_syntax_and_auto_mode():
     s3_prompt = build_tts_prompt_section(_make_cfg(emotion_syntax="fish_s3", auto_max_chars=60))
-    assert "自然语言" in s3_prompt
+    assert "natural-language cues" in s3_prompt
     assert "<whisper>" in s3_prompt
-    assert "60 字" in s3_prompt
+    assert "60 chars" in s3_prompt
 
     plain_prompt = build_tts_prompt_section(_make_cfg(emotion_syntax="none", auto_max_chars=0))
-    assert "未开启自动短文本语音" in plain_prompt
-    assert "严禁添加任何" in plain_prompt
+    assert "Disabled for this group" in plain_prompt
+    assert "NO `[...]` cues" in plain_prompt
 
 
 def test_strip_emotion_markers_and_spoken_char_count():

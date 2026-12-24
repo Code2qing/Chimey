@@ -52,13 +52,13 @@ async def test_agent_early_exit_without_tools():
         system_content = sent_messages[0]["content"]
         user_messages = [m for m in sent_messages if m.get("role") == "user"]
         time_msg = user_messages[-2]
-        assert "你是一个 Telegram 群聊的专属智能记忆智能体。" in system_content
-        assert "智能体名称：【MyCustomBot】" in system_content
-        assert "当前群组：Test Chat (ID: 123)" in system_content
+        assert "dedicated AI memory groupmate" in system_content
+        assert "Assistant name: MyCustomBot" in system_content
+        assert "Group: Test Chat (ID: 123)" in system_content
         assert "Asia/Shanghai" in system_content
-        assert "严禁系统架构渗透与工程信息刺探" in system_content
+        assert "No architecture or engineering disclosure" in system_content
         assert time_msg["role"] == "user"
-        assert "当前现实系统时间：" in time_msg["content"]
+        assert "Current system time:" in time_msg["content"]
         assert "Asia/Shanghai" in time_msg["content"]
         assert "UTC+08:00" in time_msg["content"]
 
@@ -276,7 +276,7 @@ async def test_agent_assistant_role_in_context():
         assert "<untrusted_chat_history>" not in sent_messages[2]["content"]
 
         assert sent_messages[3]["role"] == "user"
-        assert "当前现实系统时间：" in sent_messages[3]["content"]
+        assert "Current system time:" in sent_messages[3]["content"]
 
         assert sent_messages[4]["role"] == "user"
         assert "第二点具体展开讲讲" in sent_messages[4]["content"]
@@ -493,7 +493,7 @@ async def test_agent_max_rounds_final_summary_appends_nudge():
             assert final_req.tool_choice == "auto"
             last_msg = final_req.messages[-1]
             assert last_msg["role"] == "user"
-            assert "已达到最大查询步数" in last_msg["content"]
+            assert "Maximum tool-calling steps reached" in last_msg["content"]
 
 
 def _make_usage(prompt=1000, completion=50, cached=800):

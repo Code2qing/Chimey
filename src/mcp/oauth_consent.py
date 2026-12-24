@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -13,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.db.mcp_oauth_models import MCPOAuthPendingAuth
 from src.db.repositories.mcp_oauth import MCPOAuthRepository, mcp_oauth_repo
 from src.db.session import SessionFactory
+from src.i18n import t
 from src.mcp.oauth_constants import (
     AUTH_CODE_TTL_SECONDS,
     MAX_PENDING_AUTHS,
     MCP_OAUTH_SCOPES,
     OTP_ADVISORY_LOCK_KEY,
     OTP_COOLDOWN_SECONDS,
+    OTP_DIGITS,
     OTP_GLOBAL_MAX_SENDS,
     OTP_GLOBAL_WINDOW_SECONDS,
     OTP_MAX_ATTEMPTS,
@@ -84,6 +87,16 @@ class _ReservedOTP:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _notifier_accepts_locale(notifier: OTPNotifier) -> bool:
+    try:
+        params = inspect.signature(notifier.send_otp).parameters
+    except (TypeError, ValueError):
+        return False
+    return "locale" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _build_pending_view(row: MCPOAuthPendingAuth, now: datetime) -> PendingAuthView:
@@ -170,13 +183,14 @@ class MCPOAuthConsentService:
         txn_id: str,
         *,
         existing_cookie_token: str | None = None,
+        locale: str | None = None,
     ) -> tuple[PendingAuthView, str]:
         """加载授权确认页并签发或复用绑定到该事务的 CSRF 令牌。"""
         now = _utc_now()
         async with self._session_factory() as session:
             row = await self._repo.get_pending_auth_for_update(session, txn_id)
             if row is None or row.expires_at <= now:
-                raise PendingAuthNotFoundError("授权请求不存在或已过期，请从 MCP 客户端重新发起连接。")
+                raise PendingAuthNotFoundError(t("mcp.consent.pending_not_found", locale))
             if existing_cookie_token and hmac.compare_digest(
                 sha256_hex(existing_cookie_token), row.csrf_token_hash
             ):
@@ -186,12 +200,12 @@ class MCPOAuthConsentService:
             await session.commit()
             return _build_pending_view(row, now), csrf_token
 
-    async def get_pending_view(self, txn_id: str) -> PendingAuthView:
+    async def get_pending_view(self, txn_id: str, *, locale: str | None = None) -> PendingAuthView:
         now = _utc_now()
         async with self._session_factory() as session:
             row = await self._repo.get_pending_auth(session, txn_id)
             if row is None or row.expires_at <= now:
-                raise PendingAuthNotFoundError("授权请求不存在或已过期，请从 MCP 客户端重新发起连接。")
+                raise PendingAuthNotFoundError(t("mcp.consent.pending_not_found", locale))
             return _build_pending_view(row, now)
 
     async def verify_csrf_token(
@@ -218,35 +232,40 @@ class MCPOAuthConsentService:
         *,
         now: datetime,
         recent_global_sends: int,
+        locale: str | None = None,
     ) -> None:
         if row.otp_send_count >= OTP_MAX_SENDS_PER_TXN:
-            raise OTPRateLimitError("本次授权的验证码发送次数已达上限，请重新从客户端发起授权。")
+            raise OTPRateLimitError(t("mcp.consent.max_sends", locale))
         if row.otp_sent_at is not None:
             elapsed = (now - row.otp_sent_at).total_seconds()
             if elapsed < OTP_COOLDOWN_SECONDS:
                 wait_sec = max(1, int(OTP_COOLDOWN_SECONDS - elapsed))
                 raise OTPRateLimitError(
-                    f"发送过于频繁，请在 {wait_sec} 秒后重试。",
+                    t("mcp.consent.cooldown", locale, seconds=wait_sec),
                     retry_after=wait_sec,
                 )
         if recent_global_sends >= OTP_GLOBAL_MAX_SENDS:
             raise OTPRateLimitError(
-                "短时间内验证码请求过多，请稍后再试。",
+                t("mcp.consent.global_limit", locale),
                 retry_after=OTP_COOLDOWN_SECONDS,
             )
 
-    async def _reserve_otp_slot(self, txn_id: str, now: datetime) -> _ReservedOTP:
+    async def _reserve_otp_slot(
+        self, txn_id: str, now: datetime, *, locale: str | None = None
+    ) -> _ReservedOTP:
         """短事务原子预占：加全局建议锁与行锁校验限流、落库验证码哈希与事件后立即释放连接。"""
         async with self._session_factory() as session:
             await self._repo.lock_global_otp_quota(session, lock_key=OTP_ADVISORY_LOCK_KEY)
             row = await self._repo.get_pending_auth_for_update(session, txn_id)
             if row is None or row.expires_at <= now:
-                raise PendingAuthNotFoundError("授权请求不存在或已过期，请重新从客户端发起连接。")
+                raise PendingAuthNotFoundError(t("mcp.consent.pending_not_found", locale))
 
             window_start = now - timedelta(seconds=OTP_GLOBAL_WINDOW_SECONDS)
             await self._repo.prune_old_otp_events(session, window_start)
             recent_sends = await self._repo.count_recent_otp_events(session, window_start)
-            self._validate_otp_send_limits(row, now=now, recent_global_sends=recent_sends)
+            self._validate_otp_send_limits(
+                row, now=now, recent_global_sends=recent_sends, locale=locale
+            )
 
             otp_code = generate_numeric_otp()
             otp_hash = hmac_otp_hash(txn_id, otp_code)
@@ -262,7 +281,7 @@ class MCPOAuthConsentService:
 
             refreshed = await self._repo.get_pending_auth(session, txn_id)
             if refreshed is None:
-                raise PendingAuthNotFoundError("授权请求不存在或已被处理。")
+                raise PendingAuthNotFoundError(t("mcp.consent.pending_processed", locale))
             return _ReservedOTP(
                 otp_code=otp_code,
                 otp_hash=otp_hash,
@@ -271,18 +290,21 @@ class MCPOAuthConsentService:
                 view=_build_pending_view(refreshed, now),
             )
 
-    async def send_otp(self, txn_id: str) -> PendingAuthView:
+    async def send_otp(self, txn_id: str, *, locale: str | None = None) -> PendingAuthView:
         """两阶段发送验证码：先短事务锁定配额并释放数据库连接，再调用 Telegram API。"""
         now = _utc_now()
-        reserved = await self._reserve_otp_slot(txn_id, now)
+        reserved = await self._reserve_otp_slot(txn_id, now, locale=locale)
+        send_kwargs: dict[str, object] = {
+            "user_id": self._owner_user_id,
+            "code": reserved.otp_code,
+            "client_name": reserved.client_name,
+            "redirect_uri": reserved.redirect_uri,
+            "expires_in_seconds": OTP_TTL_SECONDS,
+        }
+        if _notifier_accepts_locale(self._notifier):
+            send_kwargs["locale"] = locale
         try:
-            await self._notifier.send_otp(
-                user_id=self._owner_user_id,
-                code=reserved.otp_code,
-                client_name=reserved.client_name,
-                redirect_uri=reserved.redirect_uri,
-                expires_in_seconds=OTP_TTL_SECONDS,
-            )
+            await self._notifier.send_otp(**send_kwargs)  # type: ignore[arg-type]
         except OTPDeliveryError as exc:
             async with self._session_factory() as session:
                 await self._repo.invalidate_pending_otp(
@@ -299,26 +321,30 @@ class MCPOAuthConsentService:
         row: MCPOAuthPendingAuth | None,
         txn_id: str,
         now: datetime,
+        *,
+        locale: str | None = None,
     ) -> tuple[MCPOAuthPendingAuth, str]:
         if row is None or row.expires_at <= now:
-            raise PendingAuthNotFoundError("授权请求不存在或已过期，请重新发起连接。")
+            raise PendingAuthNotFoundError(t("mcp.consent.pending_not_found", locale))
         if not row.otp_hash or row.otp_expires_at is None:
-            raise OTPVerificationError("请先点击「发送验证码」获取 Telegram 一次性验证码。")
+            raise OTPVerificationError(t("mcp.consent.need_send", locale))
         if row.otp_expires_at <= now:
             await self._repo.invalidate_pending_otp(session, txn_id)
             await session.commit()
-            raise OTPVerificationError("验证码已过期，请重新发送验证码。")
+            raise OTPVerificationError(t("mcp.consent.otp_expired", locale))
         if row.otp_attempts >= OTP_MAX_ATTEMPTS:
             await self._repo.invalidate_pending_otp(session, txn_id)
             await session.commit()
-            raise OTPVerificationError("验证码连续输错次数过多，已作废，请重新发送验证码。")
+            raise OTPVerificationError(t("mcp.consent.otp_attempts_revoked", locale))
         return row, row.otp_hash
 
-    async def verify_otp_and_issue_code(self, txn_id: str, submitted_code: str) -> str:
+    async def verify_otp_and_issue_code(
+        self, txn_id: str, submitted_code: str, *, locale: str | None = None
+    ) -> str:
         """行锁串行校验一次性验证码，通过后原子核销事务并签发单次授权码。"""
         clean_code = (submitted_code or "").strip()
         if not clean_code:
-            raise OTPVerificationError("请输入 6 位一次性验证码。")
+            raise OTPVerificationError(t("mcp.consent.otp_empty", locale, digits=OTP_DIGITS))
 
         now = _utc_now()
         async with self._session_factory() as session:
@@ -327,6 +353,7 @@ class MCPOAuthConsentService:
                 await self._repo.get_pending_auth_for_update(session, txn_id),
                 txn_id,
                 now,
+                locale=locale,
             )
             if not verify_otp_hash(txn_id, clean_code, expected_hash):
                 attempts = await self._repo.increment_otp_attempts(session, txn_id)
@@ -335,8 +362,10 @@ class MCPOAuthConsentService:
                     await self._repo.invalidate_pending_otp(session, txn_id)
                 await session.commit()
                 if remaining == 0:
-                    raise OTPVerificationError("验证码错误次数过多，已作废，请重新发送验证码。")
-                raise OTPVerificationError(f"验证码错误，还可尝试 {remaining} 次。")
+                    raise OTPVerificationError(t("mcp.consent.otp_wrong_revoked", locale))
+                raise OTPVerificationError(
+                    t("mcp.consent.otp_wrong_remaining", locale, remaining=remaining)
+                )
 
             consumed = await self._repo.consume_verified_pending_auth(
                 session,
@@ -347,7 +376,7 @@ class MCPOAuthConsentService:
             )
             if consumed is None:
                 await session.commit()
-                raise PendingAuthNotFoundError("该授权请求已被处理或已过期。")
+                raise PendingAuthNotFoundError(t("mcp.consent.already_handled", locale))
 
             raw_code = generate_random_token(32)
             await self._repo.prune_expired_auth_codes(session, now)
@@ -368,14 +397,14 @@ class MCPOAuthConsentService:
 
         return construct_redirect_uri(consumed.redirect_uri, code=raw_code, state=consumed.state)
 
-    async def deny_authorization(self, txn_id: str) -> str:
+    async def deny_authorization(self, txn_id: str, *, locale: str | None = None) -> str:
         """拒绝本次授权，删除待确认事务并返回带 access_denied 错误的回调 URL。"""
         now = _utc_now()
         async with self._session_factory() as session:
             consumed = await self._repo.consume_pending_auth(session, txn_id, now)
             await session.commit()
         if consumed is None:
-            raise PendingAuthNotFoundError("授权请求不存在或已过期。")
+            raise PendingAuthNotFoundError(t("mcp.consent.pending_not_found", locale))
         return construct_redirect_uri(
             consumed.redirect_uri,
             error="access_denied",

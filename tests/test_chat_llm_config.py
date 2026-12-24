@@ -965,7 +965,7 @@ def test_squashed_initial_migration_has_protocol_and_nullable_embedding():
     from pathlib import Path
 
     versions = sorted((Path("alembic/versions")).glob("*.py"))
-    assert [v.name for v in versions] == ["0001_initial_schema.py"]
+    assert versions and versions[0].name == "0001_initial_schema.py"
     content = versions[0].read_text(encoding="utf-8")
     assert '"protocol"' in content
     assert "Vector(settings.EMBEDDING_DIMENSIONS), nullable=True" in content

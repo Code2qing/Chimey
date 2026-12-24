@@ -32,9 +32,9 @@ docker_prepare_workspace() {
 
     if [[ ! -f "${PROJECT_DIR}/docker-compose.yml" ]]; then
         cp "${PROJECT_DIR}/docker-compose.example.yml" "${PROJECT_DIR}/docker-compose.yml"
-        ui_ok "已从 docker-compose.example.yml 生成本地 docker-compose.yml。"
+        ui_ok "$(L "已从 docker-compose.example.yml 生成本地 docker-compose.yml。" "Created docker-compose.yml from docker-compose.example.yml.")"
     else
-        ui_info "检测到已有 docker-compose.yml，保留你的本地编排配置。"
+        ui_info "$(L "检测到已有 docker-compose.yml，保留你的本地编排配置。" "Existing docker-compose.yml detected; keeping your local compose config.")"
     fi
 }
 
@@ -55,19 +55,19 @@ docker_wait_service_healthy() {
         local st=""
         st="$(docker_container_status "$service")"
         if [[ "$st" == "running:healthy" || "$st" == "running" ]]; then
-            ui_ok "服务 ${service} 已就绪 (${st})。"
+            ui_ok "$(L "服务 ${service} 已就绪 (${st})。" "Service ${service} is ready (${st}).")"
             return 0
         fi
         sleep 2
         elapsed=$((elapsed + 2))
     done
 
-    ui_warn "等待服务 ${service} 健康检查超时（当前状态: $(docker_container_status "$service")）。"
+    ui_warn "$(L "等待服务 ${service} 健康检查超时（当前状态: $(docker_container_status "$service")）。" "Timed out waiting for ${service} health check (status: $(docker_container_status "$service")).")"
     return 1
 }
 
 docker_verify_app_alive() {
-    ui_info "正在验证 app 主服务启动状态（等待数据库迁移与连接预热）..."
+    ui_info "$(L "正在验证 app 主服务启动状态（等待数据库迁移与连接预热）..." "Verifying app service startup (waiting for DB migrations and warm-up)...")"
     local checks=0
     while [[ "$checks" -lt 6 ]]; do
         sleep 2
@@ -75,7 +75,7 @@ docker_verify_app_alive() {
         local st=""
         st="$(docker_container_status "app")"
         if [[ "$st" == exited* || "$st" == dead* || "$st" == restarting* ]]; then
-            ui_err "app 容器启动异常（状态: ${st}），最近日志如下："
+            ui_err "$(L "app 容器启动异常（状态: ${st}），最近日志如下：" "app container failed to start (status: ${st}). Recent logs:")"
             docker_run_compose logs --tail=50 app || true
             return 1
         fi
@@ -84,21 +84,21 @@ docker_verify_app_alive() {
     local final_st=""
     final_st="$(docker_container_status "app")"
     if [[ "$final_st" == running* ]]; then
-        ui_ok "app 主服务运行正常 (${final_st})。"
-        ui_info "最近启动日志预览："
+        ui_ok "$(L "app 主服务运行正常 (${final_st})。" "app service is running (${final_st}).")"
+        ui_info "$(L "最近启动日志预览：" "Recent startup logs:")"
         docker_run_compose logs --tail=15 app || true
         return 0
     fi
 
-    ui_err "app 容器状态异常: ${final_st}"
+    ui_err "$(L "app 容器状态异常: ${final_st}" "Unexpected app container status: ${final_st}")"
     docker_run_compose logs --tail=50 app || true
     return 1
 }
 
 docker_deploy_start() {
-    ui_step "构建并启动 Docker Compose 服务"
+    ui_step "$(L "构建并启动 Docker Compose 服务" "Building and starting Docker Compose services")"
     docker_prepare_workspace
-    ui_info "首次构建 PostgreSQL 18 扩展（pg_textsearch / pg_bigm）与 App 镜像可能需要 2~5 分钟，请耐心等待..."
+    ui_info "$(L "首次构建 PostgreSQL 18 扩展（pg_textsearch / pg_bigm）与 App 镜像可能需要 2~5 分钟，请耐心等待..." "First build of PostgreSQL 18 extensions (pg_textsearch / pg_bigm) and the App image may take 2–5 minutes...")"
     docker_run_compose up -d --build
 
     docker_wait_service_healthy "postgres" 90 || true
@@ -110,36 +110,36 @@ docker_deploy_start() {
 
 docker_cmd_status() {
     deps_ensure_docker
-    ui_step "Docker Compose 服务状态"
+    ui_step "$(L "Docker Compose 服务状态" "Docker Compose Service Status")"
     docker_run_compose ps
 }
 
 docker_cmd_logs() {
     deps_ensure_docker
     local target="${1:-app}"
-    ui_info "正在跟踪 ${target} 日志（按 Ctrl+C 退出查看，不影响后台运行）..."
+    ui_info "$(L "正在跟踪 ${target} 日志（按 Ctrl+C 退出查看，不影响后台运行）..." "Following logs for ${target} (press Ctrl+C to stop viewing; services keep running)...")"
     docker_run_compose logs -f --tail=100 "$target"
 }
 
 docker_cmd_restart() {
     deps_ensure_docker
-    ui_step "重启 Chimey 服务"
+    ui_step "$(L "重启 Chimey 服务" "Restarting Chimey Service")"
     docker_run_compose restart app
     docker_verify_app_alive
 }
 
 docker_cmd_stop() {
     deps_ensure_docker
-    ui_step "停止 Docker Compose 服务"
+    ui_step "$(L "停止 Docker Compose 服务" "Stopping Docker Compose Services")"
     docker_run_compose down
-    ui_ok "服务已停止（数据库与 Redis 数据卷已安全保留）。"
+    ui_ok "$(L "服务已停止（数据库与 Redis 数据卷已安全保留）。" "Services stopped (PostgreSQL and Redis data volumes preserved).")"
 }
 
 docker_cmd_update() {
     deps_ensure_git
     deps_ensure_docker
-    ui_step "拉取最新代码并重建启动 (Docker 模式)"
+    ui_step "$(L "拉取最新代码并重建启动 (Docker 模式)" "Pulling latest code and rebuilding (Docker mode)")"
     git -C "$PROJECT_DIR" pull --ff-only
     docker_deploy_start
-    ui_ok "更新部署完成。"
+    ui_ok "$(L "更新部署完成。" "Update complete.")"
 }

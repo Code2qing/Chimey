@@ -5,11 +5,11 @@
 validate_single_bot_token() {
     local token="$1"
     if [[ "$token" == "1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ" ]]; then
-        ui_warn "检测到 .env.example 中的示例占位 Token，请输入真实 Bot Token。"
+        ui_warn "$(L "检测到 .env.example 中的示例占位 Token，请输入真实 Bot Token。" "Placeholder token from .env.example detected. Please enter a real Bot Token.")"
         return 1
     fi
     if [[ ! "$token" =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$ ]]; then
-        ui_warn "Bot Token 格式不正确（应类似 1234567890:AAH...）: $(ui_mask_secret "$token")"
+        ui_warn "$(L "Bot Token 格式不正确（应类似 1234567890:AAH...）" "Invalid Bot Token format (expected e.g. 1234567890:AAH...)"): $(ui_mask_secret "$token")"
         return 1
     fi
     return 0
@@ -37,7 +37,7 @@ validate_bot_tokens_csv() {
     done
 
     if [[ "$count" -eq 0 ]]; then
-        ui_warn "至少需要填写一个有效的 Telegram Bot Token。"
+        ui_warn "$(L "至少需要填写一个有效的 Telegram Bot Token。" "At least one valid Telegram Bot Token is required.")"
         return 1
     fi
     REPLY="$normalized"
@@ -56,7 +56,7 @@ validate_super_admin_ids() {
         uid="$(str_trim "$uid")"
         [[ -z "$uid" ]] && continue
         if [[ ! "$uid" =~ ^[1-9][0-9]*$ ]]; then
-            ui_warn "超管 ID 必须是正整数（可用 @userinfobot 获取），发现非法值: $uid"
+            ui_warn "$(L "超管 ID 必须是正整数（可用 @userinfobot 获取），发现非法值: $uid" "Super Admin ID must be a positive integer (get via @userinfobot); invalid: $uid")"
             return 1
         fi
         case ",${normalized}," in
@@ -69,7 +69,7 @@ validate_super_admin_ids() {
     done
 
     if [[ "$count" -eq 0 ]]; then
-        ui_warn "至少需要填写一个超级管理员 Telegram User ID。"
+        ui_warn "$(L "至少需要填写一个超级管理员 Telegram User ID。" "At least one Super Admin Telegram User ID is required.")"
         return 1
     fi
     REPLY="$normalized"
@@ -80,7 +80,7 @@ validate_super_admin_ids() {
 validate_fernet_key() {
     local key="$1"
     if [[ "${#key}" -ne 44 || ! "$key" =~ ^[A-Za-z0-9_-]{43}=$ ]]; then
-        ui_warn "加密密钥格式无效：必须为 32 字节 URL-safe Base64 字符串（44 字符且以 '=' 结尾）。"
+        ui_warn "$(L "加密密钥格式无效：必须为 32 字节 URL-safe Base64 字符串（44 字符且以 '=' 结尾）。" "Invalid encryption key: must be a 32-byte URL-safe Base64 string (44 chars ending in '=').")"
         return 1
     fi
     if command -v python3 >/dev/null 2>&1; then
@@ -90,7 +90,7 @@ raw = base64.urlsafe_b64decode(sys.argv[1].encode("ascii"))
 sys.exit(0 if len(raw) == 32 else 1)
 PY
         then
-            ui_warn "加密密钥 Base64 解码长度不为 32 字节。"
+            ui_warn "$(L "加密密钥 Base64 解码长度不为 32 字节。" "Encryption key does not decode to 32 bytes.")"
             return 1
         fi
     fi
@@ -101,7 +101,7 @@ PY
 validate_embedding_dimensions() {
     local dim="$1"
     if [[ ! "$dim" =~ ^[0-9]+$ ]] || [[ "$dim" -lt 1 || "$dim" -gt 2000 ]]; then
-        ui_warn "向量维度必须为 1 到 2000 之间的整数（pgvector HNSW 限制）。"
+        ui_warn "$(L "向量维度必须为 1 到 2000 之间的整数（pgvector HNSW 限制）。" "Embedding dimensions must be an integer between 1 and 2000 (pgvector HNSW limit).")"
         return 1
     fi
     return 0
@@ -111,7 +111,7 @@ validate_embedding_dimensions() {
 validate_port() {
     local port="$1"
     if [[ ! "$port" =~ ^[0-9]+$ ]] || [[ "$port" -lt 1 || "$port" -gt 65535 ]]; then
-        ui_warn "端口号必须为 1 到 65535 之间的整数。"
+        ui_warn "$(L "端口号必须为 1 到 65535 之间的整数。" "Port number must be an integer between 1 and 65535.")"
         return 1
     fi
     return 0
@@ -136,7 +136,7 @@ check_url_safe_password_warn() {
     local label="$1"
     local pwd="$2"
     if [[ "$pwd" =~ [@:/\?#%] ]]; then
-        ui_warn "${label} 包含 URL 保留字符（@ : / ? # %），可能导致 asyncpg/Redis 连接 URL 解析异常，建议使用字母数字组合。"
+        ui_warn "$(L "${label} 包含 URL 保留字符（@ : / ? # %），可能导致 asyncpg/Redis 连接 URL 解析异常，建议使用字母数字组合。" "${label} contains URL-reserved chars (@ : / ? # %) which may break asyncpg/Redis URL parsing; alphanumeric characters are recommended.")"
         return 1
     fi
     return 0
@@ -152,7 +152,6 @@ verify_single_bot_token_online() {
 
     local resp=""
     if ! resp="$(curl -fsS --connect-timeout 4 --max-time 6 "https://api.telegram.org/bot${token}/getMe" 2>/dev/null)"; then
-        # 区分 401 未授权与网络不通
         local http_code=""
         http_code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 6 "https://api.telegram.org/bot${token}/getMe" 2>/dev/null || printf '000')"
         if [[ "$http_code" == "401" || "$http_code" == "404" ]]; then
@@ -168,9 +167,9 @@ verify_single_bot_token_online() {
     local username=""
     username="$(printf '%s' "$resp" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')"
     if [[ -n "$username" ]]; then
-        ui_ok "Token 在线校验通过: @${username} ($(ui_mask_secret "$token"))"
+        ui_ok "$(L "Token 在线校验通过" "Token verified online"): @${username} ($(ui_mask_secret "$token"))"
     else
-        ui_ok "Token 在线校验通过: $(ui_mask_secret "$token")"
+        ui_ok "$(L "Token 在线校验通过" "Token verified online"): $(ui_mask_secret "$token")"
     fi
     return 0
 }
@@ -183,14 +182,14 @@ verify_bot_tokens_soft() {
     local unreachable=0
     local IFS=','
 
-    ui_info "正在尝试在线校验 Telegram Bot Token（超时 6 秒，若网络受限可跳过）..."
+    ui_info "$(L "正在尝试在线校验 Telegram Bot Token（超时 6 秒，若网络受限可跳过）..." "Verifying Telegram Bot Token online (6s timeout; skipped if network is restricted)...")"
     for tok in $tokens_csv; do
         tok="$(str_trim "$tok")"
         [[ -z "$tok" ]] && continue
         local rc=0
         verify_single_bot_token_online "$tok" || rc=$?
         if [[ "$rc" -eq 1 ]]; then
-            ui_warn "Telegram API 拒绝了该 Token（可能拼写错误或已吊销）: $(ui_mask_secret "$tok")"
+            ui_warn "$(L "Telegram API 拒绝了该 Token（可能拼写错误或已吊销）" "Telegram API rejected this token (possible typo or revoked)"): $(ui_mask_secret "$tok")"
             rejected=$((rejected + 1))
         elif [[ "$rc" -eq 2 ]]; then
             unreachable=$((unreachable + 1))
@@ -198,15 +197,15 @@ verify_bot_tokens_soft() {
     done
 
     if [[ "$rejected" -gt 0 ]]; then
-        if ui_confirm "检测到 ${rejected} 个 Token 被 Telegram 拒绝，是否重新输入？" "y"; then
+        if ui_confirm "$(L "检测到 ${rejected} 个 Token 被 Telegram 拒绝，是否重新输入？" "${rejected} token(s) rejected by Telegram. Re-enter?")" "y"; then
             return 1
         fi
-        ui_warn "已选择跳过 Token 校验错误并继续。"
+        ui_warn "$(L "已选择跳过 Token 校验错误并继续。" "Skipping token verification error and continuing.")"
         return 0
     fi
 
     if [[ "$unreachable" -gt 0 ]]; then
-        ui_warn "无法连接 api.telegram.org（可能是网络/代理限制），已跳过在线验证，仅保留格式校验。"
+        ui_warn "$(L "无法连接 api.telegram.org（可能是网络/代理限制），已跳过在线验证，仅保留格式校验。" "Cannot reach api.telegram.org (network/proxy restriction); skipped online check, format validated only.")"
     fi
     return 0
 }

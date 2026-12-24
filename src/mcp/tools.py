@@ -62,7 +62,9 @@ class MCPToolContext:
 def _ensure_chat_allowed(ctx: MCPToolContext, chat_id: int) -> None:
     """统一校验目标 chat_id 是否在 MCP 白名单内。"""
     if ctx.allowed_chat_ids is not None and chat_id not in ctx.allowed_chat_ids:
-        raise ToolError(f"无权访问群组 chat_id={chat_id}（不在 MCP_ALLOWED_CHAT_IDS 允许范围内）。")
+        raise ToolError(
+            f"Access denied for chat_id={chat_id} (not in MCP_ALLOWED_CHAT_IDS)."
+        )
 
 
 async def _resolve_chat_in_session(
@@ -73,7 +75,9 @@ async def _resolve_chat_in_session(
     """在已有短只读会话内轻量读取群组元信息（不预加载人设/TTS 关联）。"""
     meta = await ctx.chat_repo.get_chat_metadata(session, chat_id)
     if meta is None:
-        raise ToolError(f"群组 chat_id={chat_id} 不存在，请先调用 list_chats 获取可用群组。")
+        raise ToolError(
+            f"Group chat_id={chat_id} not found. Call list_chats first to inspect available groups."
+        )
     return meta
 
 
@@ -99,7 +103,7 @@ def _validate_optional_iso_range(
         if end_time:
             parse_iso_with_chat_timezone(end_time, timezone_str)
     except ValueError as exc:
-        raise ToolError(f"时间格式错误：{exc}") from exc
+        raise ToolError(f"Invalid timestamp format: {exc}") from exc
 
 
 def _format_chat_summary(entry: dict[str, Any]) -> dict[str, Any]:
@@ -124,19 +128,20 @@ def _register_list_chats(server: MCPServer, ctx: MCPToolContext) -> None:
     @server.tool(
         name="list_chats",
         description=(
-            "获取当前允许访问的所有群组列表，包含 chat_id、群名、时区、群本地当前时间、"
-            "最新消息时间以及近似消息/分块数。调用其他聊天查询工具前请先通过本工具确认 chat_id 与时区。"
+            "List all accessible Telegram groups with chat_id, title, timezone, local current_time, "
+            "latest_message_time, and approximate message/chunk counts. Call this before using other "
+            "per-group query tools to confirm chat_id and timezone."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def list_chats(
         keyword: Annotated[
             str | None,
-            Field(description="可选群名模糊过滤关键字（不区分大小写）"),
+            Field(description="Optional case-insensitive substring filter on group title"),
         ] = None,
         active_only: Annotated[
             bool,
-            Field(description="是否仅返回已激活 (is_active=true) 的群组，默认 false 返回全部允许群组"),
+            Field(description="Return only activated groups (is_active=true); defaults to false"),
         ] = False,
     ) -> dict[str, Any]:
         async with ctx.session_factory() as session:
@@ -154,47 +159,48 @@ def _register_search_chat_history(server: MCPServer, ctx: MCPToolContext) -> Non
     @server.tool(
         name="search_chat_history",
         description=(
-            "按指定群组、时间区间、发言人或关键词检索原始群聊记录。"
-            "支持按时间正/倒序及 message_id 游标分页；时间字符串若未带时区偏移将自动按该群时区解析。"
+            "Search raw group chat messages by chat_id, time range, optional speaker, and keywords. "
+            "Supports ascending/descending ordering and message_id cursor pagination. Timestamps "
+            "without a timezone offset are interpreted in the group's timezone."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def search_chat_history(
         chat_id: Annotated[
             int,
-            Field(description="目标群组 ID（可先通过 list_chats 获取）", ge=_INT64_MIN, le=_INT64_MAX),
+            Field(description="Target group chat_id (obtain via list_chats)", ge=_INT64_MIN, le=_INT64_MAX),
         ],
         start_time: Annotated[
             str,
-            Field(description="起始时间 (ISO-8601，建议带群时区偏移，如 2026-09-17T00:00:00+08:00)"),
+            Field(description="Start timestamp in ISO-8601 (preferably with group offset, e.g. 2026-09-17T00:00:00+08:00)"),
         ],
         end_time: Annotated[
             str,
-            Field(description="截止时间 (ISO-8601，建议带群时区偏移，如 2026-09-17T23:59:59+08:00)"),
+            Field(description="End timestamp in ISO-8601 (preferably with group offset, e.g. 2026-09-17T23:59:59+08:00)"),
         ],
         speaker_name: Annotated[
             str | None,
-            Field(description="发言人的群昵称或用户名（可选，系统会自动通过历史别名表穿透改名）"),
+            Field(description="Optional speaker display name or username (resolves historical name aliases)"),
         ] = None,
         keywords: Annotated[
             str | None,
-            Field(description="搜索关键词或特定名词（可选，忽略大小写子串匹配）"),
+            Field(description="Optional case-insensitive substring keyword filter"),
         ] = None,
         limit: Annotated[
             int,
-            Field(description="返回消息条数，默认 50，范围 1~300", ge=1, le=300),
+            Field(description="Number of messages to return (1–300, default 50)", ge=1, le=300),
         ] = 50,
         order: Annotated[
             Literal["asc", "desc"],
-            Field(description="按时间排序方向：'asc' 从旧到新（默认），'desc' 从新到旧"),
+            Field(description="Sort order by time: 'asc' (oldest first, default) or 'desc' (newest first)"),
         ] = "asc",
         after_message_id: Annotated[
             int | None,
-            Field(description="可选正序分页游标：仅返回 message_id 大于该值的后续消息", ge=1, le=_INT64_MAX),
+            Field(description="Optional forward pagination cursor: return messages with message_id > this value", ge=1, le=_INT64_MAX),
         ] = None,
         before_message_id: Annotated[
             int | None,
-            Field(description="可选倒序分页游标：仅返回 message_id 小于该值的历史消息", ge=1, le=_INT64_MAX),
+            Field(description="Optional backward pagination cursor: return messages with message_id < this value", ge=1, le=_INT64_MAX),
         ] = None,
     ) -> dict[str, Any]:
         _ensure_chat_allowed(ctx, chat_id)
@@ -222,23 +228,23 @@ def _register_search_chat_history(server: MCPServer, ctx: MCPToolContext) -> Non
 def _register_get_message_context(server: MCPServer, ctx: MCPToolContext) -> None:
     @server.tool(
         name="get_message_context",
-        description="以指定的 chat_id 与 message_id 为中心锚点，获取其前后若干条原始群聊上下文。",
+        description="Fetch raw surrounding chat messages before and after a specific anchor message_id in a group.",
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def get_message_context(
-        chat_id: Annotated[int, Field(description="目标群组 ID", ge=_INT64_MIN, le=_INT64_MAX)],
-        message_id: Annotated[int, Field(description="目标中心消息 ID（正整数）", ge=1, le=_INT64_MAX)],
+        chat_id: Annotated[int, Field(description="Target group chat_id", ge=_INT64_MIN, le=_INT64_MAX)],
+        message_id: Annotated[int, Field(description="Anchor message_id (positive integer)", ge=1, le=_INT64_MAX)],
         before_limit: Annotated[
             int | None,
-            Field(description="获取目标消息之前的历史条数（0~50），未传时回退至 limit", ge=0, le=50),
+            Field(description="Number of messages to fetch before the anchor (0–50); defaults to limit", ge=0, le=50),
         ] = None,
         after_limit: Annotated[
             int | None,
-            Field(description="获取目标消息之后的后续条数（0~50），未传时回退至 limit", ge=0, le=50),
+            Field(description="Number of messages to fetch after the anchor (0–50); defaults to limit", ge=0, le=50),
         ] = None,
         limit: Annotated[
             int,
-            Field(description="快捷设置前后获取条数（优先级低于 before_limit / after_limit），默认 5，最大 50", ge=0, le=50),
+            Field(description="Shortcut for before/after count (overridden by before_limit/after_limit; default 5, max 50)", ge=0, le=50),
         ] = 5,
     ) -> dict[str, Any]:
         _ensure_chat_allowed(ctx, chat_id)
@@ -262,35 +268,35 @@ def _register_get_message_context(server: MCPServer, ctx: MCPToolContext) -> Non
 def _register_count_messages_or_events(server: MCPServer, ctx: MCPToolContext) -> None:
     @server.tool(
         name="count_messages_or_events",
-        description="统计指定群组在特定时间段内，涉及一组关键词的发言频次并抽取代表性样本。",
+        description="Count how often a group discussed any of the given keywords within a time range and return representative samples.",
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def count_messages_or_events(
-        chat_id: Annotated[int, Field(description="目标群组 ID", ge=_INT64_MIN, le=_INT64_MAX)],
+        chat_id: Annotated[int, Field(description="Target group chat_id", ge=_INT64_MIN, le=_INT64_MAX)],
         start_time: Annotated[
             str,
-            Field(description="起始时间 (ISO-8601，建议带群时区偏移)"),
+            Field(description="Start timestamp in ISO-8601 (preferably with group timezone offset)"),
         ],
         end_time: Annotated[
             str,
-            Field(description="截止时间 (ISO-8601，建议带群时区偏移)"),
+            Field(description="End timestamp in ISO-8601 (preferably with group timezone offset)"),
         ],
         keywords: Annotated[
             list[str],
             Field(
-                description="同义或相关关键词列表（1~50 项），如 ['吃', '饭', '午餐', '晚餐']",
+                description="List of synonymous or related keywords (1–50 items), e.g. ['lunch', 'dinner', 'food']",
                 min_length=1,
                 max_length=_MAX_COUNT_KEYWORDS,
             ),
         ],
         speaker_name: Annotated[
             str | None,
-            Field(description="发言人昵称或用户名（可选）"),
+            Field(description="Optional speaker display name or username"),
         ] = None,
     ) -> dict[str, Any]:
         clean_keywords = [kw.strip() for kw in keywords if kw and kw.strip()]
         if not clean_keywords:
-            raise ToolError("keywords 必须至少包含一个非空关键词。")
+            raise ToolError("keywords must contain at least one non-empty keyword.")
         _ensure_chat_allowed(ctx, chat_id)
         async with ctx.session_factory() as session:
             resolved_id, title, timezone_str = await _resolve_chat_in_session(ctx, session, chat_id)
@@ -313,33 +319,33 @@ def _register_search_episodic_memory(server: MCPServer, ctx: MCPToolContext) -> 
     @server.tool(
         name="search_episodic_memory",
         description=(
-            "在指定群组的长期会话分块中执行向量与 BM25 混合语义检索（如启用 Rerank 则自动精排）。"
-            "适用于长程话题回顾、方案讨论总结或模糊事件回忆。"
+            "Run hybrid vector + BM25 semantic search over long-term dialogue chunks in a group "
+            "(with optional Rerank). Best for recalling past topics, discussions, decisions, or fuzzy events."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def search_episodic_memory(
-        chat_id: Annotated[int, Field(description="目标群组 ID", ge=_INT64_MIN, le=_INT64_MAX)],
-        query: Annotated[str, Field(description="语义查询提问或核心话题")],
+        chat_id: Annotated[int, Field(description="Target group chat_id", ge=_INT64_MIN, le=_INT64_MAX)],
+        query: Annotated[str, Field(description="Semantic search query or core topic")],
         speaker_name: Annotated[
             str | None,
-            Field(description="特定发言人昵称或用户名（可选）"),
+            Field(description="Optional speaker display name or username"),
         ] = None,
         start_time: Annotated[
             str | None,
-            Field(description="可选起始时间 (ISO-8601)，用于收敛话题时间段"),
+            Field(description="Optional start timestamp in ISO-8601 to narrow the topic window"),
         ] = None,
         end_time: Annotated[
             str | None,
-            Field(description="可选截止时间 (ISO-8601)"),
+            Field(description="Optional end timestamp in ISO-8601"),
         ] = None,
         limit: Annotated[
             int,
-            Field(description="返回分块条数，默认 5，范围 1~10", ge=1, le=10),
+            Field(description="Number of dialogue chunks to return (1–10, default 5)", ge=1, le=10),
         ] = 5,
     ) -> dict[str, Any]:
         if not query.strip():
-            raise ToolError("查询词 query 不能为空。")
+            raise ToolError("query must not be empty.")
         _ensure_chat_allowed(ctx, chat_id)
         async with ctx.session_factory() as session:
             resolved_id, title, timezone_str = await _resolve_chat_in_session(ctx, session, chat_id)

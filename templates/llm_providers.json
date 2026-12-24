@@ -7,7 +7,12 @@
       "protocol": "openai_compat",
       "api_base": "https://api.openai.com/v1",
       "hint": "OpenAI 官方 Chat Completions 接口，模型名直接填 gpt-6-luna / gpt-6.1-terra /  gpt-6.2-sol 等",
-      "example_models": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]
+      "example_models": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"],
+      "i18n": {
+        "en": {
+          "hint": "Official OpenAI Chat Completions API (e.g. gpt-6-luna / gpt-6.1-terra / gpt-6.2-sol)"
+        }
+      }
     },
     {
       "id": "anthropic",
@@ -15,7 +20,12 @@
       "protocol": "anthropic",
       "api_base": "https://api.anthropic.com/v1",
       "hint": "Anthropic 原生 Messages API（自动启用 Prompt Cache），模型名直接填 claude-haiku-5-5 等",
-      "example_models": ["claude-sonnet-5-5", "claude-haiku-5-5"]
+      "example_models": ["claude-sonnet-5-5", "claude-haiku-5-5"],
+      "i18n": {
+        "en": {
+          "hint": "Native Anthropic Messages API (Prompt Cache enabled automatically, e.g. claude-haiku-5-5)"
+        }
+      }
     },
     {
       "id": "gemini",
@@ -23,7 +33,12 @@
       "protocol": "gemini",
       "api_base": "https://generativelanguage.googleapis.com/v1beta",
       "hint": "Google Gemini 原生 generateContent API，模型名直接填 gemini-4-hydrogen / gemini-4-neon 等",
-      "example_models": ["gemini-4-hydrogen", "gemini-4-neon"]
+      "example_models": ["gemini-4-hydrogen", "gemini-4-neon"],
+      "i18n": {
+        "en": {
+          "hint": "Native Google Gemini generateContent API (e.g. gemini-4-hydrogen / gemini-4-neon)"
+        }
+      }
     },
     {
       "id": "deepseek",
@@ -31,7 +46,12 @@
       "protocol": "openai_compat",
       "api_base": "https://api.deepseek.com/v1",
       "hint": "DeepSeek 官方 OpenAI 兼容接口，模型名填 deepseek-flash 或 deepseek-v4-pro",
-      "example_models": ["deepseek-flash", "deepseek-v4-pro"]
+      "example_models": ["deepseek-flash", "deepseek-v4-pro"],
+      "i18n": {
+        "en": {
+          "hint": "Official DeepSeek OpenAI-compatible API (e.g. deepseek-flash or deepseek-v4-pro)"
+        }
+      }
     },
     {
       "id": "openrouter",
@@ -39,7 +59,12 @@
       "protocol": "openai_compat",
       "api_base": "https://openrouter.ai/api/v1",
       "hint": "聚合多家模型，模型名直接填原生 ID（如 anthropic/claude-sonnet-5-5、google/gemini-2.5-flash）",
-      "example_models": ["google/gemini-4-hydrogen", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-4.1-flash"]
+      "example_models": ["google/gemini-4-hydrogen", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-4.1-flash"],
+      "i18n": {
+        "en": {
+          "hint": "Multi-provider aggregator; use native model IDs (e.g. anthropic/claude-sonnet-5-5, google/gemini-2.5-flash)"
+        }
+      }
     },
     {
       "id": "siliconflow",
@@ -47,7 +72,13 @@
       "protocol": "openai_compat",
       "api_base": "https://api.siliconflow.cn/v1",
       "hint": "国内常用开源模型聚合，模型名直接填 deepseek-ai/DeepSeek-V3 等",
-      "example_models": ["deepseek-ai/DeepSeek-V4.1-Flash"]
+      "example_models": ["deepseek-ai/DeepSeek-V4.1-Flash"],
+      "i18n": {
+        "en": {
+          "name": "SiliconFlow",
+          "hint": "Open-weight model aggregator (e.g. deepseek-ai/DeepSeek-V3)"
+        }
+      }
     },
     {
       "id": "dashscope",
@@ -55,7 +86,13 @@
       "protocol": "openai_compat",
       "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
       "hint": "阿里云百炼 OpenAI 兼容模式，模型名填 qwen-plus / qwen-max / qwen-vl-max 等",
-      "example_models": ["qwen-plus", "qwen-max", "qwen-vl-max"]
+      "example_models": ["qwen-plus", "qwen-max", "qwen-vl-max"],
+      "i18n": {
+        "en": {
+          "name": "Alibaba DashScope",
+          "hint": "Alibaba Cloud DashScope OpenAI-compatible mode (e.g. qwen-plus / qwen-max / qwen-vl-max)"
+        }
+      }
     },
     {
       "id": "ollama",
@@ -63,7 +100,13 @@
       "protocol": "openai_compat",
       "api_base": "http://host.docker.internal:11434/v1",
       "hint": "本地 Ollama OpenAI 兼容接口（API Key 可填任意占位符如 ollama）",
-      "example_models": ["qwen3.8:27b"]
+      "example_models": ["qwen3.8:27b"],
+      "i18n": {
+        "en": {
+          "name": "Ollama (Local)",
+          "hint": "Local Ollama OpenAI-compatible endpoint (use any placeholder API Key such as ollama)"
+        }
+      }
     }
   ]
 }

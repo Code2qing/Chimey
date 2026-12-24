@@ -18,7 +18,9 @@ from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.repositories.tts import TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, t
 from src.services.global_config import GlobalConfigStore, global_config_store
+from src.services.global_config_i18n import get_spec_label
 from src.services.global_config_schema import (
     GLOBAL_CONFIG_CATEGORIES,
     GLOBAL_CONFIG_SPECS,
@@ -35,6 +37,7 @@ from .global_config_keyboards import (
     _render_gcfg_edit_text,
     _render_gcfg_root_text,
 )
+from .panel import _refresh_live_bot_commands_safe
 from .providers import _load_llmhub_panel, _refresh_llmhub_panel
 from .tts_hub import _load_ttshub_panel, _refresh_ttshub
 from .utils import _edit_panel, _send_panel_message
@@ -76,22 +79,29 @@ async def _refresh_category_panel(
     store: GlobalConfigStore,
     session_factory: SessionFactory | None = None,
     prefix: str = "",
+    *,
+    locale: str | None = None,
 ) -> None:
+    eff_locale = locale or resolve_admin_locale(callback, config_store=store)
     stats = await _load_retrieval_stats_safe(session_factory, store) if category == "retrieval" else None
-    text = _render_gcfg_category_text(category, store, retrieval_stats=stats)
+    text = _render_gcfg_category_text(category, store, retrieval_stats=stats, locale=eff_locale)
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(
         callback,
         text,
-        _build_gcfg_category_keyboard(category, store),
+        _build_gcfg_category_keyboard(category, store, locale=eff_locale),
         is_html=True,
     )
 
 
-def _build_host_fallback_keyboard(callback_data: str, label: str) -> InlineKeyboardMarkup:
+def _build_host_fallback_keyboard(
+    callback_data: str, label: str, *, locale: str | None = None
+) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=f"🔙 返回{label}", callback_data=callback_data)]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("gcfg.btn.back_parent", locale, label=label), callback_data=callback_data)]
+        ]
     )
 
 
@@ -103,10 +113,11 @@ async def cb_gcfg_root(
 ) -> None:
     """进入「⚙️ 全局配置」首页。"""
     await state.clear()
+    locale = resolve_admin_locale(callback, config_store=config_store)
     await _edit_panel(
         callback,
-        _render_gcfg_root_text(config_store),
-        _build_gcfg_root_keyboard(),
+        _render_gcfg_root_text(config_store, locale=locale),
+        _build_gcfg_root_keyboard(locale=locale),
         is_html=True,
     )
     await callback.answer()
@@ -123,36 +134,41 @@ async def cb_gcfg_category(
 ) -> None:
     """进入全局配置指定分类详情面板（host_direct 分类自动重定向至宿主业务中心）。"""
     await state.clear()
+    locale = resolve_admin_locale(callback, config_store=config_store)
     category = _extract_tail_key(callback.data)
     meta = GLOBAL_CONFIG_CATEGORIES.get(category)
     if meta is None:
-        await callback.answer("未知的配置分类", show_alert=True)
+        await callback.answer(t("gcfg.err.unknown_cat", locale), show_alert=True)
         return
     if meta.host_direct and category == "llm":
         if session_factory is None:
-            await callback.answer("请从「🌐 模型与供应商」中心进入配置", show_alert=True)
+            await callback.answer(t("gcfg.err.open_llmhub", locale), show_alert=True)
             return
         await _refresh_llmhub_panel(
             callback,
             session_factory,
             llm_repository,
             llm_timeout=config_store.get().llm_timeout,
+            locale=locale,
         )
         await callback.answer()
         return
     if meta.host_direct and category == "tts":
         if session_factory is None:
-            await callback.answer("请从「🔊 语音与 TTS」中心进入配置", show_alert=True)
+            await callback.answer(t("gcfg.err.open_ttshub", locale), show_alert=True)
             return
         await _refresh_ttshub(
             callback,
             session_factory,
             tts_repository,
             tts_timeout=config_store.get().tts_timeout,
+            locale=locale,
         )
         await callback.answer()
         return
-    await _refresh_category_panel(callback, category, config_store, session_factory=session_factory)
+    await _refresh_category_panel(
+        callback, category, config_store, session_factory=session_factory, locale=locale
+    )
     await callback.answer()
 
 
@@ -165,14 +181,20 @@ async def cb_gcfg_toggle(
 ) -> None:
     """一键切换布尔型全局配置开关。"""
     await state.clear()
+    locale = resolve_admin_locale(callback, config_store=config_store)
     key = _extract_tail_key(callback.data)
     spec = GLOBAL_CONFIG_SPECS.get(key)
     if spec is None or spec.value_type != "bool":
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("gcfg.err.param", locale), show_alert=True)
         return
     new_val = await config_store.toggle_bool(session_factory, spec.key)
-    await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
-    await callback.answer(f"{spec.label}已{'开启' if new_val else '关闭'}")
+    await _refresh_category_panel(
+        callback, spec.category, config_store, session_factory=session_factory, locale=locale
+    )
+    state_str = t("common.status.on", locale) if new_val else t("common.status.off", locale)
+    await callback.answer(
+        t("gcfg.toast.toggled", locale, label=get_spec_label(spec, locale), state=state_str)
+    )
 
 
 @admin_router.callback_query(F.data.startswith("adm:gc:y:"), SuperAdminFilter())
@@ -187,12 +209,20 @@ async def cb_gcfg_cycle(
     key = _extract_tail_key(callback.data)
     spec = GLOBAL_CONFIG_SPECS.get(key)
     if spec is None or spec.value_type != "choice" or not spec.choices:
-        await callback.answer("参数错误", show_alert=True)
+        locale = resolve_admin_locale(callback, config_store=config_store)
+        await callback.answer(t("gcfg.err.param", locale), show_alert=True)
         return
     next_val = await config_store.cycle_choice(session_factory, spec.key)
-    await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
-    next_disp = _format_scalar_value(spec, next_val, short=True)
-    await callback.answer(f"{spec.label}已切换为：{next_disp}")
+    if spec.key == "default_language":
+        await _refresh_live_bot_commands_safe(getattr(callback, "bot", None))
+    locale = resolve_admin_locale(callback, config_store=config_store)
+    await _refresh_category_panel(
+        callback, spec.category, config_store, session_factory=session_factory, locale=locale
+    )
+    next_disp = _format_scalar_value(spec, next_val, short=True, locale=locale)
+    await callback.answer(
+        t("gcfg.toast.cycled", locale, label=get_spec_label(spec, locale), val=next_disp)
+    )
 
 
 @admin_router.callback_query(F.data.startswith("adm:gc:e:"), SuperAdminFilter())
@@ -202,18 +232,19 @@ async def cb_gcfg_edit_start(
     config_store: GlobalConfigStore = global_config_store,
 ) -> None:
     """进入单个全局配置项的文本输入状态。"""
+    locale = resolve_admin_locale(callback, config_store=config_store)
     key = _extract_tail_key(callback.data)
     spec = GLOBAL_CONFIG_SPECS.get(key)
     if spec is None:
-        await callback.answer("未知的配置项", show_alert=True)
+        await callback.answer(t("gcfg.err.unknown_key", locale), show_alert=True)
         return
     await state.clear()
     await state.set_state(AdminGlobalConfigInputState.waiting_value)
     await state.update_data(global_config_key=spec.key)
     await _edit_panel(
         callback,
-        _render_gcfg_edit_text(spec, config_store),
-        _build_gcfg_edit_keyboard(spec, config_store),
+        _render_gcfg_edit_text(spec, config_store, locale=locale),
+        _build_gcfg_edit_keyboard(spec, config_store, locale=locale),
         is_html=True,
     )
     await callback.answer()
@@ -233,9 +264,14 @@ async def cb_gcfg_reset(
     key = _extract_tail_key(callback.data)
     spec = GLOBAL_CONFIG_SPECS.get(key)
     if spec is None:
-        await callback.answer("未知的配置项", show_alert=True)
+        locale = resolve_admin_locale(callback, config_store=config_store)
+        await callback.answer(t("gcfg.err.unknown_key", locale), show_alert=True)
         return
     await config_store.reset_value(session_factory, spec.key)
+    if spec.key == "default_language":
+        await _refresh_live_bot_commands_safe(getattr(callback, "bot", None))
+    locale = resolve_admin_locale(callback, config_store=config_store)
+    spec_label = get_spec_label(spec, locale)
     meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
     if meta and meta.host_direct and spec.category == "llm":
         try:
@@ -244,13 +280,14 @@ async def cb_gcfg_reset(
                 session_factory,
                 llm_repository,
                 llm_timeout=config_store.get().llm_timeout,
+                locale=locale,
             )
         except Exception as exc:
             logger.warning("恢复 %s 后刷新模型与供应商中心面板失败：%s", spec.key, exc)
             await _edit_panel(
                 callback,
-                f"✅ <b>{html.escape(spec.label)}</b> 已恢复默认值，请点击下方按钮返回。",
-                _build_host_fallback_keyboard("adm:llmhub", "模型与供应商"),
+                t("gcfg.reset.fallback", locale, label=html.escape(spec_label)),
+                _build_host_fallback_keyboard("adm:llmhub", t("gcfg.cat.llm.parent", locale), locale=locale),
                 is_html=True,
             )
     elif meta and meta.host_direct and spec.category == "tts":
@@ -260,18 +297,21 @@ async def cb_gcfg_reset(
                 session_factory,
                 tts_repository,
                 tts_timeout=config_store.get().tts_timeout,
+                locale=locale,
             )
         except Exception as exc:
             logger.warning("恢复 %s 后刷新 TTS 中心面板失败：%s", spec.key, exc)
             await _edit_panel(
                 callback,
-                f"✅ <b>{html.escape(spec.label)}</b> 已恢复默认值，请点击下方按钮返回。",
-                _build_host_fallback_keyboard("adm:ttshub", "语音与 TTS"),
+                t("gcfg.reset.fallback", locale, label=html.escape(spec_label)),
+                _build_host_fallback_keyboard("adm:ttshub", t("gcfg.cat.tts.parent", locale), locale=locale),
                 is_html=True,
             )
     else:
-        await _refresh_category_panel(callback, spec.category, config_store, session_factory=session_factory)
-    await callback.answer(f"{spec.label}已恢复默认值")
+        await _refresh_category_panel(
+            callback, spec.category, config_store, session_factory=session_factory, locale=locale
+        )
+    await callback.answer(t("gcfg.toast.reset", locale, label=spec_label))
 
 
 async def _send_gcfg_saved_feedback(
@@ -282,16 +322,29 @@ async def _send_gcfg_saved_feedback(
     session_factory: SessionFactory,
     llm_repository: LLMRepository = default_llm_repo,
     tts_repository: TTSRepository = default_tts_repo,
+    *,
+    locale: str | None = None,
 ) -> None:
-    disp = html.escape(_format_scalar_value(spec, saved_value, short=False))
-    secret_tip = "（原输入消息已尝试自动撤回）" if spec.is_secret else ""
-    extra_tip = ""
-    if spec.key == "embedding_model" and saved_value:
-        extra_tip = "\n⚠️ 若更换了不同的 Embedding 模型，旧向量空间与新模型不兼容，可点击下方「🧹 清空存量向量」让后台按新模型重算。"
+    eff_locale = locale or resolve_admin_locale(message, config_store=store)
+    spec_label = get_spec_label(spec, eff_locale)
+    disp = html.escape(_format_scalar_value(spec, saved_value, short=False, locale=eff_locale))
+    secret_tip = t("gcfg.saved.secret_tip", eff_locale) if spec.is_secret else ""
+    extra_tip = (
+        t("gcfg.saved.embed_model_tip", eff_locale)
+        if spec.key == "embedding_model" and saved_value
+        else ""
+    )
     await _send_panel_message(
         message.bot,
         message.chat.id,
-        f"✅ <b>{html.escape(spec.label)}</b> 已更新为 <code>{disp}</code>{secret_tip}。{extra_tip}",
+        t(
+            "gcfg.saved.msg",
+            eff_locale,
+            label=html.escape(spec_label),
+            value=disp,
+            secret_tip=secret_tip,
+            extra_tip=extra_tip,
+        ),
         is_html=True,
     )
     meta = GLOBAL_CONFIG_CATEGORIES.get(spec.category)
@@ -301,11 +354,14 @@ async def _send_gcfg_saved_feedback(
                 session_factory,
                 llm_repository,
                 llm_timeout=store.get().llm_timeout,
+                locale=eff_locale,
             )
         except Exception as exc:
             logger.warning("保存 %s 后加载模型与供应商中心面板失败：%s", spec.key, exc)
-            panel_text = "⚠️ 模型与供应商面板刷新失败，请点击下方按钮返回。"
-            panel_kb = _build_host_fallback_keyboard("adm:llmhub", "模型与供应商")
+            panel_text = t("gcfg.saved.llmhub_fail", eff_locale)
+            panel_kb = _build_host_fallback_keyboard(
+                "adm:llmhub", t("gcfg.cat.llm.parent", eff_locale), locale=eff_locale
+            )
         await _send_panel_message(
             message.bot,
             message.chat.id,
@@ -320,11 +376,14 @@ async def _send_gcfg_saved_feedback(
                 session_factory,
                 tts_repository,
                 tts_timeout=store.get().tts_timeout,
+                locale=eff_locale,
             )
         except Exception as exc:
             logger.warning("保存 %s 后加载 TTS 中心面板失败：%s", spec.key, exc)
-            panel_text = "⚠️ 语音与 TTS 面板刷新失败，请点击下方按钮返回。"
-            panel_kb = _build_host_fallback_keyboard("adm:ttshub", "语音与 TTS")
+            panel_text = t("gcfg.saved.ttshub_fail", eff_locale)
+            panel_kb = _build_host_fallback_keyboard(
+                "adm:ttshub", t("gcfg.cat.tts.parent", eff_locale), locale=eff_locale
+            )
         await _send_panel_message(
             message.bot,
             message.chat.id,
@@ -337,8 +396,8 @@ async def _send_gcfg_saved_feedback(
     await _send_panel_message(
         message.bot,
         message.chat.id,
-        _render_gcfg_category_text(spec.category, store, retrieval_stats=stats),
-        reply_markup=_build_gcfg_category_keyboard(spec.category, store),
+        _render_gcfg_category_text(spec.category, store, retrieval_stats=stats, locale=eff_locale),
+        reply_markup=_build_gcfg_category_keyboard(spec.category, store, locale=eff_locale),
         is_html=True,
     )
 
@@ -358,13 +417,14 @@ async def handle_gcfg_value_input(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     """处理超管在私聊中提交的全局配置文本输入（校验、加密落库、刷新内存快照）。"""
+    locale = resolve_admin_locale(message, config_store=config_store)
     data = await state.get_data()
     key = data.get("global_config_key")
     spec = GLOBAL_CONFIG_SPECS.get(key) if isinstance(key, str) else None
     if spec is None:
         await state.clear()
         await safe_send_message(
-            message.bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None
+            message.bot, message.chat.id, t("adm.err.state_expired", locale), parse_mode=None
         )
         return
 
@@ -373,18 +433,21 @@ async def handle_gcfg_value_input(
         await _try_delete_secret_message(message)
 
     try:
-        saved_value = await config_store.set_raw_value(session_factory, spec.key, raw_text)
+        saved_value = await config_store.set_raw_value(
+            session_factory, spec.key, raw_text, locale=locale
+        )
     except GlobalConfigValidationError as exc:
         await safe_send_message(
             message.bot,
             message.chat.id,
-            f"❌ {exc}\n请重新发送，或发送 /cancel 取消。",
+            t("adm.err.retry_or_cancel", locale, error=exc),
             reply_to_message_id=None if spec.is_secret else message.message_id,
             parse_mode=None,
         )
         return
 
     await state.clear()
+    new_locale = resolve_admin_locale(message, config_store=config_store)
     await _send_gcfg_saved_feedback(
         message,
         spec,
@@ -393,4 +456,5 @@ async def handle_gcfg_value_input(
         session_factory=session_factory,
         llm_repository=llm_repository,
         tts_repository=tts_repository,
+        locale=new_locale,
     )

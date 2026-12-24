@@ -10,6 +10,7 @@ from aiogram.enums import ParseMode
 
 from src.bot.commands import setup_bot_commands
 from src.bot.request_middlewares import TelegramFloodRetryMiddleware
+from src.i18n import t
 
 logger = logging.getLogger("chimey.bot.manager")
 
@@ -109,13 +110,13 @@ class BotManager:
         info = self._infos.get(bot_id)
         return info.username if info else ""
 
-    def format_bot_label(self, bot_id: int | None) -> str:
+    def format_bot_label(self, bot_id: int | None, *, locale: str | None = None) -> str:
         """统一格式化群组负责 Bot 的可读展示标签。"""
         if bot_id is None:
-            return "未指定（自动绑定）"
+            return t("adm.bots.label.unassigned", locale)
         info = self._infos.get(bot_id)
         if info is None:
-            return f"已下线 ({bot_id})"
+            return t("adm.bots.label.offline", locale, bot_id=bot_id)
         return f"@{info.username}" if info.username else f"{info.display_name} ({bot_id})"
 
     def is_known_bot(self, user_id: int) -> bool:

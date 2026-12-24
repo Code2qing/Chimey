@@ -116,6 +116,15 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
 _SPEC_LIST: tuple[ConfigSpec, ...] = (
     # 🧩 基础与问答
     ConfigSpec(
+        key="default_language",
+        category="general",
+        label="默认界面语言",
+        value_type="choice",
+        default="auto",
+        choices=("auto", "zh-cn", "en"),
+        hint="控制实例默认界面语言：auto（优先 .env 种子或按客户端自动适配，兜底中文）/ zh-cn（简体中文）/ en（English）；单群可在基础设置中独立覆写",
+    ),
+    ConfigSpec(
         key="inactive_prompt_admin_username",
         category="general",
         label="未激活群联系管理员",

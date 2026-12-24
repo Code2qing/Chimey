@@ -5,9 +5,10 @@ import html
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
+from src.i18n import t
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
 from src.services.global_config import get_global_config
-from src.services.llm import DEFAULT_LLM_PROTOCOL, LLM_PROTOCOL_LABELS
+from src.services.llm import DEFAULT_LLM_PROTOCOL, get_llm_protocol_label
 from src.services.llm_config import LLMConfigError, decrypt_api_key, mask_api_key
 
 from .utils import _build_pagination_row, _paginate_items
@@ -15,11 +16,15 @@ from .utils import _build_pagination_row, _paginate_items
 _MODEL_PICKER_PAGE_SIZE = 8
 
 
-def _format_model_tag(model: LLMModel | None, default_text: str = "未配置") -> str:
+def _format_model_tag(
+    model: LLMModel | None, default_text: str | None = None, *, locale: str | None = None
+) -> str:
     if model is None:
-        return html.escape(default_text)
+        return html.escape(default_text if default_text is not None else t("adm.llm.unconfigured", locale))
     prov_name = (
-        html.escape(model.provider.name) if getattr(model, "provider", None) else "未知供应商"
+        html.escape(model.provider.name)
+        if getattr(model, "provider", None)
+        else t("adm.llm.unknown_provider", locale)
     )
     disp = html.escape(model.display_name or "")
     key = html.escape(model.model_key or "")
@@ -31,31 +36,40 @@ def _render_llmhub_text(
     providers: list[LLMProvider],
     *,
     llm_timeout: float | None = None,
+    locale: str | None = None,
 ) -> str:
     """渲染全局「🌐 模型与供应商管理」首页文本（受控 HTML）。"""
     main_m = global_cfg.main_model if global_cfg else None
     scorer_m = global_cfg.scorer_model if global_cfg else None
     eff_scorer_m = scorer_m or main_m
     vision_m = global_cfg.vision_model if global_cfg else None
-    main_eff = (global_cfg.main_reasoning_effort if global_cfg else None) or "关闭"
-    scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or "关闭"
+    off_str = t("common.status.off", locale)
+    main_eff = (global_cfg.main_reasoning_effort if global_cfg else None) or off_str
+    scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or off_str
     total_models = sum(len(p.models or []) for p in providers)
     gcfg = get_global_config()
     llm_timeout_val = gcfg.llm_timeout if llm_timeout is None else llm_timeout
+    unsupported = t("adm.llm.unsupported_off", locale)
 
-    lines = [
-        "🌐 <b>模型与供应商管理</b>\n",
-        "📌 <b>全局默认角色绑定</b>：",
-        f"- 主问答模型：{_format_model_tag(main_m)}",
-        f"- 主模型思考档位：<code>{html.escape(main_eff) if (main_m and main_m.supports_reasoning) else '不支持/关闭'}</code>",
-        f"- 插话判断模型：{_format_model_tag(scorer_m, '跟随主模型')}",
-        f"- 判断思考档位：<code>{html.escape(scorer_eff) if (eff_scorer_m and eff_scorer_m.supports_reasoning) else '不支持/关闭'}</code>",
-        f"- 对话调用超时：<code>{llm_timeout_val:g}s</code>",
-        f"- 看图模型：{_format_model_tag(vision_m, '自动(主模型支持看图时直连)')}",
-        f"- 看图缩放参数：边长 <code>{gcfg.vision_max_dimension}px</code> ｜ JPEG <code>{gcfg.vision_jpeg_quality}</code> ｜ 超时 <code>{gcfg.vision_timeout:g}s</code>\n",
-        f"🏢 <b>已注册供应商</b>：<code>{len(providers)}</code> 个 ｜ <b>模型总数</b>：<code>{total_models}</code> 个",
-    ]
-    return "\n".join(lines)
+    return t(
+        "adm.llm.hub.body",
+        locale,
+        main_m=_format_model_tag(main_m, locale=locale),
+        main_eff=html.escape(main_eff) if (main_m and main_m.supports_reasoning) else unsupported,
+        scorer_m=_format_model_tag(scorer_m, t("adm.llm.follow_main", locale), locale=locale),
+        scorer_eff=(
+            html.escape(scorer_eff)
+            if (eff_scorer_m and eff_scorer_m.supports_reasoning)
+            else unsupported
+        ),
+        timeout=f"{llm_timeout_val:g}",
+        vision_m=_format_model_tag(vision_m, t("adm.llm.auto_vision", locale), locale=locale),
+        v_dim=gcfg.vision_max_dimension,
+        v_q=gcfg.vision_jpeg_quality,
+        v_to=f"{gcfg.vision_timeout:g}",
+        prov_cnt=len(providers),
+        model_cnt=total_models,
+    )
 
 
 def _build_llmhub_keyboard(
@@ -63,38 +77,27 @@ def _build_llmhub_keyboard(
     providers: list[LLMProvider],
     *,
     llm_timeout: float | None = None,
+    locale: str | None = None,
 ) -> InlineKeyboardMarkup:
     """构建全局「🌐 模型与供应商管理」首页内联键盘"""
     cid = GLOBAL_CONFIG_CHAT_ID
     llm_timeout_val = get_global_config().llm_timeout if llm_timeout is None else llm_timeout
     rows = [
         [
-            InlineKeyboardButton(
-                text="🎯 全局主模型", callback_data=f"adm:llmslot:{cid}:main"
-            ),
-            InlineKeyboardButton(
-                text="🧠 主模型思考档位", callback_data=f"adm:llmeff:{cid}:main"
-            ),
+            InlineKeyboardButton(text=t("adm.llm.btn.global_main", locale), callback_data=f"adm:llmslot:{cid}:main"),
+            InlineKeyboardButton(text=t("adm.llm.btn.main_eff", locale), callback_data=f"adm:llmeff:{cid}:main"),
+        ],
+        [
+            InlineKeyboardButton(text=t("adm.llm.btn.global_scorer", locale), callback_data=f"adm:llmslot:{cid}:scorer"),
+            InlineKeyboardButton(text=t("adm.llm.btn.scorer_eff", locale), callback_data=f"adm:llmeff:{cid}:scorer"),
+        ],
+        [
+            InlineKeyboardButton(text=t("adm.llm.btn.global_vision", locale), callback_data=f"adm:llmslot:{cid}:vision"),
+            InlineKeyboardButton(text=t("adm.llm.btn.vision_cfg", locale), callback_data="adm:gc:c:vision"),
         ],
         [
             InlineKeyboardButton(
-                text="⚡ 全局插话判断模型", callback_data=f"adm:llmslot:{cid}:scorer"
-            ),
-            InlineKeyboardButton(
-                text="🧠 判断思考档位", callback_data=f"adm:llmeff:{cid}:scorer"
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                text="👁️ 全局看图模型", callback_data=f"adm:llmslot:{cid}:vision"
-            ),
-            InlineKeyboardButton(
-                text="🖼️ 看图参数", callback_data="adm:gc:c:vision"
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                text=f"⏱️ 对话超时：{llm_timeout_val:g}s",
+                text=t("adm.llm.btn.timeout", locale, timeout=f"{llm_timeout_val:g}"),
                 callback_data="adm:gc:e:llm_timeout",
             ),
         ],
@@ -104,51 +107,54 @@ def _build_llmhub_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"🏢 {p.name} ({m_count} 个模型)",
+                    text=t("adm.llm.btn.prov_item", locale, name=p.name, count=m_count),
                     callback_data=f"adm:prov:{p.id}",
                 )
             ]
         )
-    rows.append(
-        [InlineKeyboardButton(text="➕ 新增供应商", callback_data="adm:provadd")]
-    )
-    rows.append(
-        [InlineKeyboardButton(text="🔙 返回全局配置", callback_data="adm:gcfg")]
-    )
+    rows.append([InlineKeyboardButton(text=t("adm.llm.btn.add_prov", locale), callback_data="adm:provadd")])
+    rows.append([InlineKeyboardButton(text=t("gcfg.btn.back_gcfg", locale), callback_data="adm:gcfg")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _render_provider_text(provider: LLMProvider) -> str:
+def _render_provider_text(provider: LLMProvider, *, locale: str | None = None) -> str:
     """渲染单个供应商详情页文本（受控 HTML，动态字段严格转义）。"""
     try:
-        key_mask = mask_api_key(decrypt_api_key(provider.api_key_enc))
+        key_mask = mask_api_key(decrypt_api_key(provider.api_key_enc, locale=locale), locale=locale)
     except LLMConfigError:
-        key_mask = "⚠️ 解密失败（请重新设置）"
+        key_mask = t("adm.llm.prov.key_decrypt_fail", locale)
     models = provider.models or []
     proto = getattr(provider, "protocol", DEFAULT_LLM_PROTOCOL) or DEFAULT_LLM_PROTOCOL
-    proto_label = LLM_PROTOCOL_LABELS.get(proto, proto)
+    proto_label = get_llm_protocol_label(proto, locale)
     lines = [
-        f"🏢 <b>供应商：{html.escape(provider.name or '')}</b>\n",
-        f"- <b>接入协议</b>：<code>{html.escape(proto)}</code>（{html.escape(proto_label)}）",
-        f"- <b>API Base</b>：<code>{html.escape(provider.api_base or '')}</code>",
-        f"- <b>API Key</b>：<code>{html.escape(key_mask)}</code>",
-        f"- <b>旗下模型数</b>：<code>{len(models)}</code> 个\n",
+        t(
+            "adm.llm.prov.header",
+            locale,
+            name=html.escape(provider.name or ""),
+            proto=html.escape(proto),
+            proto_label=html.escape(proto_label),
+            api_base=html.escape(provider.api_base or ""),
+            key_mask=html.escape(key_mask),
+            count=len(models),
+        )
     ]
     if models:
-        lines.append("📦 <b>模型列表</b>（点击下方模型按钮可配置能力与 Credits 单价）：")
+        lines.append(t("adm.llm.prov.models_title", locale))
         for m in models:
-            v_tag = "👁️多模态" if m.supports_vision else "纯文本"
-            r_tag = "🧠可思考" if m.supports_reasoning else "普通"
+            v_tag = t("adm.llm.tag.vision", locale) if m.supports_vision else t("adm.llm.tag.text_only", locale)
+            r_tag = t("adm.llm.tag.reasoning", locale) if m.supports_reasoning else t("adm.llm.tag.normal", locale)
             lines.append(
                 f"• <b>{html.escape(m.display_name or '')}</b> "
                 f"(<code>{html.escape(m.model_key or '')}</code>) [{v_tag} | {r_tag}]"
             )
     else:
-        lines.append("📦 暂无模型，请点击下方「➕ 新增模型」添加。")
+        lines.append(t("adm.llm.prov.models_empty", locale))
     return "\n".join(lines)
 
 
-def _build_provider_keyboard(provider: LLMProvider) -> InlineKeyboardMarkup:
+def _build_provider_keyboard(
+    provider: LLMProvider, *, locale: str | None = None
+) -> InlineKeyboardMarkup:
     """构建单个供应商详情页键盘"""
     pid = provider.id
     rows = []
@@ -165,84 +171,73 @@ def _build_provider_keyboard(provider: LLMProvider) -> InlineKeyboardMarkup:
     rows.extend(
         [
             [
-                InlineKeyboardButton(
-                    text="📡 拉取模型列表", callback_data=f"adm:provmodels:{pid}:0"
-                ),
-                InlineKeyboardButton(
-                    text="➕ 手动新增模型", callback_data=f"adm:mdladd:{pid}"
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.fetch_models", locale), callback_data=f"adm:provmodels:{pid}:0"),
+                InlineKeyboardButton(text=t("adm.llm.btn.manual_add_model", locale), callback_data=f"adm:mdladd:{pid}"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🔄 切换协议",
-                    callback_data=f"adm:provproto:{pid}",
-                ),
-                InlineKeyboardButton(
-                    text="✏️ 修改名称",
-                    callback_data=f"adm:provedit:{pid}:edit_provider_name",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.cycle_proto", locale), callback_data=f"adm:provproto:{pid}"),
+                InlineKeyboardButton(text=t("adm.llm.btn.edit_name", locale), callback_data=f"adm:provedit:{pid}:edit_provider_name"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🌐 修改 Base",
-                    callback_data=f"adm:provedit:{pid}:edit_provider_base",
-                ),
-                InlineKeyboardButton(
-                    text="🔑 更换 API Key",
-                    callback_data=f"adm:provedit:{pid}:edit_provider_key",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.edit_base", locale), callback_data=f"adm:provedit:{pid}:edit_provider_base"),
+                InlineKeyboardButton(text=t("adm.llm.btn.edit_key", locale), callback_data=f"adm:provedit:{pid}:edit_provider_key"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🗑️ 删除供应商", callback_data=f"adm:provdel:{pid}"
-                ),
-                InlineKeyboardButton(
-                    text="🔙 返回模型与供应商", callback_data="adm:llmhub"
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.del_prov", locale), callback_data=f"adm:provdel:{pid}"),
+                InlineKeyboardButton(text=t("adm.llm.btn.back_hub", locale), callback_data="adm:llmhub"),
             ],
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _render_model_text(model: LLMModel) -> str:
+def _render_model_text(model: LLMModel, *, locale: str | None = None) -> str:
     """渲染单个模型详情与定价配置文本（受控 HTML，动态字段严格转义）。"""
-    prov_name = html.escape(model.provider.name) if model.provider else "未知"
-    v_str = "🟢 支持（可直连看图）" if model.supports_vision else "🔴 不支持"
-    r_str = "🟢 支持（可选 low/medium/high）" if model.supports_reasoning else "🔴 不支持"
+    prov_name = html.escape(model.provider.name) if model.provider else t("adm.llm.unknown", locale)
+    v_str = t("adm.llm.model.vision_on", locale) if model.supports_vision else t("adm.llm.model.vision_off", locale)
+    r_str = t("adm.llm.model.reason_on", locale) if model.supports_reasoning else t("adm.llm.model.reason_off", locale)
     in_p = format_limit_amount(model.input_price_per_m)
     cache_p = (
         format_limit_amount(model.cached_input_price_per_m)
         if model.cached_input_price_per_m is not None
-        else f"同常规输入 ({in_p})"
+        else t("adm.llm.model.same_as_input", locale, price=in_p)
     )
     out_p = format_limit_amount(model.output_price_per_m)
-    return (
-        f"🤖 <b>模型详情：{html.escape(model.display_name or '')}</b>\n\n"
-        f"- <b>所属供应商</b>：<code>{prov_name}</code>\n"
-        f"- <b>模型 ID</b>：<code>{html.escape(model.model_key or '')}</code>\n"
-        f"- <b>多模态看图</b>：{v_str}\n"
-        f"- <b>思考档位调节</b>：{r_str}\n\n"
-        "💰 <b>Token Credits 单价（每百万 Tokens）</b>：\n"
-        f"- <b>常规输入价</b>：<code>{in_p}</code> Credits / 1M\n"
-        f"- <b>缓存命中输入价</b>：<code>{cache_p}</code> Credits / 1M\n"
-        f"- <b>输出单价</b>：<code>{out_p}</code> Credits / 1M"
+    return t(
+        "adm.llm.model.detail",
+        locale,
+        name=html.escape(model.display_name or ""),
+        prov=prov_name,
+        key=html.escape(model.model_key or ""),
+        vision=v_str,
+        reasoning=r_str,
+        in_p=in_p,
+        cache_p=cache_p,
+        out_p=out_p,
     )
 
 
 def _build_model_keyboard(
-    model: LLMModel, *, show_set_global_main: bool = False
+    model: LLMModel, *, show_set_global_main: bool = False, locale: str | None = None
 ) -> InlineKeyboardMarkup:
     """构建单个模型配置与测试内联键盘"""
     mid = model.id
-    v_btn = f"👁️ 多模态：{'🟢支持' if model.supports_vision else '🔴不支持'}"
-    r_btn = f"🧠 思考档位：{'🟢支持' if model.supports_reasoning else '🔴不支持'}"
+    v_btn = t(
+        "adm.llm.btn.toggle_vision",
+        locale,
+        state=t("adm.llm.state.supported", locale) if model.supports_vision else t("adm.llm.state.unsupported", locale),
+    )
+    r_btn = t(
+        "adm.llm.btn.toggle_reason",
+        locale,
+        state=t("adm.llm.state.supported", locale) if model.supports_reasoning else t("adm.llm.state.unsupported", locale),
+    )
     rows: list[list[InlineKeyboardButton]] = []
     if show_set_global_main:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🎯 设为全局默认主模型",
+                    text=t("adm.llm.btn.set_global_main", locale),
                     callback_data=f"adm:llmbind:{GLOBAL_CONFIG_CHAT_ID}:main:{mid}",
                 )
             ]
@@ -250,50 +245,24 @@ def _build_model_keyboard(
     rows.extend(
         [
             [
-                InlineKeyboardButton(
-                    text=v_btn, callback_data=f"adm:mdltog:{mid}:vision"
-                ),
-                InlineKeyboardButton(
-                    text=r_btn, callback_data=f"adm:mdltog:{mid}:reasoning"
-                ),
+                InlineKeyboardButton(text=v_btn, callback_data=f"adm:mdltog:{mid}:vision"),
+                InlineKeyboardButton(text=r_btn, callback_data=f"adm:mdltog:{mid}:reasoning"),
             ],
             [
-                InlineKeyboardButton(
-                    text="💰 设置输入价",
-                    callback_data=f"adm:mdledit:{mid}:edit_model_input_price",
-                ),
-                InlineKeyboardButton(
-                    text="💰 设置缓存价",
-                    callback_data=f"adm:mdledit:{mid}:edit_model_cache_price",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.set_in_price", locale), callback_data=f"adm:mdledit:{mid}:edit_model_input_price"),
+                InlineKeyboardButton(text=t("adm.llm.btn.set_cache_price", locale), callback_data=f"adm:mdledit:{mid}:edit_model_cache_price"),
             ],
             [
-                InlineKeyboardButton(
-                    text="💰 设置输出价",
-                    callback_data=f"adm:mdledit:{mid}:edit_model_output_price",
-                ),
-                InlineKeyboardButton(
-                    text="✏️ 修改显示名",
-                    callback_data=f"adm:mdledit:{mid}:edit_model_name",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.set_out_price", locale), callback_data=f"adm:mdledit:{mid}:edit_model_output_price"),
+                InlineKeyboardButton(text=t("adm.llm.btn.edit_disp_name", locale), callback_data=f"adm:mdledit:{mid}:edit_model_name"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🔧 修改模型 ID",
-                    callback_data=f"adm:mdledit:{mid}:edit_model_key",
-                ),
-                InlineKeyboardButton(
-                    text="🔌 连通性测试", callback_data=f"adm:mdltest:{mid}"
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.edit_model_key", locale), callback_data=f"adm:mdledit:{mid}:edit_model_key"),
+                InlineKeyboardButton(text=t("adm.llm.btn.test_conn", locale), callback_data=f"adm:mdltest:{mid}"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🗑️ 删除模型", callback_data=f"adm:mdldel:{mid}"
-                ),
-                InlineKeyboardButton(
-                    text="🔙 返回供应商",
-                    callback_data=f"adm:prov:{model.provider_id}",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.btn.del_model", locale), callback_data=f"adm:mdldel:{mid}"),
+                InlineKeyboardButton(text=t("adm.llm.btn.back_prov", locale), callback_data=f"adm:prov:{model.provider_id}"),
             ],
         ]
     )
@@ -305,6 +274,8 @@ def _render_chat_llm_binding_text(
     chat_id: int,
     chat_cfg: ChatLLMConfig | None,
     global_cfg: ChatLLMConfig | None,
+    *,
+    locale: str | None = None,
 ) -> str:
     """渲染单群「🤖 LLM 配置」角色槽位绑定面板文本（受控 HTML）。"""
     c_main = chat_cfg.main_model if chat_cfg else None
@@ -315,73 +286,67 @@ def _render_chat_llm_binding_text(
     g_vision = global_cfg.vision_model if global_cfg else None
 
     main_str = (
-        f"🎯 本群指定 {_format_model_tag(c_main)}"
+        t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_main, locale=locale))
         if c_main
-        else f"🌐 跟随全局 ({_format_model_tag(g_main, '未配置')})"
+        else t("adm.llm.chat.global_prefix", locale, tag=_format_model_tag(g_main, locale=locale))
     )
     scorer_str = (
-        f"🎯 本群指定 {_format_model_tag(c_scorer)}"
+        t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_scorer, locale=locale))
         if c_scorer
-        else f"🌐 跟随全局 ({_format_model_tag(g_scorer, '跟随主模型')})"
+        else t(
+            "adm.llm.chat.global_prefix",
+            locale,
+            tag=_format_model_tag(g_scorer, t("adm.llm.follow_main", locale), locale=locale),
+        )
     )
     vision_str = (
-        f"🎯 本群指定 {_format_model_tag(c_vision)}"
+        t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_vision, locale=locale))
         if c_vision
-        else f"🌐 跟随全局 ({_format_model_tag(g_vision, '自动')})"
+        else t(
+            "adm.llm.chat.global_prefix",
+            locale,
+            tag=_format_model_tag(g_vision, t("adm.llm.auto_short", locale), locale=locale),
+        )
     )
-    eff_main = html.escape((chat_cfg.main_reasoning_effort if chat_cfg else None) or "默认/关闭")
-    eff_scorer = html.escape((chat_cfg.scorer_reasoning_effort if chat_cfg else None) or "默认/关闭")
+    default_off = t("adm.llm.default_off", locale)
+    eff_main = html.escape((chat_cfg.main_reasoning_effort if chat_cfg else None) or default_off)
+    eff_scorer = html.escape((chat_cfg.scorer_reasoning_effort if chat_cfg else None) or default_off)
 
-    return (
-        "🤖 <b>按群 LLM 角色配置</b>\n"
-        f"<b>{html.escape(chat_title or '未知群组')}</b> (<code>{chat_id}</code>)\n\n"
-        f"- <b>主问答模型</b>：{main_str}\n"
-        f"- <b>主模型思考档位</b>：<code>{eff_main}</code>\n"
-        f"- <b>插话判断模型</b>：{scorer_str}\n"
-        f"- <b>判断思考档位</b>：<code>{eff_scorer}</code>\n"
-        f"- <b>看图模型</b>：{vision_str}\n\n"
-        "💡 点击下方按钮可直接从已注册的模型池中点选切换。"
+    return t(
+        "adm.llm.chat.body",
+        locale,
+        title=html.escape(chat_title or t("common.unknown_group", locale)),
+        chat_id=chat_id,
+        main=main_str,
+        eff_main=eff_main,
+        scorer=scorer_str,
+        eff_scorer=eff_scorer,
+        vision=vision_str,
     )
 
 
-def _build_chat_llm_binding_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+def _build_chat_llm_binding_keyboard(
+    chat_id: int, *, locale: str | None = None
+) -> InlineKeyboardMarkup:
     """构建单群「🤖 LLM 配置」角色槽位绑定面板内联键盘"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(
-                    text="🤖 选择主模型", callback_data=f"adm:llmslot:{chat_id}:main"
-                ),
-                InlineKeyboardButton(
-                    text="🧠 主模型思考档位", callback_data=f"adm:llmeff:{chat_id}:main"
-                ),
+                InlineKeyboardButton(text=t("adm.llm.chat.btn.pick_main", locale), callback_data=f"adm:llmslot:{chat_id}:main"),
+                InlineKeyboardButton(text=t("adm.llm.btn.main_eff", locale), callback_data=f"adm:llmeff:{chat_id}:main"),
             ],
             [
-                InlineKeyboardButton(
-                    text="⚡ 选择插话判断模型",
-                    callback_data=f"adm:llmslot:{chat_id}:scorer",
-                ),
-                InlineKeyboardButton(
-                    text="🧠 判断思考档位",
-                    callback_data=f"adm:llmeff:{chat_id}:scorer",
-                ),
+                InlineKeyboardButton(text=t("adm.llm.chat.btn.pick_scorer", locale), callback_data=f"adm:llmslot:{chat_id}:scorer"),
+                InlineKeyboardButton(text=t("adm.llm.btn.scorer_eff", locale), callback_data=f"adm:llmeff:{chat_id}:scorer"),
             ],
             [
-                InlineKeyboardButton(
-                    text="👁️ 选择看图模型",
-                    callback_data=f"adm:llmslot:{chat_id}:vision",
-                )
+                InlineKeyboardButton(text=t("adm.llm.chat.btn.pick_vision", locale), callback_data=f"adm:llmslot:{chat_id}:vision"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🧹 全部恢复跟随全局默认",
-                    callback_data=f"adm:llmreset:{chat_id}",
-                )
+                InlineKeyboardButton(text=t("adm.llm.chat.btn.reset_all", locale), callback_data=f"adm:llmreset:{chat_id}"),
             ],
             [
-                InlineKeyboardButton(
-                    text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}"
-                )
+                InlineKeyboardButton(text=t("adm.btn.back_chat", locale), callback_data=f"adm:menu:{chat_id}"),
             ],
         ]
     )
@@ -393,6 +358,8 @@ def _build_slot_model_picker_keyboard(
     models: list[LLMModel],
     current_model_id: int | None,
     page: int = 0,
+    *,
+    locale: str | None = None,
 ) -> InlineKeyboardMarkup:
     """构建某角色槽位的模型点选键盘（超过 8 个模型时自动分页）。"""
     page_models, cur_page, total_pages = _paginate_items(
@@ -400,7 +367,7 @@ def _build_slot_model_picker_keyboard(
     )
     rows = []
     for m in page_models:
-        prov = m.provider.name if m.provider else "未知"
+        prov = m.provider.name if m.provider else t("adm.llm.unknown", locale)
         check = "✅ " if m.id == current_model_id else ""
         v_icon = "👁️" if m.supports_vision else ""
         rows.append(
@@ -412,20 +379,19 @@ def _build_slot_model_picker_keyboard(
             ]
         )
     nav_row = _build_pagination_row(
-        cur_page, total_pages, f"adm:llmslot:{chat_id}:{slot}"
+        cur_page, total_pages, f"adm:llmslot:{chat_id}:{slot}", locale=locale
     )
     if nav_row:
         rows.append(nav_row)
     if chat_id != GLOBAL_CONFIG_CHAT_ID or slot != "main":
-        clear_label = "🌐 跟随全局默认" if chat_id != GLOBAL_CONFIG_CHAT_ID else "🧹 清除绑定（跟随默认）"
+        clear_label = (
+            t("adm.llm.picker.follow_global", locale)
+            if chat_id != GLOBAL_CONFIG_CHAT_ID
+            else t("adm.llm.picker.clear_binding", locale)
+        )
         rows.append(
-            [
-                InlineKeyboardButton(
-                    text=clear_label,
-                    callback_data=f"adm:llmbind:{chat_id}:{slot}:0",
-                )
-            ]
+            [InlineKeyboardButton(text=clear_label, callback_data=f"adm:llmbind:{chat_id}:{slot}:0")]
         )
     back_cb = "adm:llmhub" if chat_id == GLOBAL_CONFIG_CHAT_ID else f"adm:llmmenu:{chat_id}"
-    rows.append([InlineKeyboardButton(text="🔙 返回", callback_data=back_cb)])
+    rows.append([InlineKeyboardButton(text=t("common.btn.back", locale), callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)

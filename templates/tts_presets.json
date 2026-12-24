@@ -8,6 +8,11 @@
       "api_base": "https://api.fish.audio/compat/v1",
       "extra_headers": {},
       "hint": "支持 Fish Audio S3 Pro 及免费开发者档（s3-pro-free），支持自然语言情绪标签控制",
+      "i18n": {
+        "en": {
+          "hint": "Supports Fish Audio S3 Pro and free developer tier (s3-pro-free) with natural-language emotion control"
+        }
+      },
       "voices": [
         {
           "display_name": "温柔女声 (S3 免费档)",
@@ -16,7 +21,12 @@
           "emotion_syntax": "fish_s3",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 0.0
+          "price_per_m_bytes": 0.0,
+          "i18n": {
+            "en": {
+              "display_name": "Warm Female (S3 Free Tier)"
+            }
+          }
         },
         {
           "display_name": "元气少女 (S3 免费档)",
@@ -25,7 +35,12 @@
           "emotion_syntax": "fish_s3",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 0.0
+          "price_per_m_bytes": 0.0,
+          "i18n": {
+            "en": {
+              "display_name": "Energetic Girl (S3 Free Tier)"
+            }
+          }
         },
         {
           "display_name": "标准高清 (S3 Pro 付费档)",
@@ -34,7 +49,12 @@
           "emotion_syntax": "fish_s3",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 15000.0
+          "price_per_m_bytes": 15000.0,
+          "i18n": {
+            "en": {
+              "display_name": "Standard HD (S3 Pro Paid)"
+            }
+          }
         }
       ]
     },
@@ -45,6 +65,11 @@
       "api_base": "https://api.openai.com/v1",
       "extra_headers": {},
       "hint": "OpenAI 官方及标准兼容 /audio/speech 接口（内置 nova / alloy / onyx 等音色）",
+      "i18n": {
+        "en": {
+          "hint": "Official OpenAI & standard /audio/speech compatible endpoint (built-in nova / alloy / onyx voices)"
+        }
+      },
       "voices": [
         {
           "display_name": "Nova 温柔女声",
@@ -53,7 +78,12 @@
           "emotion_syntax": "none",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 15000.0
+          "price_per_m_bytes": 15000.0,
+          "i18n": {
+            "en": {
+              "display_name": "Nova (Warm Female)"
+            }
+          }
         },
         {
           "display_name": "Alloy 中性自然",
@@ -62,7 +92,12 @@
           "emotion_syntax": "none",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 15000.0
+          "price_per_m_bytes": 15000.0,
+          "i18n": {
+            "en": {
+              "display_name": "Alloy (Neutral Natural)"
+            }
+          }
         },
         {
           "display_name": "Onyx 沉稳男声",
@@ -71,7 +106,12 @@
           "emotion_syntax": "none",
           "speed": 1.0,
           "response_format": "opus",
-          "price_per_m_bytes": 15000.0
+          "price_per_m_bytes": 15000.0,
+          "i18n": {
+            "en": {
+              "display_name": "Onyx (Deep Male)"
+            }
+          }
         }
       ]
     }

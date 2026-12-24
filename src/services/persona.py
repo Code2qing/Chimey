@@ -7,6 +7,8 @@ from typing import Any, Literal
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import InstanceState
 
+from src.i18n import t
+
 logger = logging.getLogger("chimey.persona")
 
 PERSONA_NAME_MAX_LEN = 64
@@ -101,52 +103,60 @@ def truncate_label(text: str, max_len: int = PERSONA_BTN_NAME_MAX_LEN) -> str:
     return f"{text[: max_len - 1]}…"
 
 
-def format_persona_summary_label(chat: Any) -> str:
+def format_persona_summary_label(chat: Any, locale: str | None = None) -> str:
     """格式化群组设置面板中的人设摘要标签。"""
     state = resolve_chat_persona(chat)
     if state.mode == "custom":
-        return "已自定义"
+        return t("persona.summary.custom", locale)
     if state.mode == "preset" and state.preset_name:
-        return f"预设：{state.preset_name}"
-    return "默认"
+        return t("persona.summary.preset", locale, name=state.preset_name)
+    return t("persona.summary.default", locale)
 
 
-def format_prompt_preview(prompt: str, max_len: int = PERSONA_PROMPT_PREVIEW_LEN) -> str:
+def format_prompt_preview(
+    prompt: str, max_len: int = PERSONA_PROMPT_PREVIEW_LEN, locale: str | None = None
+) -> str:
     """格式化提示词预览文本，超长时附带总字数提示。"""
     raw = prompt.strip()
     if len(raw) <= max_len:
         return raw
-    return f"{raw[:max_len]}…（共 {len(raw)} 字）"
+    return t("persona.preview_truncated", locale, head=raw[:max_len], total=len(raw))
 
 
-def validate_persona_name(raw: str | None) -> str:
+def validate_persona_name(raw: str | None, locale: str | None = None) -> str:
     """校验预设人设名称（单行非空，不超过 64 字符）。"""
     text = (raw or "").strip()
     if not text:
-        raise PersonaValidationError("预设名称不能为空。")
+        raise PersonaValidationError(t("persona.err.name_empty", locale))
     if "\n" in text or "\r" in text:
-        raise PersonaValidationError("预设名称必须为单行文本，不能包含换行。")
+        raise PersonaValidationError(t("persona.err.name_multiline", locale))
     if len(text) > PERSONA_NAME_MAX_LEN:
-        raise PersonaValidationError(f"预设名称不能超过 {PERSONA_NAME_MAX_LEN} 个字符。")
+        raise PersonaValidationError(
+            t("persona.err.name_too_long", locale, max_len=PERSONA_NAME_MAX_LEN)
+        )
     return text
 
 
-def validate_persona_description(raw: str | None) -> str | None:
+def validate_persona_description(raw: str | None, locale: str | None = None) -> str | None:
     """校验预设人设对外简介（允许为空，非空时单行且不超过 256 字符）。"""
     text = (raw or "").strip()
-    if not text or text in ("无", "-"):
+    if not text or text in ("无", "-", "none", "None"):
         return None
     normalized = " ".join(text.splitlines()).strip()
     if len(normalized) > PERSONA_DESC_MAX_LEN:
-        raise PersonaValidationError(f"预设简介不能超过 {PERSONA_DESC_MAX_LEN} 个字符。")
+        raise PersonaValidationError(
+            t("persona.err.desc_too_long", locale, max_len=PERSONA_DESC_MAX_LEN)
+        )
     return normalized
 
 
-def validate_persona_prompt(raw: str | None) -> str:
+def validate_persona_prompt(raw: str | None, locale: str | None = None) -> str:
     """校验预设人设提示词正文（非空，支持多行，不超过 4000 字符）。"""
     text = (raw or "").strip()
     if not text:
-        raise PersonaValidationError("人设提示词不能为空。")
+        raise PersonaValidationError(t("persona.err.prompt_empty", locale))
     if len(text) > PERSONA_PROMPT_MAX_LEN:
-        raise PersonaValidationError(f"人设提示词不能超过 {PERSONA_PROMPT_MAX_LEN} 个字符。")
+        raise PersonaValidationError(
+            t("persona.err.prompt_too_long", locale, max_len=PERSONA_PROMPT_MAX_LEN)
+        )
     return text
