@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from src.bot.utils.sender import _is_reply_target_missing, markdown_to_telegram_html
 from src.db.repositories import ChatRepository
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, t
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _MAX_PANEL_SEND_ATTEMPTS = 3
@@ -129,14 +130,20 @@ async def _edit_panel(
 
 
 def _build_confirm_keyboard(
-    confirm_text: str, confirm_cb: str, cancel_cb: str
+    confirm_text: str,
+    confirm_cb: str,
+    cancel_cb: str,
+    *,
+    locale: str | None = None,
 ) -> InlineKeyboardMarkup:
     """构造通用二次确认内联键盘。"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text=confirm_text, callback_data=confirm_cb),
-                InlineKeyboardButton(text="🔙 取消返回", callback_data=cancel_cb),
+                InlineKeyboardButton(
+                    text=t("common.btn.cancel_back", locale), callback_data=cancel_cb
+                ),
             ]
         ]
     )
@@ -147,12 +154,17 @@ async def _get_chat_or_alert(
     session_factory: SessionFactory,
     chat_id: int,
     repo: ChatRepository,
+    *,
+    locale: str | None = None,
 ):
     """短只读事务获取群组记录；不存在时在连接释放后弹提示并返回 None。"""
     async with session_factory() as session:
         chat = await repo.get_chat(session, chat_id)
     if not chat:
-        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+        eff_locale = locale or resolve_admin_locale(callback)
+        await callback.answer(
+            t("common.alert.chat_not_found", eff_locale, chat_id=chat_id), show_alert=True
+        )
         return None
     return chat
 
@@ -180,6 +192,7 @@ def _build_pagination_row(
     cb_prefix: str,
     *,
     noop_cb: str = "adm:noop",
+    locale: str | None = None,
 ) -> list[InlineKeyboardButton]:
     """构建通用分页导航行；仅 1 页时返回空列表。"""
     if total_pages <= 1:
@@ -187,13 +200,19 @@ def _build_pagination_row(
     row: list[InlineKeyboardButton] = []
     if cur_page > 0:
         row.append(
-            InlineKeyboardButton(text="⬅️ 上一页", callback_data=f"{cb_prefix}:{cur_page - 1}")
+            InlineKeyboardButton(
+                text=t("common.btn.prev_page", locale),
+                callback_data=f"{cb_prefix}:{cur_page - 1}",
+            )
         )
     row.append(
         InlineKeyboardButton(text=f"{cur_page + 1} / {total_pages}", callback_data=noop_cb)
     )
     if cur_page + 1 < total_pages:
         row.append(
-            InlineKeyboardButton(text="➡️ 下一页", callback_data=f"{cb_prefix}:{cur_page + 1}")
+            InlineKeyboardButton(
+                text=t("common.btn.next_page", locale),
+                callback_data=f"{cb_prefix}:{cur_page + 1}",
+            )
         )
     return row

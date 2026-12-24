@@ -3,6 +3,7 @@
 import re
 from typing import Literal
 
+from src.i18n import t
 from src.services.tts.types import ResolvedTTSConfig, TTSTriggerDecision
 
 # 匹配完整 <tts ...>...</tts> 块（兼容额外属性），再由 _MODE_ATTR_RE 提取 mode
@@ -35,32 +36,36 @@ _WHITESPACE_RE = re.compile(r"\s+")
 def build_tts_prompt_section(tts_cfg: ResolvedTTSConfig) -> str:
     """根据群组生效的 TTS 能力与双阈值构造注入主 Agent 的系统提示词片段。"""
     auto_rule = (
-        f"- 短文本自动语音：当你的回答本身是简短、自然、适合口语朗读的日常交流或短评（纯口语正文不超过 {tts_cfg.auto_max_chars} 字，且不含代码块、长清单、网址链接）时，在回复末尾附加 `<tts mode=\"auto\">...</tts>`。"
+        f"- Automatic short-text voice: When your reply is brief, conversational, and natural to speak aloud "
+        f"(spoken text <= {tts_cfg.auto_max_chars} chars, without code blocks, long lists, or URLs), "
+        f'append `<tts mode="auto">...</tts>` at the end of your reply.'
         if tts_cfg.auto_max_chars > 0
-        else "- 短文本自动语音：本群当前未开启自动短文本语音，请仅在用户明确要求语音时才输出 `<tts>` 块。"
+        else "- Automatic short-text voice: Disabled for this group. Output `<tts>` ONLY when the user explicitly asks for voice."
     )
     if tts_cfg.emotion_syntax == "fish_s3":
         emotion_rule = (
-            "- 情绪与语气控制（自然语言指令）：在 `<tts>` 内部，可用英文或中文方括号 `[自然语言描述]` 指挥语调、情绪与呼吸感"
-            "（例如 `[gentle, warm tone]`、`[playful, chuckling softly]`、`[sighs lightly]`、`[excited]`），"
-            "并可对局部词语使用成对标签 `<whisper>...</whisper>`、`<soft>...</soft>`、`<emphasis>...</emphasis>`、`<slow>...</slow>`、`<fast>...</fast>`。"
-            "情绪控制应贴合当前群人设与语境，自然克制，切忌逐词堆砌。"
+            "- Emotion & prosody control (natural-language cues): Inside `<tts>`, you may use bracketed natural-language cues "
+            "like `[gentle, warm tone]`, `[playful, chuckling softly]`, `[sighs lightly]`, or `[excited]`, "
+            "plus scoped tags `<whisper>...</whisper>`, `<soft>...</soft>`, `<emphasis>...</emphasis>`, `<slow>...</slow>`, and `<fast>...</fast>`. "
+            "Keep cues natural, restrained, and aligned with the group persona — never spam tags on every word."
         )
     else:
         emotion_rule = (
-            "- 语音稿格式：当前语音引擎不支持内联情绪标记，`<tts>` 内部请仅写自然流畅的纯口语文本，严禁添加任何 `[...]` 或 `<whisper>` 等控制标签。"
+            "- Spoken script format: The active TTS engine does not support inline emotion markers. "
+            "Write clean, natural spoken text inside `<tts>` with NO `[...]` cues or `<whisper>` tags."
         )
 
     return (
-        "\n【语音生成（TTS）输出规范】：\n"
-        "本群已启用语音回复功能。请严格遵循以下展示正文与语音稿分离规则：\n"
-        "1. 【正文 100% 干净】：你的正常文字回复严禁混入任何 `[happy]`、`[whispers]`、`<whisper>` 等情绪控制标签，也不要提及 `<tts>` 标签的存在。\n"
-        "2. 【何时附加 `<tts>` 尾块】：\n"
+        "\n[Voice Synthesis (TTS) Output Specification]:\n"
+        "Voice replies are enabled in this group. Strictly separate the visible text reply from the spoken TTS script:\n"
+        "1. [100% Clean Visible Text]: NEVER include emotion markers like `[happy]`, `[whispers]`, or `<whisper>` in your visible text reply, and never mention the `<tts>` tag itself.\n"
+        "2. [When to Append `<tts>`]:\n"
         f"{auto_rule}\n"
-        f"- 主动要求语音：当用户明确要求你发语音、念出来、用某种语气说话或朗读内容时，在回复最末尾附加 `<tts mode=\"explicit\">...</tts>`（实际朗读字数上限 {tts_cfg.explicit_max_chars} 字；若用户要求朗读的内容本身超长，请保持正文完整，并在 `<tts mode=\"explicit\">` 中按实际待朗读正文输出以便系统统一校验与提示）。\n"
-        "- 不触发场景：普通长文本解答、群历史检索清单、数据统计、代码教程等，不要输出 `<tts>` 块。\n"
-        "3. 【`<tts>` 内部写法】：\n"
-        "- 写成自然口语，剔除 Markdown 标记、网址 URL、`[查看原文](msg:...)` 链接与代码块。\n"
+        f'- Explicit voice request: When the user explicitly asks you to send a voice note, read aloud, or speak in a specific tone, append `<tts mode="explicit">...</tts>` at the very end '
+        f'(max {tts_cfg.explicit_max_chars} spoken chars; if the requested passage is longer, keep the full visible text and still output the spoken text inside `<tts mode="explicit">` so the system can validate and notify cleanly).\n'
+        "- Do NOT trigger for long explanations, group-history search lists, statistics, or code tutorials.\n"
+        "3. [Inside `<tts>`]:\n"
+        "- Write natural spoken prose in the same language as your reply, stripping Markdown formatting, URLs, `[view original](msg:...)` links, and code blocks.\n"
         f"{emotion_rule}\n"
     )
 
@@ -174,6 +179,8 @@ def _build_auto_fallback_decision(
 def parse_tts_directive(
     raw_reply: str,
     tts_cfg: ResolvedTTSConfig | None,
+    *,
+    locale: str | None = None,
 ) -> tuple[str, TTSTriggerDecision]:
     """从原始 LLM 输出中剥离 `<tts>` 块，并依据双阈值给出最终合成决策。"""
     display_text, mode, raw_script = _extract_tts_blocks(raw_reply or "")
@@ -191,9 +198,11 @@ def parse_tts_directive(
 
     if mode == "explicit":
         if spoken_count > tts_cfg.explicit_max_chars:
-            notice = (
-                f"🔇 语音内容较长（约 {spoken_count} 字，超过本群 {tts_cfg.explicit_max_chars} 字上限），"
-                "本次仅以文字回复。"
+            notice = t(
+                "tts.explicit_over_limit",
+                locale,
+                spoken=spoken_count,
+                limit=tts_cfg.explicit_max_chars,
             )
             return display_text, TTSTriggerDecision(
                 should_synthesize=False,

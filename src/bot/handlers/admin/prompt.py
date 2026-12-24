@@ -16,6 +16,7 @@ from src.db.repositories import ChatRepository, PersonaPresetRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import persona_repo as default_persona_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, t
 from src.services.persona import (
     PERSONA_PROMPT_MAX_LEN,
     PersonaValidationError,
@@ -48,15 +49,19 @@ async def cb_prompt_menu(
 ) -> None:
     """打开「🎭 人设配置」二级子面板（查看当前人设、选择预设、手动输入或恢复默认）。"""
     await state.clear()
+    locale = resolve_admin_locale(callback)
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo, locale=locale)
     if not chat:
         return
     await _edit_panel(
-        callback, _render_prompt_menu_text(chat), _build_prompt_menu_keyboard(chat), is_html=True
+        callback,
+        _render_prompt_menu_text(chat, locale=locale),
+        _build_prompt_menu_keyboard(chat, locale=locale),
+        is_html=True,
     )
     await callback.answer()
 
@@ -71,21 +76,24 @@ async def cb_prompt_preset_list(
 ) -> None:
     """为群组选择预设人设（分页列表）。"""
     await state.clear()
+    locale = resolve_admin_locale(callback)
     chat_id = _parse_cb_int(callback.data, 2)
     page = max(0, _parse_cb_int(callback.data, 3) or 0)
     if chat_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
     async with session_factory() as session:
         chat = await chat_repo.get_chat(session, chat_id)
         if not chat:
-            await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+            await callback.answer(
+                t("common.alert.chat_not_found", locale, chat_id=chat_id), show_alert=True
+            )
             return
         presets = await persona_repo.list_presets(session)
     await _edit_panel(
         callback,
-        _render_group_preset_picker_text(chat, presets),
-        _build_group_preset_picker_keyboard(chat, presets, page=page),
+        _render_group_preset_picker_text(chat, presets, locale=locale),
+        _build_group_preset_picker_keyboard(chat, presets, page=page, locale=locale),
         is_html=True,
     )
     await callback.answer()
@@ -101,22 +109,24 @@ async def cb_prompt_set_preset(
 ) -> None:
     """为群组绑定指定预设人设（自动清空原有手动自定义人设，并兜底处理并发删除）。"""
     await state.clear()
+    locale = resolve_admin_locale(callback)
     chat_id = _parse_cb_int(callback.data, 2)
     preset_id = _parse_cb_int(callback.data, 3)
     if chat_id is None or preset_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
     async with session_factory() as session:
         chat = await chat_repo.get_chat(session, chat_id)
         preset = await persona_repo.get_preset(session, preset_id)
     if not chat:
-        await callback.answer(f"未找到群组 {chat_id} 的记录", show_alert=True)
+        await callback.answer(
+            t("common.alert.chat_not_found", locale, chat_id=chat_id), show_alert=True
+        )
         return
     if not preset:
-        await callback.answer("该预设人设已不存在", show_alert=True)
+        await callback.answer(t("adm.prompt.err.preset_missing", locale), show_alert=True)
         return
     try:
-        # 超管后台绑定有意走无条件更新以覆盖群内状态（含自定义锁）
         async with session_factory.begin() as session:
             await chat_repo.update_persona_preset(
                 session, chat_id=chat_id, persona_preset_id=preset_id
@@ -128,22 +138,22 @@ async def cb_prompt_set_preset(
         if latest_chat:
             await _edit_panel(
                 callback,
-                _render_group_preset_picker_text(latest_chat, presets),
-                _build_group_preset_picker_keyboard(latest_chat, presets, page=0),
+                _render_group_preset_picker_text(latest_chat, presets, locale=locale),
+                _build_group_preset_picker_keyboard(latest_chat, presets, page=0, locale=locale),
                 is_html=True,
             )
-        await callback.answer("该预设人设已不存在，列表已刷新", show_alert=True)
+        await callback.answer(t("adm.prompt.err.preset_missing_refresh", locale), show_alert=True)
         return
-    refreshed = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
+    refreshed = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo, locale=locale)
     if not refreshed:
         return
     await _edit_panel(
         callback,
-        _render_prompt_menu_text(refreshed),
-        _build_prompt_menu_keyboard(refreshed),
+        _render_prompt_menu_text(refreshed, locale=locale),
+        _build_prompt_menu_keyboard(refreshed, locale=locale),
         is_html=True,
     )
-    await callback.answer(f"已绑定预设「{preset.name}」")
+    await callback.answer(t("adm.prompt.toast.preset_bound", locale, name=preset.name))
 
 
 @admin_router.callback_query(F.data.startswith("adm:prompt:"), SuperAdminFilter())
@@ -154,11 +164,12 @@ async def cb_prompt_input(
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """进入人设文本输入状态。"""
+    locale = resolve_admin_locale(callback)
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo, locale=locale)
     if not chat:
         return
 
@@ -167,21 +178,19 @@ async def cb_prompt_input(
     await state.update_data(panel_chat_id=chat_id)
     persona_state = resolve_chat_persona(chat)
     if persona_state.mode == "custom" and persona_state.prompt:
-        safe_preview = html.escape(format_prompt_preview(persona_state.prompt))
-        current = f"\n\n当前手动人设：\n<blockquote>{safe_preview}</blockquote>"
+        safe_preview = html.escape(format_prompt_preview(persona_state.prompt, locale=locale))
+        current = t("adm.prompt.cur_custom", locale, preview=safe_preview)
     elif persona_state.mode == "preset" and persona_state.preset_name:
         safe_name = html.escape(persona_state.preset_name)
-        current = f"\n\n当前绑定预设：<b>{safe_name}</b>（手动输入后将解除预设绑定并锁定群内修改）。"
+        current = t("adm.prompt.cur_preset", locale, name=safe_name)
     else:
-        current = "\n\n当前为默认人设（未自定义）。"
+        current = t("adm.prompt.cur_default", locale)
     await _edit_panel(
         callback,
-        f"✏️ <b>设置群组手动人设</b>{current}\n\n"
-        f"请直接发送新的人设文本（不超过 {PERSONA_PROMPT_MAX_LEN} 字符）。\n"
-        "发送 /cancel 可取消。",
+        t("adm.prompt.input_prompt", locale, current=current, max_len=PERSONA_PROMPT_MAX_LEN),
         InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:promptmenu:{chat_id}")]
+                [InlineKeyboardButton(text=t("common.btn.back", locale), callback_data=f"adm:promptmenu:{chat_id}")]
             ]
         ),
         is_html=True,
@@ -199,17 +208,18 @@ async def cb_prompt_clear(
 ) -> None:
     if state is not None:
         await state.clear()
+    locale = resolve_admin_locale(callback)
     chat_id = _parse_cb_chat_id(callback.data)
     if chat_id is None:
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
-    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo)
+    chat = await _get_chat_or_alert(callback, session_factory, chat_id, chat_repo, locale=locale)
     if not chat:
         return
     async with session_factory.begin() as session:
         await chat_repo.update_system_prompt(session, chat_id=chat_id, system_prompt=None)
-    await callback.answer("已恢复系统默认人设")
-    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client)
+    await callback.answer(t("adm.prompt.toast.reset_default", locale))
+    await _refresh_chat_menu(callback, session_factory, chat_id, chat_repo, redis_client, locale=locale)
 
 
 async def _reply_prompt_updated(
@@ -219,15 +229,17 @@ async def _reply_prompt_updated(
     chat_id: int,
     repo: ChatRepository,
     redis_client: aioredis.Redis | None,
+    *,
+    locale: str | None = None,
 ) -> None:
     await _send_panel_message(
         bot,
         reply_chat_id,
-        f"✅ 群组 <code>{chat_id}</code> 的人设已更新。",
+        t("adm.prompt.updated_msg", locale, chat_id=chat_id),
         is_html=True,
     )
     chat, menu_text, llm_model, tts_enabled = await _get_chat_menu_bundle(
-        session_factory, chat_id, repo, redis_client
+        session_factory, chat_id, repo, redis_client, locale=locale
     )
     if chat:
         await _send_panel_message(
@@ -235,7 +247,7 @@ async def _reply_prompt_updated(
             reply_chat_id,
             menu_text,
             reply_markup=_build_chat_menu_keyboard(
-                chat, llm_model=llm_model, tts_enabled=tts_enabled
+                chat, llm_model=llm_model, tts_enabled=tts_enabled, locale=locale
             ),
             is_html=True,
         )
@@ -255,28 +267,31 @@ async def handle_prompt_input(
     redis_client: aioredis.Redis | None = None,
 ) -> None:
     bot = message.bot
+    locale = resolve_admin_locale(message)
     data = await state.get_data()
     chat_id = data.get("panel_chat_id")
 
     if not chat_id:
         await state.clear()
         await safe_send_message(
-            bot, message.chat.id, "⚠️ 输入状态已失效，请重新操作。", parse_mode=None
+            bot, message.chat.id, t("adm.err.state_expired", locale), parse_mode=None
         )
         return
     try:
-        new_prompt = validate_persona_prompt(message.text)
+        new_prompt = validate_persona_prompt(message.text, locale=locale)
     except PersonaValidationError as exc:
         await safe_send_message(
             bot,
             message.chat.id,
-            f"⚠️ {exc} 请重新发送，或发送 /cancel 取消。",
+            t("adm.prompt.validation_retry", locale, error=exc),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
-        return  # 保持在输入状态，允许重试
+        return
 
     async with session_factory.begin() as session:
         await chat_repo.update_system_prompt(session, chat_id=chat_id, system_prompt=new_prompt)
     await state.clear()
-    await _reply_prompt_updated(bot, message.chat.id, session_factory, chat_id, chat_repo, redis_client)
+    await _reply_prompt_updated(
+        bot, message.chat.id, session_factory, chat_id, chat_repo, redis_client, locale=locale
+    )

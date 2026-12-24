@@ -119,6 +119,7 @@ async def test_handle_agent_chat_pushes_bot_reply_to_stream(fake_redis):
             quoted_message_info=None,
             bot_name="Test Bot",
             image_data_url=None,
+            chat_language="zh-CN",
         )
 
         # 验证透传了 bot_id=999 与 current_message_id=1001 给 build_working_memory
@@ -695,6 +696,7 @@ async def test_handle_agent_chat_with_image(fake_redis):
             quoted_message_info=None,
             bot_name="Test Bot",
             image_data_url="data:image/jpeg;base64,mockb64",
+            chat_language="zh-CN",
         )
 
 

@@ -9,10 +9,20 @@ from typing import Any
 import redis.asyncio as aioredis
 from aiogram.types import Message, MessageReactionUpdated
 
-from src.bot.utils.chat_status import invalidate_chat_proactive_config, sync_redis_cache_value
+from src.bot.utils.chat_status import (
+    get_chat_language,
+    invalidate_chat_proactive_config,
+    sync_redis_cache_value,
+)
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository, LLMRepository
 from src.db.session import SessionFactory
+from src.i18n import (
+    LOCALE_ZH_CN,
+    extract_telegram_language_code,
+    resolve_chat_locale,
+    t,
+)
 from src.services.billing import (
     DEFAULT_DAILY_CREDITS_LIMIT,
     LLMCallUsage,
@@ -21,7 +31,12 @@ from src.services.billing import (
 from src.services.global_config import get_global_config
 from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.ingestion import push_message_to_stream
-from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
+from src.services.llm_config import (
+    LLMConfigError,
+    LLMNotConfiguredError,
+    ResolvedLLMConfig,
+    resolve_chat_llm_config,
+)
 from src.services.memory import memory_service
 from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import ProactiveStateManager
@@ -31,7 +46,8 @@ from src.services.tts.types import ResolvedTTSConfig
 logger = logging.getLogger("chimey.chat")
 
 NEGATIVE_FEEDBACK_PATTERN = re.compile(
-    r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去)",
+    r"(?:闭嘴|别吵|吵死了|没问你|别插嘴|安静点?|撤回|快滚|滚一边去"
+    r"|\b(?:shut\s+up|stfu|be\s+quiet|quiet\s+down|stop\s+talking|nobody\s+asked|didn'?t\s+ask(?:\s+you)?|go\s+away|butt\s+out)\b)",
     re.IGNORECASE,
 )
 NEGATIVE_REACTION_EMOJIS = frozenset({"👎", "💩", "🤮"})
@@ -39,14 +55,6 @@ NEGATIVE_REACTION_EMOJIS = frozenset({"👎", "💩", "🤮"})
 # 非激活群组友好提示的按群冷却（秒），避免持续 @ 机器人导致刷屏
 INACTIVE_PROMPT_COOLDOWN_SECONDS = 300
 
-AGENT_USAGE_TEXT = (
-    "👋 请直接告诉我你的问题。\n\n"
-    "用法：\n"
-    "- @我 + 问题\n"
-    "- /ask + 问题\n"
-    "- 直接回复我的消息提问\n"
-    "- 发图提问：@我或回复我时附上图片"
-)
 # 空消息用法说明冷却（秒）：按“群+用户”去重，避免空 @ 刷屏
 EMPTY_USAGE_COOLDOWN_SECONDS = 30
 
@@ -62,6 +70,7 @@ class ChatAgentContext:
     recent_context: list[dict[str, str]]
     tts_cfg: ResolvedTTSConfig | None = None
     max_iterations: int | None = None
+    locale: str = LOCALE_ZH_CN
 
 
 def _is_msg_like(obj: Any) -> bool:
@@ -245,6 +254,7 @@ async def settle_usage_and_append_footer(
     daily_limit: float,
     reply_obj: Any,
     clean_reply: str,
+    locale: str | None = None,
 ) -> str:
     """持久化本次问答 Token 流水，并按全局回复消耗提示策略决定是否追加积分尾巴。"""
     total_credits, total_tokens, records = _extract_usage_summary(reply_obj)
@@ -266,6 +276,34 @@ async def settle_usage_and_append_footer(
         remaining=remaining,
         daily_limit=daily_limit,
         total_tokens=total_tokens,
+        locale=locale,
+    )
+
+
+async def resolve_message_chat_locale(
+    redis_client: aioredis.Redis | None,
+    message: Message,
+    session_factory: SessionFactory | None = None,
+) -> str:
+    """解析群聊消息的有效界面语言（优先读 Redis 缓存，未命中回源 DB，最后按全局/客户端回退）。"""
+    chat_lang: str | None = None
+    if redis_client is not None:
+        try:
+            if session_factory is not None:
+                chat_lang = await get_chat_language(
+                    redis_client, message.chat.id, session_factory=session_factory
+                )
+            else:
+                raw = await redis_client.get(f"tg:chat:{message.chat.id}:language")
+                if isinstance(raw, bytes):
+                    chat_lang = raw.decode("utf-8").strip() or None
+                elif isinstance(raw, str):
+                    chat_lang = raw.strip() or None
+        except Exception:
+            chat_lang = None
+    return resolve_chat_locale(
+        chat_lang,
+        client_language_code=extract_telegram_language_code(message),
     )
 
 
@@ -276,11 +314,18 @@ async def load_chat_agent_context(
     message_id: int,
     quoted_message_id: int | None,
     bot_id: int,
+    *,
+    client_language_code: str | None = None,
 ) -> tuple[ChatAgentContext | None, str | None]:
     """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆。"""
     async with session_factory() as session:
         chat_record = await c_repo.get_chat(session, chat_id)
         timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
+        raw_lang = getattr(chat_record, "language", None) if chat_record else None
+        locale = resolve_chat_locale(
+            raw_lang if isinstance(raw_lang, str) else None,
+            client_language_code=client_language_code,
+        )
         custom_system_prompt = resolve_effective_system_prompt(chat_record)
         raw_limit = getattr(chat_record, "agent_daily_limit", None) if chat_record else None
         daily_limit = (
@@ -290,7 +335,9 @@ async def load_chat_agent_context(
             getattr(chat_record, "agent_max_iterations", None) if chat_record else None
         )
         try:
-            llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo)
+            llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo, locale=locale)
+        except LLMNotConfiguredError:
+            return None, f"⚠️ {t('chat.llm_not_configured', locale)}"
         except LLMConfigError as exc:
             return None, f"⚠️ {exc}"
         tts_cfg = await resolve_chat_tts_config(session, chat_id, chat_record=chat_record)
@@ -310,6 +357,7 @@ async def load_chat_agent_context(
         recent_context=recent_context,
         tts_cfg=tts_cfg,
         max_iterations=max_iterations,
+        locale=locale,
     ), None
 
 

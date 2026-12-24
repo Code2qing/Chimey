@@ -7,6 +7,7 @@ import time
 import httpx
 
 from src.db.session import get_db_embedding_dimensions
+from src.i18n import t
 from src.services.global_config import get_global_config
 from src.services.llm.base import build_http_timeout
 from src.services.llm.errors import (
@@ -46,10 +47,9 @@ class EmbeddingDisabledError(RuntimeError):
 class EmbeddingDimensionMismatchError(RuntimeError):
     """上游返回的向量维度与当前数据库列维度不一致时抛出的异常。"""
 
-    def __init__(self, expected: int, actual: int) -> None:
+    def __init__(self, expected: int, actual: int, *, locale: str | None = None) -> None:
         super().__init__(
-            f"Embedding 返回向量维度为 {actual}，与当前数据库向量列维度 {expected} 不一致。"
-            "请切换匹配的模型，或运行 scripts/rebuild_embedding_dimension.py 重建数据库向量维度。"
+            t("ret.err.embed_dim_mismatch", locale, expected=expected, actual=actual)
         )
         self.expected = expected
         self.actual = actual
@@ -178,16 +178,30 @@ class EmbeddingService:
 
         return all_embeddings
 
-    def _validate_vectors(self, vectors: list[list[float]], check_dimension: bool) -> None:
+    def _validate_vectors(
+        self,
+        vectors: list[list[float]],
+        check_dimension: bool,
+        *,
+        locale: str | None = None,
+    ) -> None:
         if not check_dimension or not vectors:
             return
         expected = self.dimensions
         for vec in vectors:
             if len(vec) != expected:
-                raise EmbeddingDimensionMismatchError(expected=expected, actual=len(vec))
+                raise EmbeddingDimensionMismatchError(
+                    expected=expected, actual=len(vec), locale=locale
+                )
 
     async def _post_embeddings(
-        self, model: str, api_base: str, api_key: str, batch: list[str]
+        self,
+        model: str,
+        api_base: str,
+        api_key: str,
+        batch: list[str],
+        *,
+        locale: str | None = None,
     ) -> list[list[float]]:
         endpoint = build_embedding_endpoint(api_base)
         headers = {"Content-Type": "application/json"}
@@ -200,21 +214,21 @@ class EmbeddingService:
                 endpoint, json=payload, headers=headers, timeout=build_http_timeout(self.timeout)
             )
         except httpx.HTTPError as exc:
-            raise LLMRequestError(f"Embedding 接口网络异常: {exc}") from exc
-        raise_for_llm_status(resp, "Embedding 接口")
+            raise LLMRequestError(t("ret.err.embed_network", locale, error=exc)) from exc
+        raise_for_llm_status(resp, t("ret.err.embed_label", locale), locale=locale)
         try:
             body = resp.json()
         except Exception as exc:
-            raise LLMRequestError(f"Embedding 接口返回非 JSON 响应: {exc}") from exc
+            raise LLMRequestError(t("ret.err.embed_non_json", locale, error=exc)) from exc
         raw_data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(raw_data, list) or len(raw_data) != len(batch):
-            raise LLMRequestError("Embedding 接口响应 data 数量与请求批次不匹配")
+            raise LLMRequestError(t("ret.err.embed_data_mismatch", locale))
         ordered = sorted(raw_data, key=lambda x: x.get("index", 0) if isinstance(x, dict) else 0)
         vectors: list[list[float]] = []
         for item in ordered:
             vec = item.get("embedding") if isinstance(item, dict) else None
             if not isinstance(vec, list) or not vec:
-                raise LLMRequestError("Embedding 接口响应中缺少有效的 embedding 向量列表")
+                raise LLMRequestError(t("ret.err.embed_vec_missing", locale))
             vectors.append([float(v) for v in vec])
         return vectors
 
@@ -248,18 +262,20 @@ class EmbeddingService:
 
         raise last_exception or RuntimeError("Embedding failed after retries")
 
-    async def test_connection(self) -> tuple[int, float]:
+    async def test_connection(self, *, locale: str | None = None) -> tuple[int, float]:
         """执行单条 Embedding 连通性与维度实测，返回 (向量维度, 耗时秒数)。"""
         if not self.is_configured:
-            raise EmbeddingNotConfiguredError(
-                "请先配置 Embedding 模型与 API Base 后再测试连通性。"
-            )
+            raise EmbeddingNotConfiguredError(t("ret.err.embed_not_configured", locale))
         t_start = time.perf_counter()
         vectors = await self._post_embeddings(
-            self.model, self.api_base, self.api_key, ["Chimey embedding connectivity test"]
+            self.model,
+            self.api_base,
+            self.api_key,
+            ["Chimey embedding connectivity test"],
+            locale=locale,
         )
         elapsed = time.perf_counter() - t_start
-        self._validate_vectors(vectors, check_dimension=True)
+        self._validate_vectors(vectors, check_dimension=True, locale=locale)
         return len(vectors[0]), elapsed
 
 

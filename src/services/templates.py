@@ -1,4 +1,4 @@
-"""仓库本地示例模板与厂商预设统一加载模块（Single Source of Truth）。"""
+"""仓库本地示例模板与厂商预设统一加载模块（Single Source of Truth，支持内嵌 i18n 字段）。"""
 
 import json
 import os
@@ -7,7 +7,28 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from src.i18n import DEFAULT_FALLBACK_LOCALE, normalize_locale
+
 _DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
+
+
+def _resolve_localized_field(
+    item: dict[str, Any], field_name: str, locale: str
+) -> str:
+    """优先从 item['i18n'][locale][field_name] 读取本地化文案，缺失时回退基础字段。"""
+    i18n_map = item.get("i18n")
+    if isinstance(i18n_map, dict):
+        loc_block = i18n_map.get(locale)
+        if isinstance(loc_block, dict) and field_name in loc_block:
+            val = loc_block.get(field_name)
+            if val is not None:
+                return str(val).strip()
+    raw = item.get(field_name)
+    return str(raw).strip() if raw is not None else ""
+
+
+def _effective_template_locale(locale: str | None) -> str:
+    return normalize_locale(locale) or DEFAULT_FALLBACK_LOCALE
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,22 +137,19 @@ def _load_json_file(filename: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-@lru_cache(maxsize=8)
-def _load_personas_cached(base_dir: str) -> tuple[PersonaTemplate, ...]:
+@lru_cache(maxsize=16)
+def _load_personas_cached(base_dir: str, locale: str) -> tuple[PersonaTemplate, ...]:
     data = _load_json_file("personas.json")
-    raw_items = data.get("personas", [])
     result: list[PersonaTemplate] = []
-    for item in raw_items:
+    for item in data.get("personas", []):
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or "").strip()
-        prompt = str(item.get("prompt") or "").strip()
+        name = _resolve_localized_field(item, "name", locale)
+        prompt = _resolve_localized_field(item, "prompt", locale)
         if not name or not prompt:
             continue
-        desc_raw = item.get("description")
-        desc = str(desc_raw).strip() if desc_raw is not None and str(desc_raw).strip() else None
-        voice_raw = item.get("recommended_voice_name")
-        voice = str(voice_raw).strip() if voice_raw is not None and str(voice_raw).strip() else None
+        desc = _resolve_localized_field(item, "description", locale) or None
+        voice = _resolve_localized_field(item, "recommended_voice_name", locale) or None
         result.append(
             PersonaTemplate(
                 name=name,
@@ -143,37 +161,8 @@ def _load_personas_cached(base_dir: str) -> tuple[PersonaTemplate, ...]:
     return tuple(result)
 
 
-@lru_cache(maxsize=8)
-def _load_tts_presets_cached(base_dir: str) -> tuple[TTSProviderTemplate, ...]:
-    data = _load_json_file("tts_presets.json")
-    providers: list[TTSProviderTemplate] = []
-    for item in data.get("providers", []):
-        if not isinstance(item, dict):
-            continue
-        pid = str(item.get("id") or "").strip()
-        name = str(item.get("name") or "").strip()
-        api_base = str(item.get("api_base") or "").strip()
-        if not pid or not name or not api_base:
-            continue
-        voices = tuple(_parse_tts_voice_template(v) for v in item.get("voices", []) if isinstance(v, dict))
-        valid_voices = tuple(v for v in voices if v is not None)
-        headers = item.get("extra_headers")
-        providers.append(
-            TTSProviderTemplate(
-                id=pid,
-                name=name,
-                protocol=str(item.get("protocol") or "openai_compat").strip(),
-                api_base=api_base,
-                extra_headers=dict(headers) if isinstance(headers, dict) else {},
-                hint=str(item.get("hint") or "").strip(),
-                voices=valid_voices,
-            )
-        )
-    return tuple(providers)
-
-
-def _parse_tts_voice_template(raw: dict[str, Any]) -> TTSVoiceTemplate | None:
-    display_name = str(raw.get("display_name") or "").strip()
+def _parse_tts_voice_template(raw: dict[str, Any], locale: str) -> TTSVoiceTemplate | None:
+    display_name = _resolve_localized_field(raw, "display_name", locale)
     model_key = str(raw.get("model_key") or "").strip()
     if not display_name or not model_key:
         return None
@@ -188,15 +177,48 @@ def _parse_tts_voice_template(raw: dict[str, Any]) -> TTSVoiceTemplate | None:
     )
 
 
-@lru_cache(maxsize=8)
-def _load_llm_presets_cached(base_dir: str) -> tuple[LLMProviderTemplate, ...]:
+@lru_cache(maxsize=16)
+def _load_tts_presets_cached(base_dir: str, locale: str) -> tuple[TTSProviderTemplate, ...]:
+    data = _load_json_file("tts_presets.json")
+    providers: list[TTSProviderTemplate] = []
+    for item in data.get("providers", []):
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        name = _resolve_localized_field(item, "name", locale)
+        api_base = str(item.get("api_base") or "").strip()
+        if not pid or not name or not api_base:
+            continue
+        voices = tuple(
+            _parse_tts_voice_template(v, locale)
+            for v in item.get("voices", [])
+            if isinstance(v, dict)
+        )
+        valid_voices = tuple(v for v in voices if v is not None)
+        headers = item.get("extra_headers")
+        providers.append(
+            TTSProviderTemplate(
+                id=pid,
+                name=name,
+                protocol=str(item.get("protocol") or "openai_compat").strip(),
+                api_base=api_base,
+                extra_headers=dict(headers) if isinstance(headers, dict) else {},
+                hint=_resolve_localized_field(item, "hint", locale),
+                voices=valid_voices,
+            )
+        )
+    return tuple(providers)
+
+
+@lru_cache(maxsize=16)
+def _load_llm_presets_cached(base_dir: str, locale: str) -> tuple[LLMProviderTemplate, ...]:
     data = _load_json_file("llm_providers.json")
     providers: list[LLMProviderTemplate] = []
     for item in data.get("providers", []):
         if not isinstance(item, dict):
             continue
         pid = str(item.get("id") or "").strip()
-        name = str(item.get("name") or "").strip()
+        name = _resolve_localized_field(item, "name", locale)
         api_base = str(item.get("api_base") or "").strip()
         if not pid or not name or not api_base:
             continue
@@ -207,16 +229,16 @@ def _load_llm_presets_cached(base_dir: str) -> tuple[LLMProviderTemplate, ...]:
                 name=name,
                 protocol=str(item.get("protocol") or "openai_compat").strip(),
                 api_base=api_base,
-                hint=str(item.get("hint") or "").strip(),
+                hint=_resolve_localized_field(item, "hint", locale),
                 example_models=examples,
             )
         )
     return tuple(providers)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _load_retrieval_presets_cached(
-    base_dir: str,
+    base_dir: str, locale: str
 ) -> tuple[tuple[EmbeddingProviderTemplate, ...], tuple[RerankProviderTemplate, ...]]:
     data = _load_json_file("retrieval_providers.json")
     embed_items: list[EmbeddingProviderTemplate] = []
@@ -224,7 +246,7 @@ def _load_retrieval_presets_cached(
         if not isinstance(item, dict):
             continue
         pid = str(item.get("id") or "").strip()
-        name = str(item.get("name") or "").strip()
+        name = _resolve_localized_field(item, "name", locale)
         if not pid or not name:
             continue
         embed_items.append(
@@ -235,9 +257,11 @@ def _load_retrieval_presets_cached(
                 api_base=str(item.get("api_base") or "").strip(),
                 api_base_template=str(item.get("api_base_template") or "").strip(),
                 default_model=str(item.get("default_model") or "").strip(),
-                default_query_instruction=str(item.get("default_query_instruction") or ""),
+                default_query_instruction=_resolve_localized_field(
+                    item, "default_query_instruction", locale
+                ),
                 default_dimensions=int(item.get("default_dimensions", 1024)),
-                hint=str(item.get("hint") or "").strip(),
+                hint=_resolve_localized_field(item, "hint", locale),
             )
         )
 
@@ -246,7 +270,7 @@ def _load_retrieval_presets_cached(
         if not isinstance(item, dict):
             continue
         pid = str(item.get("id") or "").strip()
-        name = str(item.get("name") or "").strip()
+        name = _resolve_localized_field(item, "name", locale)
         if not pid or not name:
             continue
         rerank_items.append(
@@ -258,70 +282,88 @@ def _load_retrieval_presets_cached(
                 api_base=str(item.get("api_base") or "").strip(),
                 api_base_template=str(item.get("api_base_template") or "").strip(),
                 default_model=str(item.get("default_model") or "").strip(),
-                hint=str(item.get("hint") or "").strip(),
+                hint=_resolve_localized_field(item, "hint", locale),
             )
         )
     return tuple(embed_items), tuple(rerank_items)
 
 
-def load_persona_templates() -> tuple[PersonaTemplate, ...]:
-    return _load_personas_cached(str(get_templates_dir()))
+def load_persona_templates(*, locale: str | None = None) -> tuple[PersonaTemplate, ...]:
+    return _load_personas_cached(str(get_templates_dir()), _effective_template_locale(locale))
 
 
-def load_tts_provider_templates() -> tuple[TTSProviderTemplate, ...]:
-    return _load_tts_presets_cached(str(get_templates_dir()))
+def load_tts_provider_templates(*, locale: str | None = None) -> tuple[TTSProviderTemplate, ...]:
+    return _load_tts_presets_cached(str(get_templates_dir()), _effective_template_locale(locale))
 
 
-def get_tts_provider_template(template_id: str) -> TTSProviderTemplate | None:
-    for tpl in load_tts_provider_templates():
+def get_tts_provider_template(
+    template_id: str, *, locale: str | None = None
+) -> TTSProviderTemplate | None:
+    for tpl in load_tts_provider_templates(locale=locale):
         if tpl.id == template_id:
             return tpl
     return None
 
 
-def match_tts_provider_template_by_base(api_base: str) -> TTSProviderTemplate | None:
+def match_tts_provider_template_by_base(
+    api_base: str, *, locale: str | None = None
+) -> TTSProviderTemplate | None:
     """按供应商 API Base 尝试匹配对应的 TTS 预设模板，未命中返回 None。"""
     norm = (api_base or "").strip().rstrip("/").lower()
     if not norm:
         return None
-    for tpl in load_tts_provider_templates():
+    for tpl in load_tts_provider_templates(locale=locale):
         if tpl.api_base.rstrip("/").lower() == norm:
             return tpl
     if "fish.audio" in norm:
-        return get_tts_provider_template("fish_audio")
+        return get_tts_provider_template("fish_audio", locale=locale)
     if "openai.com" in norm:
-        return get_tts_provider_template("openai_tts")
+        return get_tts_provider_template("openai_tts", locale=locale)
     return None
 
 
-def load_llm_provider_templates() -> tuple[LLMProviderTemplate, ...]:
-    return _load_llm_presets_cached(str(get_templates_dir()))
+def load_llm_provider_templates(*, locale: str | None = None) -> tuple[LLMProviderTemplate, ...]:
+    return _load_llm_presets_cached(str(get_templates_dir()), _effective_template_locale(locale))
 
 
-def get_llm_provider_template(template_id: str) -> LLMProviderTemplate | None:
-    for tpl in load_llm_provider_templates():
+def get_llm_provider_template(
+    template_id: str, *, locale: str | None = None
+) -> LLMProviderTemplate | None:
+    for tpl in load_llm_provider_templates(locale=locale):
         if tpl.id == template_id:
             return tpl
     return None
 
 
-def load_embedding_provider_templates() -> tuple[EmbeddingProviderTemplate, ...]:
-    return _load_retrieval_presets_cached(str(get_templates_dir()))[0]
+def load_embedding_provider_templates(
+    *, locale: str | None = None
+) -> tuple[EmbeddingProviderTemplate, ...]:
+    return _load_retrieval_presets_cached(
+        str(get_templates_dir()), _effective_template_locale(locale)
+    )[0]
 
 
-def get_embedding_provider_template(template_id: str) -> EmbeddingProviderTemplate | None:
-    for tpl in load_embedding_provider_templates():
+def get_embedding_provider_template(
+    template_id: str, *, locale: str | None = None
+) -> EmbeddingProviderTemplate | None:
+    for tpl in load_embedding_provider_templates(locale=locale):
         if tpl.id == template_id:
             return tpl
     return None
 
 
-def load_rerank_provider_templates() -> tuple[RerankProviderTemplate, ...]:
-    return _load_retrieval_presets_cached(str(get_templates_dir()))[1]
+def load_rerank_provider_templates(
+    *, locale: str | None = None
+) -> tuple[RerankProviderTemplate, ...]:
+    return _load_retrieval_presets_cached(
+        str(get_templates_dir()), _effective_template_locale(locale)
+    )[1]
 
 
-def get_rerank_provider_template(template_id: str) -> RerankProviderTemplate | None:
-    for tpl in load_rerank_provider_templates():
+def get_rerank_provider_template(
+    template_id: str, *, locale: str | None = None
+) -> RerankProviderTemplate | None:
+    for tpl in load_rerank_provider_templates(locale=locale):
         if tpl.id == template_id:
             return tpl
     return None

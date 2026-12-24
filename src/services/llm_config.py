@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models import ChatLLMConfig, LLMModel
 from src.db.repositories.llm import LLMRepository, llm_repo
+from src.i18n import t
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, ModelPricing
 from src.services.global_config import get_global_config
 from src.services.llm import (
@@ -66,32 +67,33 @@ def encrypt_api_key(plain: str) -> str:
         raise LLMConfigValidationError(str(exc)) from exc
 
 
-def decrypt_api_key(enc: str) -> str:
+def decrypt_api_key(enc: str, *, locale: str | None = None) -> str:
     try:
         return decrypt_secret(enc)
     except SecretKeyConfigError as exc:
-        raise LLMConfigError(f"API Key 无法解密：{exc}") from exc
+        raise LLMConfigError(t("adm.llm.err.decrypt_key_cfg", locale, error=exc)) from exc
     except SecretDecryptError as exc:
-        raise LLMConfigError(
-            "API Key 解密失败（加密密钥可能已更换），请联系超管重新配置供应商密钥。"
-        ) from exc
+        raise LLMConfigError(t("adm.llm.err.decrypt_failed", locale)) from exc
 
 
-def mask_api_key(plain: str | None) -> str:
-    return mask_secret(plain)
+def mask_api_key(plain: str | None, *, locale: str | None = None) -> str:
+    return mask_secret(plain, locale=locale)
 
 
 def _extract_model_credentials(
-    model_obj: LLMModel, label: str
+    model_obj: LLMModel,
+    label: str,
+    *,
+    locale: str | None = None,
 ) -> tuple[str, str, str, str, ModelPricing]:
     """从 LLMModel 及其所属 LLMProvider 提取 (model_key, api_key, api_base, protocol, pricing)。"""
     provider = getattr(model_obj, "provider", None)
     if provider is None or not provider.api_base or not provider.api_key_enc:
-        raise LLMConfigError(f"{label}所属供应商配置缺失或不完整，请联系超管检查。")
+        raise LLMConfigError(t("adm.llm.err.provider_incomplete", locale, label=label))
     clean_model = normalize_model_name(model_obj.model_key)
     if not clean_model:
-        raise LLMConfigError(f"{label}未配置有效的模型标识 (model_key)。")
-    api_key = decrypt_api_key(provider.api_key_enc)
+        raise LLMConfigError(t("adm.llm.err.model_key_empty", locale, label=label))
+    api_key = decrypt_api_key(provider.api_key_enc, locale=locale)
     protocol = normalize_llm_protocol(getattr(provider, "protocol", DEFAULT_LLM_PROTOCOL))
     pricing = ModelPricing(
         provider_name=provider.name,
@@ -120,6 +122,8 @@ def _resolve_vision_slot(
     global_row: ChatLLMConfig | None,
     main_model_obj: LLMModel,
     main_pricing: ModelPricing,
+    *,
+    locale: str | None = None,
 ) -> ResolvedVisionConfig | None:
     """自动推导视觉模式：配置了不同于主模型的独立视觉模型（或主模型不支持多模态）走 adapter；否则主模型支持多模态走 direct"""
     v_model_obj = (chat_row.vision_model if chat_row else None) or (
@@ -137,7 +141,7 @@ def _resolve_vision_slot(
     if mode == "direct":
         return ResolvedVisionConfig(mode="direct", pricing=main_pricing)
     clean_m, api_key, api_base, protocol, v_pricing = _extract_model_credentials(
-        v_model_obj, "视觉模型"
+        v_model_obj, t("adm.llm.slot_label.vision", locale), locale=locale
     )
     return ResolvedVisionConfig(
         mode="adapter",
@@ -154,6 +158,8 @@ def _resolve_scorer_slot(
     chat_row: ChatLLMConfig | None,
     global_row: ChatLLMConfig | None,
     main_cfg: ResolvedLLMConfig,
+    *,
+    locale: str | None = None,
 ) -> ResolvedScorerConfig:
     """解析打分模型配置：按群打分模型 ➔ 全局打分模型 ➔ 当前生效的主模型"""
     chat_scorer = chat_row.scorer_model if chat_row else None
@@ -178,7 +184,7 @@ def _resolve_scorer_slot(
         )
 
     clean_m, api_key, api_base, protocol, s_pricing = _extract_model_credentials(
-        s_model_obj, "打分模型"
+        s_model_obj, t("adm.llm.slot_label.scorer", locale), locale=locale
     )
     effort = raw_effort if s_model_obj.supports_reasoning else None
     return ResolvedScorerConfig(
@@ -219,6 +225,8 @@ async def resolve_chat_llm_config(
     session: AsyncSession,
     chat_id: int,
     repo: object = None,
+    *,
+    locale: str | None = None,
 ) -> ResolvedLLMConfig:
     """解析某群最终生效的 LLM 配置（单群槽位 ➔ 全局默认槽位 chat_id=0）"""
     target_repo = repo if repo is not None else llm_repo
@@ -237,12 +245,10 @@ async def resolve_chat_llm_config(
         raw_effort = global_row.main_reasoning_effort if global_row else None
         is_custom = False
     else:
-        raise LLMNotConfiguredError(
-            "系统尚未配置默认主模型，请联系超级管理员在私聊控制台【⚙️ 全局配置 -> 🌐 模型与供应商】中完成配置。"
-        )
+        raise LLMNotConfiguredError(t("adm.llm.err.not_configured", locale))
 
     clean_m, api_key, api_base, protocol, main_pricing = _extract_model_credentials(
-        main_model_obj, "主模型"
+        main_model_obj, t("adm.llm.slot_label.main", locale), locale=locale
     )
     effort = raw_effort if main_model_obj.supports_reasoning else None
     vision_cfg = _resolve_vision_slot(
@@ -250,6 +256,7 @@ async def resolve_chat_llm_config(
         global_row,
         main_model_obj=main_model_obj,
         main_pricing=main_pricing,
+        locale=locale,
     )
     resolved = ResolvedLLMConfig(
         model=clean_m,
@@ -266,23 +273,29 @@ async def resolve_chat_llm_config(
         chat_row,
         global_row,
         main_cfg=resolved,
+        locale=locale,
     )
     return resolved
 
 
 def validate_provider_fields(
-    name: str, api_base: str, api_key: str, protocol: str = DEFAULT_LLM_PROTOCOL
+    name: str,
+    api_base: str,
+    api_key: str,
+    protocol: str = DEFAULT_LLM_PROTOCOL,
+    *,
+    locale: str | None = None,
 ) -> None:
     """保存供应商前校验基础字段"""
     if not (name or "").strip():
-        raise LLMConfigValidationError("供应商名称不能为空")
+        raise LLMConfigValidationError(t("adm.llm.err.val_name_empty", locale))
     base = (api_base or "").strip()
     if not base:
-        raise LLMConfigValidationError("API Base 不能为空")
+        raise LLMConfigValidationError(t("adm.llm.err.val_base_empty", locale))
     if not base.startswith(("http://", "https://")):
-        raise LLMConfigValidationError("API Base 必须以 http:// 或 https:// 开头")
+        raise LLMConfigValidationError(t("adm.llm.err.val_base_scheme", locale))
     if not (api_key or "").strip():
-        raise LLMConfigValidationError("API Key 不能为空")
+        raise LLMConfigValidationError(t("adm.llm.err.val_key_empty", locale))
     normalize_llm_protocol(protocol)
 
 
@@ -292,6 +305,8 @@ async def test_llm_triple(
     api_base: str,
     label: str = "模型",
     protocol: str = DEFAULT_LLM_PROTOCOL,
+    *,
+    locale: str | None = None,
 ) -> None:
     """用最小 token 的真实调用验证 (protocol, model, key, base) 可用性"""
     clean_model = normalize_model_name(model)
@@ -305,11 +320,11 @@ async def test_llm_triple(
         )
     except LLMAuthError as exc:
         raise LLMConfigValidationError(
-            f"{label}连通性测试失败：API Key 无效或无权限"
+            t("adm.llm.err.test_auth", locale, label=label)
         ) from exc
     except Exception as exc:
         raise LLMConfigValidationError(
-            f"{label}连通性测试失败：{type(exc).__name__}: {exc}"
+            t("adm.llm.err.test_failed", locale, label=label, error=f"{type(exc).__name__}: {exc}")
         ) from exc
 
 
@@ -318,6 +333,8 @@ async def fetch_provider_models(
     api_key: str,
     protocol: str = DEFAULT_LLM_PROTOCOL,
     timeout: float = TEST_CALL_TIMEOUT,
+    *,
+    locale: str | None = None,
 ) -> list[RemoteModelInfo]:
     """拉取上游供应商的可用模型列表（用于管理面板一键导入与供应商连通校验）。"""
     try:
@@ -325,10 +342,12 @@ async def fetch_provider_models(
             protocol=protocol, api_base=api_base, api_key=api_key, timeout=timeout
         )
     except LLMAuthError as exc:
-        raise LLMConfigValidationError("拉取模型列表失败：API Key 无效或无权限") from exc
+        raise LLMConfigValidationError(t("adm.llm.err.fetch_auth", locale)) from exc
     except LLMError as exc:
-        raise LLMConfigValidationError(f"拉取模型列表失败：{exc}") from exc
+        raise LLMConfigValidationError(
+            t("adm.llm.err.fetch_failed", locale, error=exc)
+        ) from exc
     except Exception as exc:
         raise LLMConfigValidationError(
-            f"拉取模型列表失败：{type(exc).__name__}: {exc}"
+            t("adm.llm.err.fetch_failed", locale, error=f"{type(exc).__name__}: {exc}")
         ) from exc

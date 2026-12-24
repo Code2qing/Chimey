@@ -18,6 +18,7 @@ from src.bot.handlers.admin.utils import (
     _html_to_plain_fallback,
     _paginate_items,
 )
+from src.i18n import resolve_chat_locale, t
 from src.services.persona import resolve_chat_persona, truncate_label
 
 logger = logging.getLogger("chimey.persona")
@@ -30,50 +31,75 @@ def render_group_persona_panel_text(
     presets: Sequence[Any],
     page: int = 0,
     operator_name: str | None = None,
+    locale: str | None = None,
 ) -> str:
     """渲染群内 /persona 受控 HTML 面板（仅展示转义后的名称与简介，严禁暴露提示词）。"""
+    eff_locale = locale or resolve_chat_locale(getattr(chat, "language", None) if chat else None)
     state = resolve_chat_persona(chat)
-    lines = ["🎭 <b>本群 AI 人设</b>"]
+    lines = [t("persona.panel.title", eff_locale)]
     if state.mode == "custom":
-        lines.append("\n当前人设：🔒 <b>自定义人设</b>（由机器人超管统一维护，暂不支持在群内修改）")
+        lines.append(t("persona.panel.current_custom", eff_locale))
         return "\n".join(lines)
 
     if state.mode == "preset" and state.preset_name:
-        current_line = f"\n当前人设：🎭 <b>{html.escape(state.preset_name)}</b>"
+        current_line = t(
+            "persona.panel.current_preset",
+            eff_locale,
+            name=html.escape(state.preset_name),
+        )
         if state.preset_description:
-            current_line += f"\n简介：{html.escape(state.preset_description)}"
+            current_line += t(
+                "persona.panel.desc_line",
+                eff_locale,
+                description=html.escape(state.preset_description),
+            )
         lines.append(current_line)
     else:
-        lines.append("\n当前人设：⚙️ <b>系统默认</b>")
+        lines.append(t("persona.panel.current_default", eff_locale))
 
     if operator_name:
-        lines.append(f"（最近由 {html.escape(operator_name)} 切换）")
+        lines.append(
+            t("persona.panel.operator_line", eff_locale, operator=html.escape(operator_name))
+        )
 
     if not presets:
-        lines.append("\n当前尚未配置任何预设人设，请联系机器人管理员添加。")
+        lines.append(t("persona.panel.empty", eff_locale))
         return "\n".join(lines)
 
     page_items, cur_page, total_pages = _paginate_items(presets, page, GROUP_PERSONA_PAGE_SIZE)
-    page_hint = f"（第 {cur_page + 1}/{total_pages} 页）" if total_pages > 1 else ""
-    lines.append(f"\n<b>可选预设人设</b>{page_hint}：")
+    page_hint = (
+        t("persona.panel.page_hint", eff_locale, page=cur_page + 1, total=total_pages)
+        if total_pages > 1
+        else ""
+    )
+    lines.append(t("persona.panel.available_header", eff_locale, page_hint=page_hint))
     for preset in page_items:
         marker = "✅ " if state.mode == "preset" and state.preset_id == preset.id else "• "
         safe_name = html.escape(preset.name or "")
         desc_part = f" — {html.escape(preset.description)}" if preset.description else ""
         lines.append(f"{marker}<b>{safe_name}</b>{desc_part}")
-    lines.append("\n💡 仅具有「修改群组信息」权限的群管理员可点击下方按钮切换。")
+    lines.append(t("persona.panel.admin_tip", eff_locale))
     return "\n".join(lines)
 
 
 def build_group_persona_panel_keyboard(
-    chat: Any, presets: Sequence[Any], page: int = 0
+    chat: Any,
+    presets: Sequence[Any],
+    page: int = 0,
+    locale: str | None = None,
 ) -> InlineKeyboardMarkup:
     """构建群内 /persona 面板内联键盘。"""
+    eff_locale = locale or resolve_chat_locale(getattr(chat, "language", None) if chat else None)
     state = resolve_chat_persona(chat)
     if state.mode == "custom":
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="✖️ 关闭", callback_data="grp_persona:close")]
+                [
+                    InlineKeyboardButton(
+                        text=t("persona.btn.close", eff_locale),
+                        callback_data="grp_persona:close",
+                    )
+                ]
             ]
         )
 
@@ -89,7 +115,7 @@ def build_group_persona_panel_keyboard(
         for preset in page_items
     ]
     nav_row = _build_pagination_row(
-        cur_page, total_pages, "grp_persona:page", noop_cb="grp_persona:noop"
+        cur_page, total_pages, "grp_persona:page", noop_cb="grp_persona:noop", locale=eff_locale
     )
     if nav_row:
         rows.append(nav_row)
@@ -98,10 +124,16 @@ def build_group_persona_panel_keyboard(
     if state.mode == "preset":
         footer_row.append(
             InlineKeyboardButton(
-                text="🔄 恢复系统默认", callback_data=f"grp_persona:reset:{cur_page}"
+                text=t("persona.btn.reset_default", eff_locale),
+                callback_data=f"grp_persona:reset:{cur_page}",
             )
         )
-    footer_row.append(InlineKeyboardButton(text="✖️ 关闭", callback_data="grp_persona:close"))
+    footer_row.append(
+        InlineKeyboardButton(
+            text=t("persona.btn.close", eff_locale),
+            callback_data="grp_persona:close",
+        )
+    )
     rows.append(footer_row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

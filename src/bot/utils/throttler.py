@@ -34,6 +34,7 @@ from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories.llm import LLMRepository
 from src.db.repositories.llm import llm_repo as default_llm_repo
 from src.db.session import SessionFactory, async_session_factory
+from src.i18n import extract_telegram_language_code, resolve_chat_locale, t
 from src.services.billing import format_credit_amount, format_limit_amount
 
 logger = logging.getLogger(__name__)
@@ -111,8 +112,10 @@ class AgentExecutionGuard:
         daily_used: float = 0.0,
         daily_question_limit: int = DEFAULT_DAILY_QUESTION_LIMIT,
         timezone_str: str = DEFAULT_TIMEZONE,
+        locale: str | None = None,
     ):
         self.redis, self.chat_id, self.user_id, self.lock_ttl = redis_client, chat_id, user_id, lock_ttl
+        self.locale = locale
         self.rate_limit_count = max(1, int(rate_limit_count or DEFAULT_USER_RATE_LIMIT_COUNT))
         self.rate_limit_window = max(1, int(rate_limit_window or DEFAULT_USER_RATE_LIMIT_WINDOW))
         self.max_concurrency = max(1, int(max_concurrency or DEFAULT_MAX_CONCURRENCY))
@@ -132,7 +135,7 @@ class AgentExecutionGuard:
         if self.user_id <= 0:
             return True
         if not await self.redis.set(self.inflight_key, self.permit_token, ex=self.lock_ttl, nx=True):
-            self.reject_reason = "您上一个问题还在思考中，请稍候再试。"
+            self.reject_reason = t("throttle.inflight", self.locale)
             return False
         self.acquired_inflight = True
         rate_ok = await self.redis.eval(
@@ -140,32 +143,46 @@ class AgentExecutionGuard:
             self.rate_limit_window, self.rate_limit_count, member_id,
         )
         if not rate_ok:
-            win = "每分钟" if self.rate_limit_window == 60 else f"{self.rate_limit_window} 秒内"
-            self.reject_reason = f"您提问过于频繁，请稍后再试（{win}最多 {self.rate_limit_count} 次）。"
+            win = (
+                t("throttle.window_per_minute", self.locale)
+                if self.rate_limit_window == 60
+                else t("throttle.window_seconds", self.locale, seconds=self.rate_limit_window)
+            )
+            self.reject_reason = t(
+                "throttle.user_rate_limit",
+                self.locale,
+                window=win,
+                count=self.rate_limit_count,
+            )
             return False
         self.recorded_user_rate = True
         return True
 
     def _check_daily_credits_quota(self) -> bool:
         if self.daily_limit <= 0:
-            self.reject_reason = "本群今日问答额度已设为 0（已禁用问答）。"
+            self.reject_reason = t("throttle.daily_credits_disabled", self.locale)
             return False
         if self.daily_used >= self.daily_limit:
             used_str = format_credit_amount(self.daily_used)
             limit_str = format_limit_amount(self.daily_limit)
-            self.reject_reason = (
-                f"本群今日 Credits 已用尽（已用 {used_str} / {limit_str} Credits，每日 00:00 重置），请明日再试。"
+            self.reject_reason = t(
+                "throttle.daily_credits_exhausted",
+                self.locale,
+                used=used_str,
+                limit=limit_str,
             )
             return False
         return True
 
     async def _check_daily_question_quota(self) -> bool:
         if self.daily_question_limit <= 0:
-            self.reject_reason = "本群今日问答次数已设为 0（已禁用问答）。"
+            self.reject_reason = t("throttle.daily_questions_disabled", self.locale)
             return False
         if not await self._reserve_daily_question():
-            self.reject_reason = (
-                f"本群今日问答次数已达上限（{self.daily_question_limit} 次，每日 00:00 重置），请明日再试。"
+            self.reject_reason = t(
+                "throttle.daily_questions_exhausted",
+                self.locale,
+                limit=self.daily_question_limit,
             )
             return False
         return True
@@ -180,7 +197,11 @@ class AgentExecutionGuard:
             self.lock_ttl, self.max_concurrency, self.permit_token,
         )
         if not acquired_sem:
-            self.reject_reason = f"本群同时进行的问答已达上限（{self.max_concurrency} 个），请稍候再试。"
+            self.reject_reason = t(
+                "throttle.concurrency_exhausted",
+                self.locale,
+                limit=self.max_concurrency,
+            )
             return self
         self.acquired_permit = True
         if not self._check_daily_credits_quota() or not await self._check_daily_question_quota():
@@ -217,9 +238,10 @@ class AgentExecutionGuard:
             await self._safe_eval(_INFLIGHT_RELEASE_SCRIPT, self.inflight_key, self.permit_token)
 
 
-async def _load_rate_limit_context(kwargs: dict, chat_id: int) -> tuple[int, float, int, int, int, str, float]:
-    """在单次短只读会话内同时获取群流控配置与今日已用限额积分（fail-open）；
-    未传 session_factory 时回退全局工厂（与 chat_status 同口径）"""
+async def _load_rate_limit_context_with_lang(
+    kwargs: dict, chat_id: int
+) -> tuple[tuple[int, float, int, int, int, str, float], str | None]:
+    """在单次短只读会话内同时获取群流控配置、今日已用限额积分与群语言（fail-open）。"""
     flow_cfg = _default_flow_control()
     session_factory = kwargs.get("session_factory") or async_session_factory
     chat_repo: ChatRepository = kwargs.get("chat_repo") or default_chat_repo
@@ -228,11 +250,21 @@ async def _load_rate_limit_context(kwargs: dict, chat_id: int) -> tuple[int, flo
         async with session_factory() as session:
             chat = await chat_repo.get_chat(session, chat_id)
             flow_cfg = _extract_chat_flow_control(chat)
+            chat_lang = getattr(chat, "language", None) if chat else None
             used = await llm_repository.get_daily_quota_used(session, chat_id, flow_cfg[5])
             daily_used = float(used) if isinstance(used, (int, float)) else 0.0
-            return (*flow_cfg, daily_used)
+            return (*flow_cfg, daily_used), (chat_lang if isinstance(chat_lang, str) else None)
     except Exception:
-        return (*flow_cfg, 0.0)
+        return (*flow_cfg, 0.0), None
+
+
+async def _load_rate_limit_context(
+    kwargs: dict, chat_id: int
+) -> tuple[int, float, int, int, int, str, float]:
+    """在单次短只读会话内同时获取群流控配置与今日已用限额积分（fail-open）；
+    未传 session_factory 时回退全局工厂（与 chat_status 同口径）"""
+    ctx, _ = await _load_rate_limit_context_with_lang(kwargs, chat_id)
+    return ctx
 
 
 def _find_message_arg(args: tuple, kwargs: dict) -> Message | None:
@@ -249,15 +281,19 @@ async def _build_execution_guard(
     """加载群流控与当日消耗并构建执行守卫"""
     client = kwargs.get("redis_client") or redis_client or get_redis_client()
     user_id = message.from_user.id if message.from_user else 0
-    max_c, daily_limit, cfg_count, cfg_window, question_limit, chat_tz, daily_used = (
-        await _load_rate_limit_context(kwargs, message.chat.id)
+    (max_c, daily_limit, cfg_count, cfg_window, question_limit, chat_tz, daily_used), chat_lang = (
+        await _load_rate_limit_context_with_lang(kwargs, message.chat.id)
+    )
+    locale = resolve_chat_locale(
+        chat_lang,
+        client_language_code=extract_telegram_language_code(message),
     )
     return AgentExecutionGuard(
         redis_client=client, chat_id=message.chat.id, user_id=user_id, lock_ttl=lock_ttl,
         rate_limit_count=rate_limit_count if rate_limit_count is not None else cfg_count,
         rate_limit_window=rate_limit_window if rate_limit_window is not None else cfg_window,
         max_concurrency=max_c, daily_limit=daily_limit, daily_used=daily_used,
-        daily_question_limit=question_limit, timezone_str=chat_tz,
+        daily_question_limit=question_limit, timezone_str=chat_tz, locale=locale,
     )
 
 
@@ -280,7 +316,9 @@ def rate_limit_and_lock(
             )
             async with guard:
                 if not guard.allowed:
-                    await message.reply(guard.reject_reason or "请求已被限流，请稍后再试。")
+                    await message.reply(
+                        guard.reject_reason or t("throttle.fallback_rejected", guard.locale)
+                    )
                     return None
                 return await func(*args, **kwargs)
 

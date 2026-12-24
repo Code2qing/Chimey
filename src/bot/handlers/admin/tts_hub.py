@@ -12,6 +12,7 @@ from src.bot.states import AdminTTSInputState
 from src.db.repositories.tts import GLOBAL_TTS_CHAT_ID, TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, t
 from src.services.templates import (
     get_tts_provider_template,
     load_tts_provider_templates,
@@ -39,18 +40,7 @@ from .tts_voices import (  # noqa: F401  向后兼容重导出
 )
 from .utils import _build_confirm_keyboard, _edit_panel, _parse_cb_entity_id, _parse_cb_int
 
-_PROVIDER_EDIT_PROMPTS: dict[str, tuple[str, str]] = {
-    "name": ("修改 TTS 供应商名称", "请输入新的供应商名称（不超过 64 字符）："),
-    "base": (
-        "修改 API Base",
-        "请输入新的 API Base（Fish Audio 兼容地址：<code>https://api.fish.audio/compat/v1</code>）：",
-    ),
-    "key": ("更换 API Key", "请输入新的 API Key（发送后原消息将自动删除）："),
-    "headers": (
-        "配置扩展请求头 (JSON)",
-        '请输入 JSON 对象（例如 <code>{"X-Fish-Latency": "normal"}</code>），发送 <code>-</code> 清空：',
-    ),
-}
+_PROVIDER_EDIT_FIELDS = ("name", "base", "key", "headers")
 
 
 async def _load_ttshub_panel(
@@ -58,13 +48,14 @@ async def _load_ttshub_panel(
     repo: TTSRepository,
     *,
     tts_timeout: float | None = None,
+    locale: str | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """短只读事务读取全局 TTS 配置与供应商列表并构建面板文本与键盘。"""
     async with session_factory() as session:
         global_cfg = await repo.get_chat_config(session, GLOBAL_TTS_CHAT_ID)
         providers = await repo.list_providers(session)
-        text = _render_ttshub_text(global_cfg, providers, tts_timeout=tts_timeout)
-        kb = _build_ttshub_keyboard(global_cfg, providers, tts_timeout=tts_timeout)
+        text = _render_ttshub_text(global_cfg, providers, tts_timeout=tts_timeout, locale=locale)
+        kb = _build_ttshub_keyboard(global_cfg, providers, tts_timeout=tts_timeout, locale=locale)
     return text, kb
 
 
@@ -75,8 +66,12 @@ async def _refresh_ttshub(
     prefix: str = "",
     *,
     tts_timeout: float | None = None,
+    locale: str | None = None,
 ) -> None:
-    text, kb = await _load_ttshub_panel(session_factory, repo, tts_timeout=tts_timeout)
+    eff_locale = locale or resolve_admin_locale(callback)
+    text, kb = await _load_ttshub_panel(
+        session_factory, repo, tts_timeout=tts_timeout, locale=eff_locale
+    )
     if prefix:
         text = f"{prefix}\n\n{text}"
     await _edit_panel(callback, text, kb, is_html=True)
@@ -90,7 +85,8 @@ async def cb_tts_hub(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await state.clear()
-    await _refresh_ttshub(callback, session_factory, tts_repository)
+    locale = resolve_admin_locale(callback)
+    await _refresh_ttshub(callback, session_factory, tts_repository, locale=locale)
     await callback.answer()
 
 
@@ -102,12 +98,15 @@ async def cb_tts_toggle_global(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     async with session_factory.begin() as session:
         cfg = await tts_repository.get_chat_config(session, GLOBAL_TTS_CHAT_ID)
         new_state = not bool(cfg and cfg.enabled)
         await tts_repository.upsert_chat_config(session, GLOBAL_TTS_CHAT_ID, enabled=new_state)
-    await _refresh_ttshub(callback, session_factory, tts_repository)
-    await callback.answer(f"全局 TTS 总开关已{'开启' if new_state else '关闭'}")
+    await _refresh_ttshub(callback, session_factory, tts_repository, locale=locale)
+    await callback.answer(
+        t("admin_tts.toast.global_on" if new_state else "admin_tts.toast.global_off", locale)
+    )
 
 
 @admin_router.callback_query(
@@ -121,6 +120,7 @@ async def cb_tts_global_voice_picker(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     page = max(0, _parse_cb_int(callback.data, 2) or 0)
     async with session_factory() as session:
         global_cfg = await tts_repository.get_chat_config(session, GLOBAL_TTS_CHAT_ID)
@@ -132,11 +132,12 @@ async def cb_tts_global_voice_picker(
         current_voice_id=cur_vid,
         clear_callback="adm:ttsglobal_clearv",
         back_callback="adm:ttshub",
-        clear_label="🗑️ 清除全局默认音色",
+        clear_label=t("admin_tts.picker.clear_global", locale),
         page=page,
         page_prefix="adm:ttsglobal_voice",
+        locale=locale,
     )
-    await _edit_panel(callback, "🎙️ <b>选择全局默认 TTS 音色</b>：", kb, is_html=True)
+    await _edit_panel(callback, t("admin_tts.picker.global_title", locale), kb, is_html=True)
     await callback.answer()
 
 
@@ -148,9 +149,10 @@ async def cb_tts_global_set_voice(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     vid = _parse_cb_entity_id(callback.data)
     if vid is None:
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     found = False
     async with session_factory.begin() as session:
@@ -158,10 +160,16 @@ async def cb_tts_global_set_voice(
             await tts_repository.upsert_chat_config(session, GLOBAL_TTS_CHAT_ID, voice_id=vid)
             found = True
     if not found:
-        await callback.answer("音色不存在", show_alert=True)
+        await callback.answer(t("admin_tts.err.voice_missing", locale), show_alert=True)
         return
-    await _refresh_ttshub(callback, session_factory, tts_repository, prefix="✅ 已更新全局默认音色。")
-    await callback.answer("已设为全局默认音色")
+    await _refresh_ttshub(
+        callback,
+        session_factory,
+        tts_repository,
+        prefix=t("admin_tts.prefix.global_voice_updated", locale),
+        locale=locale,
+    )
+    await callback.answer(t("admin_tts.toast.global_voice_set", locale))
 
 
 @admin_router.callback_query(F.data == "adm:ttsglobal_clearv", SuperAdminFilter())
@@ -172,31 +180,34 @@ async def cb_tts_global_clear_voice(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     async with session_factory.begin() as session:
         await tts_repository.upsert_chat_config(session, GLOBAL_TTS_CHAT_ID, voice_id=None)
-    await _refresh_ttshub(callback, session_factory, tts_repository)
-    await callback.answer("已清除全局默认音色")
+    await _refresh_ttshub(callback, session_factory, tts_repository, locale=locale)
+    await callback.answer(t("admin_tts.toast.global_voice_cleared", locale))
 
 
 @admin_router.callback_query(F.data.startswith("adm:ttsglobal_cfg:"), SuperAdminFilter())
 async def cb_tts_global_cfg_start(callback: CallbackQuery, state: FSMContext) -> None:
+    locale = resolve_admin_locale(callback)
     field = (callback.data or "").split(":", 2)[-1]
     if field not in ("auto", "explicit"):
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     await state.clear()
     await state.set_state(AdminTTSInputState.waiting_input)
     await state.update_data(tts_action=f"global_cfg_{field}")
-    hint = (
-        "请输入全局默认<b>短文本自动触发阈值</b>（整数，<code>0</code> 表示关闭自动触发，默认 <code>80</code>）："
-        if field == "auto"
-        else "请输入全局默认<b>主动请求语音最大字数上限</b>（正整数，默认 <code>300</code>）："
+    hint = t(
+        "admin_tts.cfg.global_auto_hint" if field == "auto" else "admin_tts.cfg.global_explicit_hint",
+        locale,
     )
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 取消返回", callback_data="adm:ttshub")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("admin_tts.btn.cancel_back", locale), callback_data="adm:ttshub")]
+        ]
     )
     await _edit_panel(
-        callback, f"📏 <b>修改全局语音阈值</b>\n\n{hint}\n\n发送 /cancel 可取消。", kb, is_html=True
+        callback, t("admin_tts.cfg.global_title", locale, hint=hint), kb, is_html=True
     )
     await callback.answer()
 
@@ -205,19 +216,25 @@ async def cb_tts_global_cfg_start(callback: CallbackQuery, state: FSMContext) ->
 async def cb_tts_provider_add_start(callback: CallbackQuery, state: FSMContext) -> None:
     """新增 TTS 供应商：先展示本地 templates/tts_presets.json 厂商预设与自定义入口。"""
     await state.clear()
-    presets = load_tts_provider_templates()
+    locale = resolve_admin_locale(callback)
+    presets = load_tts_provider_templates(locale=locale)
     rows = [
         [InlineKeyboardButton(text=f"🏢 {tpl.name}", callback_data=f"adm:ttsprovadd_tpl:{tpl.id}")]
         for tpl in presets
     ]
     rows.append(
-        [InlineKeyboardButton(text="🛠️ 自定义 OpenAI 兼容地址", callback_data="adm:ttsprovadd_custom")]
+        [
+            InlineKeyboardButton(
+                text=t("admin_tts.add_prov.btn_custom", locale), callback_data="adm:ttsprovadd_custom"
+            )
+        ]
     )
-    rows.append([InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttshub")])
+    rows.append(
+        [InlineKeyboardButton(text=t("admin_tts.picker.btn_back", locale), callback_data="adm:ttshub")]
+    )
     await _edit_panel(
         callback,
-        "🏢 <b>新增 TTS 供应商</b>\n\n"
-        "请选择常见厂商预设（自动预填 API Base 与协议，仅需发送 API Key），或选择自定义手动填写：",
+        t("admin_tts.add_prov.prompt", locale),
         InlineKeyboardMarkup(inline_keyboard=rows),
         is_html=True,
     )
@@ -226,10 +243,11 @@ async def cb_tts_provider_add_start(callback: CallbackQuery, state: FSMContext) 
 
 @admin_router.callback_query(F.data.startswith("adm:ttsprovadd_tpl:"), SuperAdminFilter())
 async def cb_tts_provider_add_from_preset(callback: CallbackQuery, state: FSMContext) -> None:
+    locale = resolve_admin_locale(callback)
     tpl_id = (callback.data or "").split(":", 2)[-1]
-    tpl = get_tts_provider_template(tpl_id)
+    tpl = get_tts_provider_template(tpl_id, locale=locale)
     if tpl is None:
-        await callback.answer("TTS 预设模板不存在", show_alert=True)
+        await callback.answer(t("admin_tts.err.tpl_missing", locale), show_alert=True)
         return
     await state.clear()
     await state.set_state(AdminTTSInputState.waiting_input)
@@ -241,16 +259,20 @@ async def cb_tts_provider_add_from_preset(callback: CallbackQuery, state: FSMCon
         preset_extra_headers=tpl.extra_headers,
     )
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttsprovadd")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("admin_tts.picker.btn_back", locale), callback_data="adm:ttsprovadd")]
+        ]
     )
     hint_line = f"\n💡 {html.escape(tpl.hint)}" if tpl.hint else ""
     await _edit_panel(
         callback,
-        f"🏢 <b>快速新增 TTS 供应商：{html.escape(tpl.name)}</b>\n\n"
-        f"- API Base：<code>{html.escape(tpl.api_base)}</code>{hint_line}\n\n"
-        "请直接发送 <b>API Key</b>（发后自动撤回，自动沿用预设名称建档）；\n"
-        "如需自定义名称，可按 2 行发送（第 1 行名称、第 2 行 API Key）。\n\n"
-        "发送 /cancel 可取消。",
+        t(
+            "admin_tts.add_prov.preset_prompt",
+            locale,
+            name=html.escape(tpl.name),
+            api_base=html.escape(tpl.api_base),
+            hint_line=hint_line,
+        ),
         kb,
         is_html=True,
     )
@@ -260,20 +282,15 @@ async def cb_tts_provider_add_from_preset(callback: CallbackQuery, state: FSMCon
 @admin_router.callback_query(F.data == "adm:ttsprovadd_custom", SuperAdminFilter())
 async def cb_tts_provider_add_custom(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
+    locale = resolve_admin_locale(callback)
     await state.set_state(AdminTTSInputState.waiting_input)
     await state.update_data(tts_action="add_provider")
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data="adm:ttsprovadd")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("admin_tts.picker.btn_back", locale), callback_data="adm:ttsprovadd")]
+        ]
     )
-    hint = (
-        "🏢 <b>自定义新增 TTS 供应商（OpenAI 兼容协议）</b>\n\n"
-        "请按 <b>3 行</b> 发送供应商信息（含 Key，发送后本条消息将自动删除）：\n"
-        "第 1 行：供应商名称（如 <code>Fish Audio</code>）\n"
-        "第 2 行：API Base（如 <code>https://api.fish.audio/compat/v1</code>）\n"
-        "第 3 行：API Key\n\n"
-        "发送 /cancel 可取消。"
-    )
-    await _edit_panel(callback, hint, kb, is_html=True)
+    await _edit_panel(callback, t("admin_tts.add_prov.custom_prompt", locale), kb, is_html=True)
     await callback.answer()
 
 
@@ -289,40 +306,46 @@ async def cb_tts_import_template_voices(
 ) -> None:
     """从本地 templates/tts_presets.json 幂等一键导入示例音色至当前 TTS 供应商。"""
     await state.clear()
+    locale = resolve_admin_locale(callback)
     raw_cb = callback.data or ""
     parts = raw_cb.split(":")
     pid = _parse_cb_entity_id(raw_cb)
     if pid is None:
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     async with session_factory() as session:
         provider = await tts_repository.get_provider(session, pid)
     if provider is None:
-        await callback.answer("供应商不存在", show_alert=True)
+        await callback.answer(t("admin_tts.err.prov_missing", locale), show_alert=True)
         return
 
     tpl = (
-        get_tts_provider_template(parts[3])
+        get_tts_provider_template(parts[3], locale=locale)
         if raw_cb.startswith("adm:ttsvoice_import_tpl:") and len(parts) >= 4
-        else match_tts_provider_template_by_base(provider.api_base)
+        else match_tts_provider_template_by_base(provider.api_base, locale=locale)
     )
     if tpl is None:
-        presets = load_tts_provider_templates()
+        presets = load_tts_provider_templates(locale=locale)
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"📥 导入 {p.name} 示例音色（{len(p.voices)} 个）",
+                    text=t("admin_tts.import.btn_pack", locale, name=p.name, count=len(p.voices)),
                     callback_data=f"adm:ttsvoice_import_tpl:{pid}:{p.id}",
                 )
             ]
             for p in presets
             if p.voices
         ]
-        rows.append([InlineKeyboardButton(text="🔙 返回供应商", callback_data=f"adm:ttsprov:{pid}")])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t("admin_tts.voice.btn_back_prov", locale), callback_data=f"adm:ttsprov:{pid}"
+                )
+            ]
+        )
         await _edit_panel(
             callback,
-            f"📥 <b>为「{html.escape(provider.name)}」选择示例音色包</b>\n\n"
-            "当前供应商地址为自定义地址，请选择要导入的本地示例音色包（同名音色将自动跳过）：",
+            t("admin_tts.import.choose_pack", locale, name=html.escape(provider.name)),
             InlineKeyboardMarkup(inline_keyboard=rows),
             is_html=True,
         )
@@ -355,17 +378,22 @@ async def cb_tts_import_template_voices(
     async with session_factory() as session:
         updated_prov = await tts_repository.get_provider(session, pid)
     if updated_prov is not None:
-        prefix = (
-            f"📥 <b>{html.escape(tpl.name)} 示例音色导入完成</b>："
-            f"新增 <code>{imported}</code> 个，跳过同名 <code>{skipped}</code> 个。"
+        prefix = t(
+            "admin_tts.import.done_prefix",
+            locale,
+            name=html.escape(tpl.name),
+            imported=imported,
+            skipped=skipped,
         )
         await _edit_panel(
             callback,
-            f"{prefix}\n\n{_render_tts_provider_text(updated_prov)}",
-            _build_tts_provider_keyboard(updated_prov),
+            f"{prefix}\n\n{_render_tts_provider_text(updated_prov, locale=locale)}",
+            _build_tts_provider_keyboard(updated_prov, locale=locale),
             is_html=True,
         )
-    await callback.answer(f"新增 {imported} 个，跳过 {skipped} 个")
+    await callback.answer(
+        t("admin_tts.import.done_toast", locale, imported=imported, skipped=skipped)
+    )
 
 
 @admin_router.callback_query(F.data.startswith("adm:ttsprov:"), SuperAdminFilter())
@@ -376,19 +404,23 @@ async def cb_tts_provider_detail(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await state.clear()
+    locale = resolve_admin_locale(callback)
     pid = _parse_cb_entity_id(callback.data)
     if pid is None:
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     async with session_factory() as session:
         provider = await tts_repository.get_provider(session, pid)
         panel = (
-            (_render_tts_provider_text(provider), _build_tts_provider_keyboard(provider))
+            (
+                _render_tts_provider_text(provider, locale=locale),
+                _build_tts_provider_keyboard(provider, locale=locale),
+            )
             if provider
             else None
         )
     if not panel:
-        await callback.answer("供应商不存在", show_alert=True)
+        await callback.answer(t("admin_tts.err.prov_missing", locale), show_alert=True)
         return
     await _edit_panel(callback, *panel, is_html=True)
     await callback.answer()
@@ -396,21 +428,28 @@ async def cb_tts_provider_detail(
 
 @admin_router.callback_query(F.data.startswith("adm:ttsprovedit:"), SuperAdminFilter())
 async def cb_tts_provider_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
+    locale = resolve_admin_locale(callback)
     parts = (callback.data or "").split(":", 3)
     pid = _parse_cb_entity_id(callback.data)
-    if pid is None or len(parts) < 4 or parts[3] not in _PROVIDER_EDIT_PROMPTS:
-        await callback.answer("参数错误", show_alert=True)
+    if pid is None or len(parts) < 4 or parts[3] not in _PROVIDER_EDIT_FIELDS:
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     field = parts[3]
-    label, hint = _PROVIDER_EDIT_PROMPTS[field]
+    label = t(f"admin_tts.prov_edit.{field}.label", locale)
+    hint = t(f"admin_tts.prov_edit.{field}.hint", locale)
     await state.clear()
     await state.set_state(AdminTTSInputState.waiting_input)
     await state.update_data(tts_action=f"edit_provider_{field}", entity_id=pid)
     kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🔙 返回", callback_data=f"adm:ttsprov:{pid}")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("admin_tts.picker.btn_back", locale), callback_data=f"adm:ttsprov:{pid}")]
+        ]
     )
     await _edit_panel(
-        callback, f"✏️ <b>{html.escape(label)}</b>\n\n{hint}\n\n发送 /cancel 可取消。", kb, is_html=True
+        callback,
+        t("admin_tts.edit.prompt", locale, label=html.escape(label), hint=hint),
+        kb,
+        is_html=True,
     )
     await callback.answer()
 
@@ -420,17 +459,18 @@ async def cb_tts_provider_del_confirm(
     callback: CallbackQuery, state: FSMContext | None = None
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     pid = _parse_cb_entity_id(callback.data)
     if pid is None:
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
-    kb = _build_confirm_keyboard("⚠️ 确认删除", f"adm:ttsprovdelok:{pid}", f"adm:ttsprov:{pid}")
-    await _edit_panel(
-        callback,
-        "🗑️ <b>确认删除 TTS 供应商？</b>\n\n该供应商下的所有音色将被级联删除，已绑定群组和人设将自动解除引用。",
-        kb,
-        is_html=True,
+    kb = _build_confirm_keyboard(
+        t("admin_tts.btn.confirm_del", locale),
+        f"adm:ttsprovdelok:{pid}",
+        f"adm:ttsprov:{pid}",
+        locale=locale,
     )
+    await _edit_panel(callback, t("admin_tts.del_prov.confirm", locale), kb, is_html=True)
     await callback.answer()
 
 
@@ -442,11 +482,18 @@ async def cb_tts_provider_del_exec(
     tts_repository: TTSRepository = default_tts_repo,
 ) -> None:
     await clear_tts_state_safe(state)
+    locale = resolve_admin_locale(callback)
     pid = _parse_cb_entity_id(callback.data)
     if pid is None:
-        await callback.answer("参数错误", show_alert=True)
+        await callback.answer(t("admin_tts.err.param", locale), show_alert=True)
         return
     async with session_factory.begin() as session:
         await tts_repository.delete_provider(session, pid)
-    await _refresh_ttshub(callback, session_factory, tts_repository, prefix="✅ TTS 供应商已删除。")
-    await callback.answer("已删除")
+    await _refresh_ttshub(
+        callback,
+        session_factory,
+        tts_repository,
+        prefix=t("admin_tts.del_prov.done_prefix", locale),
+        locale=locale,
+    )
+    await callback.answer(t("admin_tts.toast.deleted", locale))

@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_BOT_TOKENS: list[str] | str = []
     SUPER_ADMIN_IDS: list[int] | str = []
+    # 可选初始界面语言种子（zh-CN / en；仅在全局配置中心未显式覆盖 default_language 时生效）
+    DEFAULT_LANGUAGE: str | None = None
     # 单个 Bot 轮询并发处理的 Update 上限，防止启动恢复积压时瞬时创建过量并发任务（<= 0 表示不限制）
     POLLING_TASKS_CONCURRENCY_LIMIT: int | None = 200
 
@@ -218,6 +220,7 @@ class Settings(BaseSettings):
         return int(val)
 
     @field_validator(
+        "DEFAULT_LANGUAGE",
         "REDIS_PASSWORD",
         "TELETHON_API_ID",
         "TELETHON_API_HASH",

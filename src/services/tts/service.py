@@ -3,6 +3,7 @@
 import logging
 
 from src.db.tts_models import TTSVoice
+from src.i18n import LOCALE_EN, normalize_locale
 from src.services.billing import LLMCallUsage, calculate_tts_credits
 from src.services.global_config import get_global_config
 from src.services.tts.config import resolve_voice_for_preview
@@ -17,6 +18,13 @@ DEFAULT_PREVIEW_TEXT_FISH_S3 = (
     "[playful, chuckling softly] 希望你喜欢我现在的声音哦。"
 )
 DEFAULT_PREVIEW_TEXT_PLAIN = "你好呀！这是一条来自 Chimey 的试听语音，希望你喜欢我现在的声音。"
+DEFAULT_PREVIEW_TEXT_FISH_S3_EN = (
+    "[warm, cheerful tone] Hi there! This is a preview voice from Chimey, "
+    "[playful, chuckling softly] hope you like how I sound!"
+)
+DEFAULT_PREVIEW_TEXT_PLAIN_EN = (
+    "Hi there! This is a preview voice from Chimey. Hope you like how I sound!"
+)
 
 
 class TTSService:
@@ -28,6 +36,8 @@ class TTSService:
         script: str,
         scene: str = "tts",
         chat_id: int | None = None,
+        *,
+        locale: str | None = None,
     ) -> tuple[TTSAudioResult, LLMCallUsage]:
         """执行语音合成并返回 `(audio_result, billing_usage)`。"""
         provider = get_tts_provider(tts_cfg.protocol)
@@ -39,6 +49,7 @@ class TTSService:
             response_format=tts_cfg.response_format,
             extra_headers=tts_cfg.extra_headers,
             timeout=get_global_config().tts_timeout,
+            locale=locale,
         )
         result = await provider.synthesize(
             api_base=tts_cfg.api_base,
@@ -76,15 +87,19 @@ class TTSService:
         self,
         voice: TTSVoice,
         sample_text: str | None = None,
+        *,
+        locale: str | None = None,
     ) -> TTSAudioResult:
         """为管理面板「🔊 试听测试」合成一条示例语音。"""
-        cfg = resolve_voice_for_preview(voice)
-        text = sample_text or (
-            DEFAULT_PREVIEW_TEXT_FISH_S3
-            if cfg.emotion_syntax == "fish_s3"
-            else DEFAULT_PREVIEW_TEXT_PLAIN
-        )
-        result, _ = await self.synthesize(cfg, text, scene="tts_preview")
+        cfg = resolve_voice_for_preview(voice, locale=locale)
+        is_en = normalize_locale(locale) == LOCALE_EN
+        if sample_text:
+            text = sample_text
+        elif cfg.emotion_syntax == "fish_s3":
+            text = DEFAULT_PREVIEW_TEXT_FISH_S3_EN if is_en else DEFAULT_PREVIEW_TEXT_FISH_S3
+        else:
+            text = DEFAULT_PREVIEW_TEXT_PLAIN_EN if is_en else DEFAULT_PREVIEW_TEXT_PLAIN
+        result, _ = await self.synthesize(cfg, text, scene="tts_preview", locale=locale)
         return result
 
 

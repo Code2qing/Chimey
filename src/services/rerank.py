@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from src.i18n import LOCALE_EN, normalize_locale, t
 from src.services.llm.base import build_http_timeout
 from src.services.llm.errors import raise_for_llm_status
 from src.services.llm.factory import get_shared_http_client
@@ -216,24 +217,35 @@ async def test_rerank_connection(
     api_key: str | None,
     model: str | None,
     timeout: float = 10.0,
+    *,
+    locale: str | None = None,
 ) -> tuple[float, float]:
-    """用 2 条中文测试文档实测 Rerank 连通性与响应解析，返回 (Top1 得分, 耗时秒数)。"""
+    """用 2 条测试文档实测 Rerank 连通性与响应解析，返回 (Top1 得分, 耗时秒数)。"""
     clean_base = (api_base or "").strip()
     clean_key = (api_key or "").strip()
     clean_model = (model or "").strip()
     if not clean_base or not clean_model:
-        raise ValueError("请先配置 Rerank 模型与 API Base 后再测试连通性。")
+        raise ValueError(t("ret.err.rerank_not_configured", locale))
     if not clean_key:
-        raise ValueError("请先配置 Rerank API Key 后再测试连通性。")
+        raise ValueError(t("ret.err.rerank_key_missing", locale))
 
-    samples = [
-        {"id": 1, "raw_content": "今晚大家约好七点在公司楼下吃重庆老火锅。"},
-        {"id": 2, "raw_content": "PostgreSQL 18 索引升级与备份脚本已经提交到仓库。"},
-    ]
+    is_en = normalize_locale(locale) == LOCALE_EN
+    if is_en:
+        samples = [
+            {"id": 1, "raw_content": "Everyone agreed to meet at 7 PM downstairs for hotpot tonight."},
+            {"id": 2, "raw_content": "PostgreSQL 18 index upgrade and backup scripts were pushed to the repo."},
+        ]
+        query = "What are we eating tonight?"
+    else:
+        samples = [
+            {"id": 1, "raw_content": "今晚大家约好七点在公司楼下吃重庆老火锅。"},
+            {"id": 2, "raw_content": "PostgreSQL 18 索引升级与备份脚本已经提交到仓库。"},
+        ]
+        query = "晚上吃什么？"
     endpoint, payload, is_cf = build_rerank_request(
         clean_base,
         clean_model,
-        query="晚上吃什么？",
+        query=query,
         documents=[s["raw_content"] for s in samples],
         top_n=2,
     )
@@ -242,14 +254,14 @@ async def test_rerank_connection(
     t_start = time.perf_counter()
     resp = await _post_rerank_with_compat(client, endpoint, payload, headers, timeout)
     elapsed = time.perf_counter() - t_start
-    raise_for_llm_status(resp, "Rerank 接口")
+    raise_for_llm_status(resp, t("ret.err.rerank_label", locale), locale=locale)
     try:
         data = resp.json()
     except Exception as exc:
-        raise ValueError(f"Rerank 接口返回非 JSON 响应：{exc}") from exc
+        raise ValueError(t("ret.err.rerank_non_json", locale, error=exc)) from exc
     raw_list = _extract_raw_rerank_items(data, is_cf)
     if not isinstance(raw_list, list) or not raw_list:
-        raise ValueError("Rerank 接口返回成功，但未解析到有效的重排结果列表。")
+        raise ValueError(t("ret.err.rerank_empty_results", locale))
     parsed = parse_rerank_response(data, samples, top_n=2, is_cf=is_cf)
     top_score = float(parsed[0].get("relevance_score", 0.0)) if parsed else 0.0
     return top_score, elapsed

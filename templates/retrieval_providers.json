@@ -9,7 +9,13 @@
       "default_model": "@cf/qwen/qwen3-embedding-0.6b",
       "default_query_instruction": "Instruct: 给定用户查询，检索出与之最相关的历史群聊记录或对话分块。\nQuery: ",
       "default_dimensions": 1024,
-      "hint": "Cloudflare 控制台主页右侧可复制 Account ID，Token 需具备 Workers AI Read/Run 权限"
+      "hint": "Cloudflare 控制台主页右侧可复制 Account ID，Token 需具备 Workers AI Read/Run 权限",
+      "i18n": {
+        "en": {
+          "default_query_instruction": "Instruct: Given a user query, retrieve the most relevant historical group chat messages or dialogue chunks.\nQuery: ",
+          "hint": "Copy your Account ID from the Cloudflare dashboard sidebar; API Token needs Workers AI Read/Run permission"
+        }
+      }
     },
     {
       "id": "siliconflow",
@@ -19,7 +25,13 @@
       "default_model": "BAAI/bge-m3",
       "default_query_instruction": "",
       "default_dimensions": 1024,
-      "hint": "支持 BAAI/bge-m3（1024 维，免费档可用）与 Qwen/Qwen3-Embedding-0.6B（1024 维）"
+      "hint": "支持 BAAI/bge-m3（1024 维，免费档可用）与 Qwen/Qwen3-Embedding-0.6B（1024 维）",
+      "i18n": {
+        "en": {
+          "name": "SiliconFlow",
+          "hint": "Supports BAAI/bge-m3 (1024d, free tier available) and Qwen/Qwen3-Embedding-0.6B (1024d)"
+        }
+      }
     },
     {
       "id": "dashscope",
@@ -29,7 +41,13 @@
       "default_model": "text-embedding-v4",
       "default_query_instruction": "",
       "default_dimensions": 1024,
-      "hint": "OpenAI 兼容接口，text-embedding-v4 默认输出 1024 维"
+      "hint": "OpenAI 兼容接口，text-embedding-v4 默认输出 1024 维",
+      "i18n": {
+        "en": {
+          "name": "Alibaba DashScope",
+          "hint": "OpenAI-compatible endpoint; text-embedding-v4 outputs 1024 dimensions by default"
+        }
+      }
     },
     {
       "id": "openai",
@@ -39,7 +57,12 @@
       "default_model": "text-embedding-3-small",
       "default_query_instruction": "",
       "default_dimensions": 1536,
-      "hint": "text-embedding-3-small 默认 1536 维，请确保与 .env 中 EMBEDDING_DIMENSIONS 一致"
+      "hint": "text-embedding-3-small 默认 1536 维，请确保与 .env 中 EMBEDDING_DIMENSIONS 一致",
+      "i18n": {
+        "en": {
+          "hint": "text-embedding-3-small outputs 1536 dimensions by default; ensure EMBEDDING_DIMENSIONS in .env matches"
+        }
+      }
     },
     {
       "id": "jina",
@@ -49,7 +72,12 @@
       "default_model": "jina-embeddings-v3",
       "default_query_instruction": "",
       "default_dimensions": 1024,
-      "hint": "Jina 多语言向量模型，默认 1024 维"
+      "hint": "Jina 多语言向量模型，默认 1024 维",
+      "i18n": {
+        "en": {
+          "hint": "Jina multilingual embedding model, 1024 dimensions by default"
+        }
+      }
     },
     {
       "id": "ollama",
@@ -59,7 +87,13 @@
       "default_model": "bge-m3",
       "default_query_instruction": "",
       "default_dimensions": 1024,
-      "hint": "本地部署免费用向量模型，API Key 可留空或填 ollama"
+      "hint": "本地部署免费用向量模型，API Key 可留空或填 ollama",
+      "i18n": {
+        "en": {
+          "name": "Ollama (Local)",
+          "hint": "Free local embedding server; leave API Key empty or enter ollama"
+        }
+      }
     }
   ],
   "rerank": [
@@ -70,7 +104,12 @@
       "requires_account_id": true,
       "api_base_template": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run",
       "default_model": "@cf/baai/bge-reranker-base",
-      "hint": "自动按 Cloudflare Workers AI 专用格式调用，只需填写 Account ID 与 API Token"
+      "hint": "自动按 Cloudflare Workers AI 专用格式调用，只需填写 Account ID 与 API Token",
+      "i18n": {
+        "en": {
+          "hint": "Uses native Cloudflare Workers AI format; just provide Account ID and API Token"
+        }
+      }
     },
     {
       "id": "siliconflow",
@@ -79,7 +118,13 @@
       "requires_account_id": false,
       "api_base": "https://api.siliconflow.cn/v1",
       "default_model": "BAAI/bge-reranker-v2-m3",
-      "hint": "标准 /rerank 兼容协议，推荐 BAAI/bge-reranker-v2-m3（多语言中文效果极佳）"
+      "hint": "标准 /rerank 兼容协议，推荐 BAAI/bge-reranker-v2-m3（多语言中文效果极佳）",
+      "i18n": {
+        "en": {
+          "name": "SiliconFlow",
+          "hint": "Standard /rerank protocol; BAAI/bge-reranker-v2-m3 offers strong multilingual performance"
+        }
+      }
     },
     {
       "id": "jina",
@@ -88,7 +133,12 @@
       "requires_account_id": false,
       "api_base": "https://api.jina.ai/v1",
       "default_model": "jina-reranker-v2-base-multilingual",
-      "hint": "Jina 多语言 Rerank 接口，标准 /rerank 兼容格式"
+      "hint": "Jina 多语言 Rerank 接口，标准 /rerank 兼容格式",
+      "i18n": {
+        "en": {
+          "hint": "Jina multilingual Rerank API using standard /rerank format"
+        }
+      }
     },
     {
       "id": "cohere",
@@ -97,7 +147,12 @@
       "requires_account_id": false,
       "api_base": "https://api.cohere.com/v2",
       "default_model": "rerank-v3.5",
-      "hint": "Cohere 官方 v2 Rerank 接口"
+      "hint": "Cohere 官方 v2 Rerank 接口",
+      "i18n": {
+        "en": {
+          "hint": "Official Cohere v2 Rerank API"
+        }
+      }
     },
     {
       "id": "voyage",
@@ -106,7 +161,12 @@
       "requires_account_id": false,
       "api_base": "https://api.voyageai.com/v1",
       "default_model": "rerank-2.5",
-      "hint": "Voyage Rerank 接口，系统自动兼容其请求与 data 返回格式"
+      "hint": "Voyage Rerank 接口，系统自动兼容其请求与 data 返回格式",
+      "i18n": {
+        "en": {
+          "hint": "Voyage Rerank API (request and data response format handled automatically)"
+        }
+      }
     },
     {
       "id": "dashscope",
@@ -115,7 +175,13 @@
       "requires_account_id": false,
       "api_base": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
       "default_model": "gte-rerank-v2",
-      "hint": "阿里云百炼原生 Rerank 端点，系统自动适配其 input/parameters 请求与 output.results 响应"
+      "hint": "阿里云百炼原生 Rerank 端点，系统自动适配其 input/parameters 请求与 output.results 响应",
+      "i18n": {
+        "en": {
+          "name": "Alibaba DashScope",
+          "hint": "Native Alibaba DashScope Rerank endpoint (input/parameters & output.results handled automatically)"
+        }
+      }
     }
   ]
 }

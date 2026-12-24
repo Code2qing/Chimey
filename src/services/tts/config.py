@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.db.models import Chat, ChatTTSConfig, PersonaPreset, TTSVoice
 from src.db.repositories.tts import TTSRepository
 from src.db.repositories.tts import tts_repo as default_tts_repo
+from src.i18n import t
 from src.services.llm_config import LLMConfigError, decrypt_api_key
 from src.services.tts.types import (
     EMOTION_SYNTAX_LABELS,
@@ -31,107 +32,119 @@ MAX_VOICE_FIELD_LEN = 128
 PROTECTED_HEADER_KEYS = frozenset({"authorization", "content-type", "host", "content-length"})
 
 
-def validate_provider_name(name: str) -> str:
+def validate_provider_name(name: str, *, locale: str | None = None) -> str:
     clean = name.strip()
     if not clean or len(clean) > MAX_PROVIDER_NAME_LEN:
-        raise TTSValidationError(f"供应商名称不能为空且不超过 {MAX_PROVIDER_NAME_LEN} 字符")
+        raise TTSValidationError(t("admin_tts.val.prov_name", locale, max=MAX_PROVIDER_NAME_LEN))
     return clean
 
 
-def validate_api_base(api_base: str) -> str:
+def validate_api_base(api_base: str, *, locale: str | None = None) -> str:
     clean = api_base.strip()
     if not clean.startswith(("http://", "https://")):
-        raise TTSValidationError("API Base 必须以 http:// 或 https:// 开头")
+        raise TTSValidationError(t("admin_tts.val.api_base_scheme", locale))
     if len(clean) > MAX_API_BASE_LEN:
-        raise TTSValidationError(f"API Base 长度不能超过 {MAX_API_BASE_LEN} 字符")
+        raise TTSValidationError(t("admin_tts.val.api_base_len", locale, max=MAX_API_BASE_LEN))
     return clean
 
 
 def validate_tts_provider_fields(
-    name: str, api_base: str, api_key: str, protocol: str = "openai_compat"
+    name: str,
+    api_base: str,
+    api_key: str,
+    protocol: str = "openai_compat",
+    *,
+    locale: str | None = None,
 ) -> None:
     """校验新增 TTS 供应商的基础字段（Single Source of Truth）。"""
-    validate_provider_name(name)
-    validate_api_base(api_base)
+    validate_provider_name(name, locale=locale)
+    validate_api_base(api_base, locale=locale)
     if not api_key.strip():
-        raise TTSValidationError("API Key 不能为空")
+        raise TTSValidationError(t("admin_tts.val.api_key_empty", locale))
     if protocol.strip() not in SUPPORTED_TTS_PROTOCOLS:
-        raise TTSValidationError(f"不支持的协议类型：{protocol}")
+        raise TTSValidationError(t("admin_tts.val.unsupported_proto", locale, protocol=protocol))
 
 
-def validate_voice_text_field(raw: str, label: str) -> str:
+def validate_voice_text_field(raw: str, label: str, *, locale: str | None = None) -> str:
     clean = raw.strip()
     if not clean or len(clean) > MAX_VOICE_FIELD_LEN:
-        raise TTSValidationError(f"{label}不能为空且不超过 {MAX_VOICE_FIELD_LEN} 字符")
+        raise TTSValidationError(
+            t("admin_tts.val.text_field", locale, label=label, max=MAX_VOICE_FIELD_LEN)
+        )
     return clean
 
 
-def validate_optional_voice_id(raw: str) -> str:
+def validate_optional_voice_id(raw: str, *, locale: str | None = None) -> str:
     clean = raw.strip()
-    if not clean or clean in ("-", "无"):
+    if not clean or clean.lower() in ("-", "无", "none"):
         return ""
     if len(clean) > MAX_VOICE_FIELD_LEN:
-        raise TTSValidationError(f"Voice ID 长度不能超过 {MAX_VOICE_FIELD_LEN} 字符")
+        raise TTSValidationError(t("admin_tts.val.voice_id_len", locale, max=MAX_VOICE_FIELD_LEN))
     return clean
 
 
-def parse_extra_headers_json(raw: str) -> dict[str, str]:
+def parse_extra_headers_json(raw: str, *, locale: str | None = None) -> dict[str, str]:
     """解析超管输入的扩展请求头 JSON（拦截 CRLF 注入与保留系统头；支持 '-' 或 '{}' 清空）。"""
     clean = raw.strip()
-    if clean in ("-", "无", "{}"):
+    if clean.lower() in ("-", "无", "none", "{}"):
         return {}
     try:
         parsed = json.loads(clean)
     except Exception as exc:
-        raise TTSValidationError(f"JSON 格式无效：{exc}") from exc
+        raise TTSValidationError(t("admin_tts.val.json_invalid", locale, error=exc)) from exc
     if not isinstance(parsed, dict):
-        raise TTSValidationError('扩展请求头必须是 JSON 对象，如 {"X-Fish-Latency": "normal"}')
+        raise TTSValidationError(t("admin_tts.val.headers_dict", locale))
     headers: dict[str, str] = {}
     for k, v in parsed.items():
         key = str(k).strip()
         val = str(v).strip()
         if not key or not val:
-            raise TTSValidationError("请求头键和值均不能为空")
+            raise TTSValidationError(t("admin_tts.val.header_empty", locale))
         if any(ch in key or ch in val for ch in ("\r", "\n")):
-            raise TTSValidationError("请求头键和值不能包含换行符")
+            raise TTSValidationError(t("admin_tts.val.header_newline", locale))
         if key.lower() in PROTECTED_HEADER_KEYS:
-            raise TTSValidationError(f"不允许覆写系统保留请求头：{key}")
+            raise TTSValidationError(t("admin_tts.val.header_protected", locale, key=key))
         headers[key] = val
     return headers
 
 
-def validate_voice_speed(raw: str) -> float:
+def validate_voice_speed(raw: str, *, locale: str | None = None) -> float:
     try:
         val = float(raw.strip())
     except ValueError as exc:
-        raise TTSValidationError("语速必须是数字（如 1.0，范围 0.5 ~ 2.0）") from exc
+        raise TTSValidationError(t("admin_tts.val.speed_num", locale)) from exc
     if not math.isfinite(val) or not (0.5 <= val <= 2.0):
-        raise TTSValidationError("语速需在 0.5 ~ 2.0 之间")
+        raise TTSValidationError(t("admin_tts.val.speed_range", locale))
     return round(val, 2)
 
 
-def validate_price_per_m_bytes(raw: str) -> float:
+def validate_price_per_m_bytes(raw: str, *, locale: str | None = None) -> float:
     try:
         val = float(raw.strip())
     except ValueError as exc:
-        raise TTSValidationError("单价必须是非负数字（Credits / 1M UTF-8 字节）") from exc
+        raise TTSValidationError(t("admin_tts.val.price_num", locale)) from exc
     if not math.isfinite(val) or val < 0:
-        raise TTSValidationError("单价必须是有限的非负数字")
+        raise TTSValidationError(t("admin_tts.val.price_finite", locale))
     return val
 
 
-def validate_emotion_syntax(syntax: str) -> str:
+def validate_emotion_syntax(syntax: str, *, locale: str | None = None) -> str:
     clean = syntax.strip()
     if clean not in EMOTION_SYNTAX_LABELS:
-        raise TTSValidationError(f"不支持的情绪控制语法：{syntax}")
+        raise TTSValidationError(t("admin_tts.val.syntax_unsupported", locale, syntax=syntax))
     return clean
 
 
-def validate_audio_format(fmt: str) -> str:
+def validate_audio_format(fmt: str, *, locale: str | None = None) -> str:
     clean = fmt.strip().lower()
     if clean not in SUPPORTED_AUDIO_FORMATS:
         raise TTSValidationError(
-            f"不支持的音频格式：{fmt}（可选：{', '.join(SUPPORTED_AUDIO_FORMATS)}）"
+            t(
+                "admin_tts.val.fmt_unsupported",
+                locale,
+                fmt=fmt,
+                choices=", ".join(SUPPORTED_AUDIO_FORMATS),
+            )
         )
     return clean
 
@@ -187,15 +200,17 @@ def build_resolved_tts_config(
     voice_source: Literal["group", "persona", "global", "preview"],
     auto_max_chars: int,
     explicit_max_chars: int,
+    *,
+    locale: str | None = None,
 ) -> ResolvedTTSConfig:
     """将已加载 provider 的 TTSVoice 解密并装配为无状态 ResolvedTTSConfig。"""
     provider = getattr(voice, "provider", None)
     if provider is None or not provider.api_base or not provider.api_key_enc:
-        raise TTSConfigError("TTS 音色所属供应商配置缺失或不完整")
+        raise TTSConfigError(t("admin_tts.err.prov_incomplete", locale))
     try:
-        api_key = decrypt_api_key(provider.api_key_enc)
+        api_key = decrypt_api_key(provider.api_key_enc, locale=locale)
     except LLMConfigError as exc:
-        raise TTSConfigError(f"TTS API Key 解密失败：{exc}") from exc
+        raise TTSConfigError(t("admin_tts.err.key_decrypt_fail", locale, error=exc)) from exc
     raw_headers: Any = getattr(provider, "extra_headers", None) or {}
     extra_headers = (
         {str(k): str(v) for k, v in raw_headers.items()}
@@ -225,13 +240,18 @@ def build_resolved_tts_config(
     )
 
 
-def resolve_voice_for_preview(voice: TTSVoice) -> ResolvedTTSConfig:
+def resolve_voice_for_preview(
+    voice: TTSVoice,
+    *,
+    locale: str | None = None,
+) -> ResolvedTTSConfig:
     """为超管面板「🔊 试听测试」构造单次合成配置。"""
     return build_resolved_tts_config(
         voice=voice,
         voice_source="preview",
         auto_max_chars=DEFAULT_TTS_AUTO_MAX_CHARS,
         explicit_max_chars=DEFAULT_TTS_EXPLICIT_MAX_CHARS,
+        locale=locale,
     )
 
 

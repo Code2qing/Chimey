@@ -3,6 +3,7 @@
 import asyncio
 import html
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from aiogram import F
@@ -32,12 +33,18 @@ from src.db.repositories import ChatRepository, LLMRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.repositories import llm_repo as default_llm_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, resolve_chat_locale, resolve_user_locale, t
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
 from src.services.global_config_schema import normalize_chat_max_iterations
 from src.services.llm import LLMAuthError
-from src.services.llm_config import LLMConfigError, ResolvedLLMConfig, resolve_chat_llm_config
+from src.services.llm_config import (
+    LLMConfigError,
+    LLMNotConfiguredError,
+    ResolvedLLMConfig,
+    resolve_chat_llm_config,
+)
 from src.services.memory import memory_service
 from src.services.persona import format_persona_summary_label, resolve_effective_system_prompt
 from src.services.tts.config import resolve_chat_tts_config
@@ -87,22 +94,27 @@ async def _safe_log_proxy_usage(
 
 
 def _build_proxy_confirm_payload(
-    chat_id: int, chat_title: str, timezone_str: str, persona_label: str
+    chat_id: int,
+    chat_title: str,
+    timezone_str: str,
+    persona_label: str,
+    *,
+    locale: str | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """构造进入代理会话模式的确认文案（受控 HTML）与内联操作键盘。"""
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[
-            InlineKeyboardButton(text="❌ 退出会话", callback_data="proxy_exit"),
-            InlineKeyboardButton(text="🔄 切换群组", callback_data="proxy_switch"),
+            InlineKeyboardButton(text=t("adm.proxy.btn.exit", locale), callback_data="proxy_exit"),
+            InlineKeyboardButton(text=t("adm.proxy.btn.switch", locale), callback_data="proxy_switch"),
         ]]
     )
-    confirm_text = (
-        f"🟢 <b>已进入【{html.escape(chat_title)}】的代理会话模式！</b>\n\n"
-        f"- <b>目标群 ID</b>：<code>{chat_id}</code>\n"
-        f"- <b>群组时区</b>：<code>{html.escape(timezone_str)}</code>\n"
-        f"- <b>生效人设</b>：{html.escape(persona_label)}\n\n"
-        "💬 接下来您在此私聊中发送的任何文字，都将直接调取该群的历史记忆与最新人设进行问答。\n\n"
-        "👉 发送 /exit、/cancel 或点击下方按钮随时退出。"
+    confirm_text = t(
+        "adm.proxy.entered",
+        locale,
+        title=html.escape(chat_title),
+        chat_id=chat_id,
+        tz=html.escape(timezone_str),
+        persona=html.escape(persona_label),
     )
     return confirm_text, kb
 
@@ -115,20 +127,21 @@ async def cb_select_proxy_chat(
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """响应内联按钮点击，进入指定群组的代理会话状态"""
+    locale = resolve_admin_locale(callback)
     try:
         target_chat_id = int(callback.data.split(":")[1])
     except (ValueError, IndexError):
-        await callback.answer("参数解析失败", show_alert=True)
+        await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
     async with session_factory() as session:
         chat_rec = await chat_repo.get_chat(session, target_chat_id)
     if not chat_rec:
-        await callback.answer("未找到该群组记录", show_alert=True)
+        await callback.answer(t("adm.proxy.err.chat_not_found", locale), show_alert=True)
         return
     chat_title = chat_rec.title or f"Chat {chat_rec.chat_id}"
     timezone_str = chat_rec.timezone or "Asia/Shanghai"
     effective_prompt = resolve_effective_system_prompt(chat_rec)
-    persona_label = format_persona_summary_label(chat_rec)
+    persona_label = format_persona_summary_label(chat_rec, locale=locale)
     await state.clear()
     await state.set_state(AdminProxyChatState.chatting)
     await state.update_data(
@@ -138,24 +151,25 @@ async def cb_select_proxy_chat(
         custom_prompt=effective_prompt,
     )
     confirm_text, kb = _build_proxy_confirm_payload(
-        chat_rec.chat_id, chat_title, timezone_str, persona_label
+        chat_rec.chat_id, chat_title, timezone_str, persona_label, locale=locale
     )
     await _edit_panel(callback, confirm_text, kb, is_html=True)
-    await callback.answer(f"已切换至 {chat_title}")
+    await callback.answer(t("adm.proxy.toast.switched", locale, title=chat_title))
 
 
 @admin_router.callback_query(F.data == "proxy_exit", SuperAdminFilter())
 async def cb_exit_proxy_chat(callback: CallbackQuery, state: FSMContext) -> None:
     """通过按钮退出代理会话模式"""
+    locale = resolve_admin_locale(callback)
     data = await state.get_data()
-    title = str(data.get("target_chat_title") or "群组")
+    title = str(data.get("target_chat_title") or t("entry.exit.default_group", locale))
     await state.clear()
     await _edit_panel(
         callback,
-        f"🔴 已退出【{html.escape(title)}】的代理会话模式，恢复管理员普通控制台。",
+        t("adm.proxy.exited", locale, title=html.escape(title)),
         is_html=True,
     )
-    await callback.answer("已退出会话模式")
+    await callback.answer(t("adm.proxy.toast.exited", locale))
 
 
 @admin_router.callback_query(F.data == "proxy_switch", SuperAdminFilter())
@@ -165,15 +179,16 @@ async def cb_switch_proxy_chat(
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """重新展示群组列表供管理员切换"""
+    locale = resolve_admin_locale(callback)
     async with session_factory() as session:
         chats = await chat_repo.list_all_chats(session)
-        kb = _build_proxy_chat_keyboard(chats) if chats else None
+        kb = _build_proxy_chat_keyboard(chats, locale=locale) if chats else None
     if not kb:
-        await callback.answer("无可用群组", show_alert=True)
+        await callback.answer(t("adm.proxy.no_groups_short", locale), show_alert=True)
         return
     await _edit_panel(
         callback,
-        "👑 <b>请选择要切换进入的目标群组：</b>",
+        t("adm.proxy.switch_prompt", locale),
         kb,
         is_html=True,
     )
@@ -183,8 +198,24 @@ async def cb_switch_proxy_chat(
 @admin_router.callback_query(F.data == "proxy_cancel", SuperAdminFilter())
 async def cb_cancel_proxy_chat(callback: CallbackQuery) -> None:
     """取消群组选择"""
-    await _edit_panel(callback, "已取消选择。", is_html=True)
+    locale = resolve_admin_locale(callback)
+    await _edit_panel(callback, t("adm.proxy.cancelled", locale), is_html=True)
     await callback.answer()
+
+
+@dataclass(slots=True)
+class _ProxyContext:
+    """代理对话短只读事务加载的标量上下文，避免持有 ORM 对象。"""
+
+    llm_cfg: ResolvedLLMConfig | None
+    recent_context: list[dict[str, str]]
+    timezone_str: str
+    title: str
+    custom_prompt: str | None
+    tts_cfg: ResolvedTTSConfig | None
+    max_iterations: int | None
+    chat_language: str | None
+    err_text: str | None = None
 
 
 async def _load_proxy_context(
@@ -194,21 +225,15 @@ async def _load_proxy_context(
     fallback_title: str,
     fallback_prompt: str | None,
     chat_repo: ChatRepository = default_chat_repo,
-) -> tuple[
-    ResolvedLLMConfig | None,
-    list[dict[str, str]],
-    str,
-    str,
-    str | None,
-    ResolvedTTSConfig | None,
-    int | None,
-    str | None,
-]:
-    """短只读事务：实时读取最新群配置（时区、标题、生效人设、最大迭代轮数）、解析按群 LLM/TTS 配置并构建工作记忆。"""
+    *,
+    locale: str | None = None,
+) -> _ProxyContext:
+    """短只读事务：实时读取最新群配置（时区、标题、语言、生效人设、最大迭代轮数）、解析按群 LLM/TTS 配置并构建工作记忆。"""
     live_tz = fallback_timezone
     live_title = fallback_title
     live_prompt = fallback_prompt
     live_max_iter: int | None = None
+    live_lang: str | None = None
     async with session_factory() as session:
         chat_rec = await chat_repo.get_chat(session, target_chat_id)
         if chat_rec is not None and isinstance(getattr(chat_rec, "chat_id", None), int):
@@ -222,15 +247,29 @@ async def _load_proxy_context(
             live_max_iter = normalize_chat_max_iterations(
                 getattr(chat_rec, "agent_max_iterations", None)
             )
+            raw_lang = getattr(chat_rec, "language", None)
+            if isinstance(raw_lang, str) and raw_lang.strip():
+                live_lang = raw_lang.strip()
         try:
-            llm_cfg = await resolve_chat_llm_config(session, target_chat_id, chat_repo)
+            llm_cfg = await resolve_chat_llm_config(
+                session, target_chat_id, chat_repo, locale=locale
+            )
+        except LLMNotConfiguredError:
+            return _ProxyContext(
+                None, [], live_tz, live_title, live_prompt, None, None, live_lang,
+                f"⚠️ {t('chat.llm_not_configured', locale)}",
+            )
         except LLMConfigError as exc:
-            return None, [], live_tz, live_title, live_prompt, None, None, f"⚠️ {exc}"
+            return _ProxyContext(
+                None, [], live_tz, live_title, live_prompt, None, None, live_lang, f"⚠️ {exc}"
+            )
         tts_cfg = await resolve_chat_tts_config(session, target_chat_id, chat_record=chat_rec)
         recent_context = await memory_service.build_working_memory(
             session=session, chat_id=target_chat_id, timezone_str=live_tz
         )
-    return llm_cfg, recent_context, live_tz, live_title, live_prompt, tts_cfg, live_max_iter, None
+    return _ProxyContext(
+        llm_cfg, recent_context, live_tz, live_title, live_prompt, tts_cfg, live_max_iter, live_lang
+    )
 
 
 async def _handle_proxy_turn_error(
@@ -242,6 +281,8 @@ async def _handle_proxy_turn_error(
     bot: Any,
     is_custom_llm: bool,
     llm_repo: LLMRepository = default_llm_repo,
+    *,
+    locale: str | None = None,
 ) -> None:
     """代理对话失败时落账部分消耗并在自定义 Key 失效时反馈管理员。"""
     await _safe_log_proxy_usage(
@@ -254,7 +295,9 @@ async def _handle_proxy_turn_error(
     )
     if isinstance(exc, LLMAuthError) and is_custom_llm:
         await safe_send_message(
-            bot, message.chat.id, "⚠️ 目标群 LLM 配置的 API Key 已失效（无效或欠费），请检查该群的 LLM 配置。",
+            bot,
+            message.chat.id,
+            t("adm.proxy.auth_error", locale),
             reply_to_message_id=message.message_id,
         )
         return
@@ -270,6 +313,8 @@ async def _send_proxy_success_reply(
     reply_content: Any,
     llm_repo: LLMRepository,
     tts_cfg: ResolvedTTSConfig | None = None,
+    *,
+    locale: str | None = None,
 ) -> None:
     """记录成功调用流水，并按需合成语音后将回复消息发回管理员私聊。"""
     delivery = await prepare_and_synthesize_tts(
@@ -279,6 +324,7 @@ async def _send_proxy_success_reply(
         tts_config=tts_cfg,
         scene="admin_proxy_tts",
         source_chat_id=target_chat_id,
+        locale=locale,
     )
     records = list(getattr(reply_content, "usage_records", None) or [])
     if delivery.usage is not None:
@@ -303,20 +349,18 @@ async def _execute_proxy_turn(
     message: Message,
     bot: Any,
     session_factory: SessionFactory,
-    llm_cfg: ResolvedLLMConfig,
     target_chat_id: int,
-    target_chat_title: str,
-    timezone_str: str,
-    custom_system_prompt: str | None,
+    proxy_ctx: _ProxyContext,
     user_query: str,
     image_data_url: str | None,
-    recent_context: list[dict[str, str]],
     llm_repo: LLMRepository = default_llm_repo,
-    tts_cfg: ResolvedTTSConfig | None = None,
     typing_task: asyncio.Task[Any] | None = None,
-    max_iterations: int | None = None,
+    *,
+    locale: str | None = None,
 ) -> None:
     """在无长事务状态下执行代理 Agent 对话、记录流水并返回给管理员私聊。"""
+    llm_cfg = proxy_ctx.llm_cfg
+    assert llm_cfg is not None
     sender = message.from_user
     sender_name = (sender.full_name or sender.username or "Admin") if sender else "Admin"
     sender_id = sender.id if sender else None
@@ -325,42 +369,53 @@ async def _execute_proxy_turn(
         chat_kwargs: dict[str, Any] = {
             "session_factory": session_factory,
             "chat_id": target_chat_id,
-            "chat_title": target_chat_title,
-            "timezone_str": timezone_str,
+            "chat_title": proxy_ctx.title,
+            "timezone_str": proxy_ctx.timezone_str,
             "user_query": user_query,
-            "recent_context": recent_context,
+            "recent_context": proxy_ctx.recent_context,
             "llm_config": llm_cfg,
-            "custom_system_prompt": custom_system_prompt,
+            "custom_system_prompt": proxy_ctx.custom_prompt,
             "sender_name": sender_name,
             "bot_name": bot_info.full_name or bot_info.username or "Chimey",
             "image_data_url": image_data_url,
+            "chat_language": resolve_chat_locale(proxy_ctx.chat_language),
         }
-        if tts_cfg is not None:
-            chat_kwargs["tts_config"] = tts_cfg
-        if max_iterations is not None:
-            chat_kwargs["max_iterations"] = max_iterations
+        if proxy_ctx.tts_cfg is not None:
+            chat_kwargs["tts_config"] = proxy_ctx.tts_cfg
+        if proxy_ctx.max_iterations is not None:
+            chat_kwargs["max_iterations"] = proxy_ctx.max_iterations
         reply_content = await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_proxy_turn_error(
             exc, session_factory, target_chat_id, sender_id,
-            message, bot, llm_cfg.is_custom, llm_repo=llm_repo,
+            message, bot, llm_cfg.is_custom, llm_repo=llm_repo, locale=locale,
         )
         return
     if typing_task is not None:
         await _stop_typing_task(typing_task)
     await _send_proxy_success_reply(
-        session_factory, target_chat_id, sender_id, message, bot, reply_content, llm_repo, tts_cfg=tts_cfg
+        session_factory, target_chat_id, sender_id, message, bot,
+        reply_content, llm_repo, tts_cfg=proxy_ctx.tts_cfg, locale=locale,
     )
 
 
-async def _resolve_proxy_query(bot: Any, message: Message) -> tuple[str | None, str | None]:
+async def _resolve_proxy_query(
+    bot: Any, message: Message, *, locale: str | None = None
+) -> tuple[str | None, str | None]:
     """提取代理私聊提问文本与图片 Data URL；图片下载失败时已提示并返回 (None, None)。"""
     image_data_url = await extract_and_download_photo(bot, message)
     if extract_target_photo(message) is not None and not image_data_url:
-        await safe_send_message(bot, message.chat.id, "⚠️ 图片获取失败，请稍后重新发送图片重试。", reply_to_message_id=message.message_id)
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            t("chat.image_fetch_failed", locale),
+            reply_to_message_id=message.message_id,
+        )
         return None, None
     raw_text = (message.text or message.caption or "").strip()
-    user_query = raw_text or ("请帮我查看并分析这张图片。" if image_data_url else "你好！")
+    user_query = raw_text or (
+        t("chat.default_photo_query", locale) if image_data_url else t("adm.proxy.default_hello", locale)
+    )
     return user_query, image_data_url
 
 
@@ -380,46 +435,45 @@ async def handle_proxy_chat_message(
 ) -> None:
     """处于群组代理状态下，将管理员私聊发言代入目标群执行问答并将结果发回私聊"""
     bot = message.bot
+    locale = resolve_admin_locale(message)
     data = await state.get_data()
     target_chat_id = data.get("target_chat_id")
     if not target_chat_id:
         await state.clear()
-        await safe_send_message(bot, message.chat.id, "⚠️ 会话状态已失效，已退出代理模式。请重新发送 /chat 选择群组。", reply_to_message_id=message.message_id)
+        await safe_send_message(
+            bot,
+            message.chat.id,
+            t("adm.proxy.session_expired", locale),
+            reply_to_message_id=message.message_id,
+        )
         return
-    user_query, image_data_url = await _resolve_proxy_query(bot, message)
+    user_query, image_data_url = await _resolve_proxy_query(bot, message, locale=locale)
     if user_query is None:
         return
     timezone_str = data.get("timezone", "Asia/Shanghai")
-    fallback_title = data.get("target_chat_title", "群聊")
+    fallback_title = data.get("target_chat_title") or t("entry.exit.default_group", locale)
     fallback_prompt = data.get("custom_prompt")
-    (
-        llm_cfg,
-        recent_context,
-        live_tz,
-        live_title,
-        live_prompt,
-        tts_cfg,
-        live_max_iter,
-        err_text,
-    ) = await _load_proxy_context(
+    proxy_ctx = await _load_proxy_context(
         session_factory,
         target_chat_id,
         timezone_str,
         fallback_title,
         fallback_prompt,
         chat_repo=chat_repo,
+        locale=locale,
     )
-    if err_text or llm_cfg is None:
-        if err_text:
-            await safe_send_message(bot, message.chat.id, err_text, reply_to_message_id=message.message_id)
+    if proxy_ctx.err_text or proxy_ctx.llm_cfg is None:
+        if proxy_ctx.err_text:
+            await safe_send_message(
+                bot, message.chat.id, proxy_ctx.err_text, reply_to_message_id=message.message_id
+            )
         return
     typing_task = asyncio.create_task(_keep_typing_alive(bot, message.chat.id))
     try:
         await _execute_proxy_turn(
-            message, bot, session_factory, llm_cfg, target_chat_id,
-            live_title, live_tz, live_prompt,
-            user_query, image_data_url, recent_context, llm_repo=llm_repo,
-            tts_cfg=tts_cfg, typing_task=typing_task, max_iterations=live_max_iter,
+            message, bot, session_factory, target_chat_id, proxy_ctx,
+            user_query, image_data_url, llm_repo=llm_repo,
+            typing_task=typing_task, locale=locale,
         )
     finally:
         await _stop_typing_task(typing_task)
@@ -428,9 +482,6 @@ async def handle_proxy_chat_message(
 @admin_router.message(F.chat.type == "private")
 async def fallback_private(message: Message) -> None:
     bot = message.bot
-    text = (
-        "👋 你好！我是 **Chimey（轻铃）**，有记忆、懂气氛的 Telegram AI 群友。\n\n"
-        "💡 请把我拉进群组并由管理员激活后，在群里 `@我`、发 `/ask` 或直接回复我的消息开聊。\n"
-        "ℹ️ 私聊管理功能仅限超级管理员使用，发送 /start 可查看功能介绍。"
-    )
+    locale = resolve_user_locale(message)
+    text = t("adm.proxy.fallback_private", locale)
     await safe_send_message(bot, message.chat.id, text, reply_to_message_id=message.message_id)

@@ -2,6 +2,8 @@
 
 import httpx
 
+from src.i18n import LOCALE_EN, normalize_locale
+
 
 class LLMError(Exception):
     """LLM 调用基础异常。"""
@@ -44,14 +46,35 @@ def _extract_error_message(resp: httpx.Response) -> str:
     return str(data)[:300]
 
 
-def raise_for_llm_status(resp: httpx.Response, provider_label: str = "LLM") -> None:
+def raise_for_llm_status(
+    resp: httpx.Response,
+    provider_label: str = "LLM",
+    *,
+    locale: str | None = None,
+) -> None:
     """将 HTTP 错误状态码映射为统一的 LLM 领域异常。"""
     if resp.is_success:
         return
     detail = _extract_error_message(resp)
     code = resp.status_code
+    is_en = normalize_locale(locale) == LOCALE_EN
     if code in (401, 403):
-        raise LLMAuthError(f"{provider_label} 鉴权失败 (HTTP {code}): {detail}")
+        msg = (
+            f"{provider_label} authentication failed (HTTP {code}): {detail}"
+            if is_en
+            else f"{provider_label} 鉴权失败 (HTTP {code}): {detail}"
+        )
+        raise LLMAuthError(msg)
     if code == 429:
-        raise LLMRateLimitError(f"{provider_label} 触发限流 (HTTP 429): {detail}")
-    raise LLMRequestError(f"{provider_label} 请求失败 (HTTP {code}): {detail}", status_code=code)
+        msg = (
+            f"{provider_label} rate-limited (HTTP 429): {detail}"
+            if is_en
+            else f"{provider_label} 触发限流 (HTTP 429): {detail}"
+        )
+        raise LLMRateLimitError(msg)
+    msg = (
+        f"{provider_label} request failed (HTTP {code}): {detail}"
+        if is_en
+        else f"{provider_label} 请求失败 (HTTP {code}): {detail}"
+    )
+    raise LLMRequestError(msg, status_code=code)

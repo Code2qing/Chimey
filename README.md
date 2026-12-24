@@ -2,9 +2,11 @@
 
 <img src="docs/assets/chimey-logo.webp" width="180" alt="Chimey Logo" />
 
-# Chimey (轻铃)
+# Chimey
 
-**有记忆、懂气氛的 Telegram AI 群友 —— 百变人设与专属音色，记得住几年群史，看得懂图、发得出语音，聊到点上才插话**
+**A Telegram AI groupmate with long-term memory and social awareness — customizable personas & expressive voices, years of searchable group history, multimodal vision, and well-timed proactive engagement**
+
+**🌐 English · [简体中文](README.zh-CN.md)**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![aiogram](https://img.shields.io/badge/aiogram-3.17%2B-2CA5E0?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
@@ -12,546 +14,383 @@
 [![Redis](https://img.shields.io/badge/Redis-7.2%2B%20Stream-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 
-[界面预览](#-界面与使用预览) · [快速部署](#-快速开始与部署) · [核心特性](#-核心特性) · [使用与管理](#-群聊交互与控制台操作) · [系统架构](#-系统架构) · [运维脚本](#-实用工具与历史数据管理)
+[Preview](#-preview) · [Quick Start](#-quick-start--deployment) · [Features](#-key-features) · [Usage & Console](#-group-chat--admin-console) · [Architecture](#-architecture) · [Utilities](#-utilities--history-import)
 
 </div>
 
 ---
 
-**Chimey（轻铃）** 是一款专为 Telegram 群组 / 超级群打造的 AI 群友，致力于解决传统群聊机器人“失忆、幻觉、刷屏、配置繁琐”等核心痛点。
+**Chimey** is an AI groupmate built specifically for Telegram groups and supergroups, engineered to solve the classic pain points of chat bots: amnesia, hallucinated quotes, spammy interruptions, and painful configuration.
 
-- 所有群成员可通过 `@机器人`、`/ask`、直接回复机器人消息或发送/引用图片进行深度对话、历史事实溯源与情感语音互动
-- 群管理员可通过 `/persona` 在群内一键切换预设人设及其对应音色
-- 超级管理员则可在私聊的**全图形化内联控制台**中完成模型与供应商、向量检索、语音 TTS、流控与 Credits 配额、主动讨论、多 Bot 分配等全流程在线热更新配置
-
----
-
-## 📸 界面与使用预览
-
-### 核心群聊体验
-
-| 群聊记忆检索与消息深链 | 多模态看图与情感语音回复 |
-| :---: | :---: |
-| <img src="docs/assets/screenshots/chat-rag-deeplink.jpeg" width="420" alt="群聊记忆检索与消息深链" /> | <img src="docs/assets/screenshots/chat-vision-tts.jpeg" width="420" alt="多模态看图与情感语音回复" /> |
-
-| 双轨 AI 主动搭话 | 群内 `/persona` 预设人设切换 |
-| :---: | :---: |
-| <img src="docs/assets/screenshots/chat-proactive.jpeg" height="320" alt="双轨 AI 主动搭话" /> | <img src="docs/assets/screenshots/chat-persona-panel.jpeg" height="320" alt="群内预设人设切换" /> |
-
-### 超级管理员私聊控制台
-
-| 控制台首页 & 全局配置中心 |
-| :---: |
-| <img src="docs/assets/screenshots/admin-root-global-config.jpeg" width="720" alt="超管控制台与全局配置中心" /> |
-
-| 单群精细化管理面板 |
-| :---: |
-| <img src="docs/assets/screenshots/admin-group-panel.jpeg" width="720" alt="单群精细化管理面板" /> |
+- Group members can mention `@bot`, run `/ask`, reply directly to any bot message, or send/quote images for grounded Q&A, clickable message deep links, and expressive voice replies.
+- Group admins can switch preset personas (and their bound voices) directly inside any group via `/persona`.
+- Super Admins manage everything live in a **full Telegram inline DM console** — LLM providers & pricing, vector/BM25 retrieval, TTS voices, Credits rate limits, proactive engagement, multi-bot ownership, MCP OAuth 2.1 clients, and bilingual UI (`English` / `简体中文`) with zero restarts.
 
 ---
 
-## 🚀 快速开始与部署
+## 📸 Preview
 
-### ⚡ 一键交互式部署（最推荐）
+### Group Chat Experience
 
-> 💡 **平台说明**：**Linux / macOS**（及 Windows WSL2）可直接使用下方一键部署脚本；**Windows 原生环境**（PowerShell / CMD）请展开下方「手动部署指南」进行部署。
+| Group Memory Search & Message Deep Links | Multimodal Vision & Expressive Voice (TTS) |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/chat-rag-deeplink.jpeg" width="420" alt="Group Memory Search and Deep Links" /> | <img src="docs/assets/screenshots/chat-vision-tts.jpeg" width="420" alt="Multimodal Vision and Expressive Voice" /> |
 
-提供引导式一键脚本 [`deploy.sh`](deploy.sh)，支持**全新服务器远端一键拉取部署**与**仓库内本地运行**，可在向导中自由选择 **Docker Compose（内置 PG18 扩展 + Redis）** 或 **本地 `uv` 源码部署**：
+| Dual-Track Proactive Engagement | In-Group `/persona` Preset Switcher |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/chat-proactive.jpeg" height="320" alt="Proactive Engagement" /> | <img src="docs/assets/screenshots/chat-persona-panel.jpeg" height="320" alt="In-Group Persona Switcher" /> |
+
+### Super Admin DM Console
+
+| Console Home & Global Config Center |
+| :---: |
+| <img src="docs/assets/screenshots/admin-root-global-config.jpeg" width="720" alt="Super Admin Console and Global Config" /> |
+
+| Per-Group Fine-Grained Control Panel |
+| :---: |
+| <img src="docs/assets/screenshots/admin-group-panel.jpeg" width="720" alt="Per-Group Control Panel" /> |
+
+---
+
+## 🚀 Quick Start & Deployment
+
+### ⚡ One-Click Interactive Deployment (Recommended)
+
+> 💡 **Platform note**: **Linux / macOS** (and Windows WSL2) can run the one-click script below directly. For **native Windows** (PowerShell / CMD), expand the Manual Deployment Guide below.
+
+Chimey includes a bilingual interactive installer [`deploy.sh`](deploy.sh) (supports `--lang en|zh` or auto-detects your terminal locale) that works both as a **remote one-liner** and **locally inside a cloned repo**, supporting **Docker Compose (bundled PG18 + Redis)** or **local `uv` source mode**:
 
 ```bash
-# 方式 1：全新服务器远端一键安装（自动克隆仓库并进入配置向导）
+# Option 1: Remote one-liner on a fresh server (clones repo and launches wizard)
 curl -fsSL https://raw.githubusercontent.com/Code2qing/Chimey/main/deploy.sh | bash
 
-# 方式 2：已克隆仓库后直接运行
+# Option 2: Run directly from a cloned repository
 git clone https://github.com/Code2qing/Chimey.git
 cd Chimey
 ./deploy.sh
 ```
 
-脚本内置能力：
-- **依赖自动检测与引导安装**：自动检测 `git` / `Docker` / `Docker Compose` / `uv`，缺失时询问后通过官方脚本安装；
-- **必填字段向导与安全生成**：引导填写 `TELEGRAM_BOT_TOKEN`（支持多 Bot 逗号分隔，附短超时 `getMe` 软校验）、`SUPER_ADMIN_IDS` 与 `EMBEDDING_DIMENSIONS`；自动生成 `LLM_CONFIG_ENCRYPTION_KEY` 与 URL 安全的随机 PostgreSQL 密码，并提供可选高级项折叠（Telethon Userbot / 连接池调优）；
-- **安全可重入**：重复运行前自动备份 `.env.bak.<时间戳>` 并默认沿用已有密钥与数据库密码，避免破坏存量加密数据或 PG 数据卷，同时设置 `.env` 权限为 `600`；
-- **启动校验与日常运维**：Docker 模式自动生成 `docker-compose.yml`、等待健康检查并校验容器存活；本地 `uv` 模式执行 PG 扩展 / Redis 软性预检、自动迁移，并支持前台 / 后台（PID + 日志）/ Linux `systemd` 三种启动方式。
+What the installer handles automatically:
+- **Bilingual CLI & Language Seed**: Auto-detects locale (or accepts `--lang en|zh` / `CHIMEY_LANG`), lets you confirm/switch language at Step 1, and seeds `DEFAULT_LANGUAGE` into `.env`.
+- **Dependency Checks & Guided Installs**: Checks `git`, `Docker`, `Docker Compose v2`, and `uv`, offering official one-step installation when missing.
+- **Guided Setup & Secure Key Generation**: Prompts for `TELEGRAM_BOT_TOKEN` (supports comma-separated multi-bot tokens with soft `getMe` check), `SUPER_ADMIN_IDS`, and `EMBEDDING_DIMENSIONS`; auto-generates a valid Fernet `LLM_CONFIG_ENCRYPTION_KEY` and a URL-safe random PostgreSQL password, plus optional advanced settings (Telethon Userbot & pool tuning).
+- **Safe Re-Entry**: Automatically backs up `.env.bak.<timestamp>` before changes, preserves existing encryption keys and DB passwords by default, and enforces `chmod 600` on `.env`.
+- **Health Checks & Ops Subcommands**: Generates `docker-compose.yml` and verifies container health in Docker mode; runs PG extension & Redis preflight checks, Alembic migrations, and supports foreground / background daemon / Linux `systemd` in local `uv` mode.
 
-部署完成后可直接使用内置运维子命令：
+Daily operations subcommands:
 
 ```bash
-./deploy.sh status          # 查看服务运行状态
-./deploy.sh logs            # 跟踪实时日志（Docker 模式可指定 ./deploy.sh logs postgres）
-./deploy.sh restart         # 重启主服务
-./deploy.sh update          # git pull 拉取最新代码并重建/迁移重启
-./deploy.sh stop            # 停止服务
-./deploy.sh --reconfigure   # 重新进入配置向导修改 .env
+./deploy.sh status          # Check running service status
+./deploy.sh logs            # Follow live logs (e.g. ./deploy.sh logs postgres in Docker mode)
+./deploy.sh restart         # Restart the service
+./deploy.sh update          # git pull, rebuild/sync deps, migrate, and restart
+./deploy.sh stop            # Stop the service
+./deploy.sh --reconfigure   # Re-run the setup wizard to edit .env
 ```
 
 <details>
-<summary>🛠️ <b>点击展开手动部署指南（Windows 原生 / 手动 Docker Compose / 本地源码连接自建 PG18）</b></summary>
+<summary>🛠️ <b>Manual Deployment Guide (Native Windows / Manual Docker Compose / External PostgreSQL 18)</b></summary>
 
-### 手动部署前置准备：创建 Telegram Bot 与配置 `.env`（通用）
+### Prerequisites: Create a Telegram Bot & Prepare `.env`
 
-无论采用 Docker 还是本地源码部署，均需先完成以下基础配置：
-
-1. **克隆项目并创建环境变量文件**：
+1. **Clone the repository and copy `.env.example`**:
    ```bash
    git clone https://github.com/Code2qing/Chimey.git
    cd Chimey
    cp .env.example .env
    ```
 
-2. **获取 3 项必填凭据**：
-   - **Bot Token (`TELEGRAM_BOT_TOKEN`)**：在 Telegram 搜索并进入 `@BotFather` ➔ 发送 `/newbot` ➔ 按提示依次设置机器人昵称和以 `bot` 结尾的用户名（如 `my_chimey_bot`）➔ 复制返回的 `HTTP API Token`（多 Bot 集群可重复创建并用逗号分隔填入 `TELEGRAM_BOT_TOKENS`）。
-   - **超管 User ID (`SUPER_ADMIN_IDS`)**：向 `@userinfobot` 或 `@RawDataBot` 发送任意消息，复制你的纯数字 `Id`。
-   - **加密主密钥 (`LLM_CONFIG_ENCRYPTION_KEY`)**：用于对数据库中的模型/TTS/搜索 API Key 进行 Fernet 对称加密，可执行以下命令生成（或填入任意 32 字节 URL-safe Base64 字符串）：
+2. **Gather the 3 required credentials**:
+   - **Bot Token (`TELEGRAM_BOT_TOKEN`)**: Message `@BotFather` ➔ `/newbot` ➔ set display name and a username ending in `bot` ➔ copy the `HTTP API Token` (add comma-separated tokens to `TELEGRAM_BOT_TOKENS` for multi-bot clusters).
+   - **Super Admin User ID (`SUPER_ADMIN_IDS`)**: Message `@userinfobot` or `@RawDataBot` and copy your numeric `Id`.
+   - **Encryption Master Key (`LLM_CONFIG_ENCRYPTION_KEY`)**: Used for Fernet encryption of LLM/TTS/Search API keys in PostgreSQL:
      ```bash
      python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
      ```
 
-3. **参考 [`.env.example`](.env.example) 注释完成 `.env` 编辑**：
-   - **必填项**：填入上一步获取的 `TELEGRAM_BOT_TOKEN`（或逗号分隔的多 Bot `TELEGRAM_BOT_TOKENS`）、`SUPER_ADMIN_IDS`、`LLM_CONFIG_ENCRYPTION_KEY`；
-   - **数据库与 Redis 连接**：
-     - **Docker Compose 部署**：`POSTGRES_HOST` / `REDIS_HOST` 会在编排文件中自动覆盖为容器服务名，保持模板默认（或仅按需修改数据库密码）即可；
-     - **本地源码运行**：将 `POSTGRES_*` 与 `REDIS_*` 指向你本地已启动的 PostgreSQL 18 与 Redis 7.2+ 实例；
-   - **首次部署向量维度 (`EMBEDDING_DIMENSIONS`)**：默认 `1024`（支持 `1 ~ 2000`，常见模型为 `1024` / `1536` / `768` / `512`）。首次建库时按该值创建 `vector(N)` 列与 HNSW 索引；如日后更换不同维度模型，可随时运行 `scripts/rebuild_embedding_dimension.py` 重建列与索引。
-   - **可选项**：如需开启 Telethon Userbot 旁路监听，或调整轮询并发/连接池/Stream 键名等启动参数，取消 [`.env.example`](.env.example) 中对应注释并填写即可。
+3. **Edit `.env` following [`.env.example`](.env.example)**:
+   - Set `TELEGRAM_BOT_TOKEN`, `SUPER_ADMIN_IDS`, and `LLM_CONFIG_ENCRYPTION_KEY`.
+   - For **Docker Compose**, `POSTGRES_HOST` and `REDIS_HOST` are overridden automatically in compose. For **local source**, point `POSTGRES_*` and `REDIS_*` to your PostgreSQL 18 and Redis 7.2+ instances.
+   - Set `EMBEDDING_DIMENSIONS` (default `1024`, range `1–2000`; can be rebuilt later via `scripts/rebuild_embedding_dimension.py`).
+   - Optionally configure `DEFAULT_LANGUAGE` (`en` / `zh-CN` / `auto`), MCP Streamable HTTP / OAuth 2.1, or Telethon Userbot.
 
 ---
 
-### 方式 A：Docker Compose 手动部署（推荐）
-
-完成上述 `.env` 配置后，直接拉起全部服务：
+### Option A: Manual Docker Compose (Recommended)
 
 ```bash
 docker compose -f docker-compose.example.yml up -d
 ```
 
-编排模板已内置：
-- **PostgreSQL 18**（基于 `docker/postgres/Dockerfile` 自动构建，预装 `pgvector`、`pg_textsearch`、`pg_bigm` 扩展及健康检查；老版本 PG 16 存量数据升级请参考 [PostgreSQL 16 → 18 迁移指南](docs/pg18-migration-guide.md)）；
-- **Redis 7.2**（开启 AOF 持久化）；
-- **Chimey 核心服务**（内置 `tini` 优雅退出，启动时在 `docker/entrypoint.sh` 自动执行数据库迁移，并通过 `docker/log_rotator.py` 在运行期按天 + 50MB 单文件上限自动轮转并清理 30 天前旧日志至 `./logs`，无需重启容器）。
+Includes:
+- **PostgreSQL 18** built from `docker/postgres/Dockerfile` with `pgvector`, `pg_textsearch`, and `pg_bigm` pre-installed (upgrading from PG 16? See [PostgreSQL 16 → 18 Migration Guide](docs/pg18-migration-guide.md));
+- **Redis 7.2** with AOF persistence;
+- **Chimey App** with `tini`, automatic Alembic migrations in `docker/entrypoint.sh`, and rotating daily/50MB logs in `./logs` (30-day retention).
 
 ---
 
-### 方式 B：本地源码运行 / 连接自建或云服务 PostgreSQL
+### Option B: Local Source Run / Self-Hosted PostgreSQL
 
-如果不用内置 Compose 数据库，而是连接**本地自建或云托管 PostgreSQL**（以及 **Redis 7.2+**），请先确保数据库满足 **PostgreSQL 17+（推荐 18）** 并预装以下扩展：
+Requires **PostgreSQL 17+ (18 recommended)** with these extensions and **Redis 7.2+**:
 
-| 扩展名 | 来源 / 协议 | 用途 | 备注 |
+| Extension | Source / License | Purpose | Notes |
 | :--- | :--- | :--- | :--- |
-| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.7（支持 HNSW） |
-| **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch)（PostgreSQL License） | `dialogue_chunks` BM25 全文相关性排序（配合本地 `jieba` 分词） | **必须在 `postgresql.conf` 配置 `shared_preload_libraries = 'pg_textsearch'` 并重启生效**；需 PG 17/18/19 |
-| **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm)（PostgreSQL License） | `messages` 表 `(chat_id, lower(text))` 1~2 字中文与大小写不敏感子串加速 | 需 `v1.2` 及以上以支持 PG 18 |
-| **`btree_gin`** | PostgreSQL 内置 `contrib` | 支持标量 `chat_id` 与 `pg_bigm` 联合建立复合 GIN 索引 | 标准 PG 发行版自带 |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL License) | HNSW semantic vector search on `dialogue_chunks` | ≥ 0.7 (HNSW) |
+| **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch) (PostgreSQL License) | BM25 full-text ranking on `dialogue_chunks` | **Must set `shared_preload_libraries = 'pg_textsearch'` in `postgresql.conf` and restart** |
+| **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm) (PostgreSQL License) | Case-insensitive & 1–2 char CJK substring acceleration on `messages` | `v1.2+` for PG 18 |
+| **`btree_gin`** | PostgreSQL built-in `contrib` | Composite GIN index combining `chat_id` and `pg_bigm` | Bundled with PG |
 
-> **云服务提示**：大部分托管云 PG（如 RDS / Supabase / Neon）默认可能尚未提供 `pg_textsearch` 或 `pg_bigm`；如目标云实例不支持安装第三方 C 扩展，建议直接使用**方式 A**（仓库内置 [docker/postgres/Dockerfile](docker/postgres/Dockerfile) 已完成编译打包），或在自有服务器部署 PostgreSQL 18。中文分词已改为应用侧本地 `jieba` 实现，**无需在数据库端安装 `pg_jieba` 或 `zhparser`**。
+> **Managed PG note**: Most managed cloud PG services (RDS / Supabase / Neon) do not ship `pg_textsearch` or `pg_bigm`. If your managed database cannot install custom C extensions, use **Option A** (bundled [docker/postgres/Dockerfile](docker/postgres/Dockerfile)).
 
-数据库就绪后，可在目标库快速校验预加载与扩展安装状态：
+Verify your PostgreSQL instance:
 
 ```sql
-SHOW shared_preload_libraries; -- 需包含 pg_textsearch
+SHOW shared_preload_libraries; -- must include pg_textsearch
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS btree_gin;
 CREATE EXTENSION IF NOT EXISTS pg_textsearch;
 CREATE EXTENSION IF NOT EXISTS pg_bigm;
 ```
 
-确认 `.env` 中连接参数已指向对应实例后，按以下步骤启动：
+Install `uv`, sync dependencies, migrate, and run:
 
-1. **安装 `uv` 包管理器**（如已安装可跳过，`uv` 会自动管理 Python 3.12+ 运行环境）：
-   ```bash
-   # macOS / Linux（官方一键安装）
-   curl -LsSf https://astral.sh/uv/install.sh | sh
+```bash
+# Install uv (macOS / Linux)
+curl -LsSf https://astral.sh/uv/install.sh | sh
 
-   # macOS 也可使用 Homebrew
-   brew install uv
-
-   # Windows (PowerShell)
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-   ```
-   安装完成后可执行 `uv --version` 验证（若终端未生效请重开终端或执行 `source $HOME/.local/bin/env`）。
-
-2. **同步项目依赖**：
-   ```bash
-   uv sync
-   ```
-
-3. **执行数据库迁移并启动**：
-   ```bash
-   uv run alembic upgrade head
-   uv run python -m src.main
-   ```
+# Sync dependencies, run migrations, and start
+uv sync
+uv run alembic upgrade head
+uv run python -m src.main
+```
 
 </details>
 
 ---
 
-### ⚙️ 首次启动后的初始化清单（必读）
+### ⚙️ Post-Install Checklist (Required on First Run)
 
-1. **将 Bot 拉入目标群组并配置权限（推荐设为管理员）**：
-   - 将创建好的 Bot 添加到需要托管的群组或超级群中。
-   - **推荐直接授予群组管理员权限**：管理员身份可直接接收全群消息并稳定发送回复，**无需额外关闭 Privacy Mode**（多 Bot 同群时系统会自动竞选主负责 Bot，后续也可在控制台指定）。
-2. **若未设为管理员，需关闭 Bot Privacy Mode**：
-   - 如果希望 Bot 仅以**普通成员**身份运行，则必须在 `@BotFather` 中发送 `/setprivacy` ➔ 选择你的 Bot ➔ 点击 **`Disable`**。
-   - 否则 Telegram 默认会拦截群内聊天消息不推送给 Bot，导致无法沉淀群聊记忆。
-3. **在超管私聊控制台完成全局能力初始化**：
-   - `.env` 仅管理启动基础设施（含首次向量维度 `EMBEDDING_DIMENSIONS`）。请使用 `SUPER_ADMIN_IDS` 账号私聊 Bot 发送 `/start` ➔ **「⚙️ 全局配置」**：
-     - 进入 **「🌐 模型与供应商」**：点击 **「➕ 新增供应商」** 选择常见厂商预设（OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter / 硅基流动 / 阿里云百炼 / Ollama）或自定义协议，填入 API Key 即可；支持一键 **「📡 拉取模型列表」** 导入模型（模型名直接填原生 ID，无需加 `openai/` 前缀），然后绑定全局默认主模型。
-     - 进入 **「🧠 向量与检索」**：系统内置全量纯文本分块与 `pg_textsearch` BM25 全文记忆，**默认关闭 Embedding 开关也可开箱即用**。如需开启语义向量与精排，可直接点击 **「🧭 Embedding 接入向导」/「🧭 Rerank 接入向导」**（Cloudflare 只需填 Account ID + Token 自动拼装地址），先 **「🔌 测试」** 通过再开启总开关（后台 `EmbeddingWorker` 将在 `embedding_recent_days` 窗口内从新到旧限速补齐存量向量，默认 90 天）。
-     - 按需在 **「🎭 预设人设」** 和 **「🔊 语音与 TTS」** 中点击 **「📥 一键导入示例人设 / 示例音色」**（模板存于仓库 `templates/` 目录，可随时自定义修改），以及按需配置 **「🌐 网络搜索」** 与 **「📣 主动发言引擎」**。
-4. **激活目标群组**：
-   - 出于成本保护，新加入的群组默认处于**未激活状态**。
-   - 超管在私聊中发送 `/activate <群组ID>`（或直接在 **「📋 群组管理」** 中点击启用），即可开启入库与问答。
-5. **（可选）导入已有群聊历史消息**：
-   - 如果群组此前已经积累了大量历史聊天记录，部署完成后可立刻使用内置脚本导入 Telegram Desktop 导出的 `result.json`，让 Bot 开箱即记住几年群史。完整操作步骤见下方 [📦 1. Telegram Desktop 历史聊天记录导入](#1-telegram-desktop-历史聊天记录导入-import_history_jsonpy)。
+1. **Add the Bot to your Telegram group (Admin recommended)**:
+   - Granting group **Admin** permission lets the bot read all group messages reliably without changing BotFather Privacy Mode (in multi-bot groups, Chimey automatically elects a single owner bot per group via Redis).
+2. **If not an Admin, disable Privacy Mode**:
+   - In `@BotFather`, run `/setprivacy` ➔ select your bot ➔ choose **`Disable`**, otherwise Telegram will withhold normal group messages.
+3. **Initialize providers in the Super Admin DM Console**:
+   - DM the bot from a `SUPER_ADMIN_IDS` account and send `/start` ➔ **⚙️ Global Config** (you can toggle **English / 简体中文** at the bottom of the console home anytime):
+     - **🌐 Models & Providers**: Tap **➕ Add Provider** (presets for OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, SiliconFlow, Alibaba DashScope, Ollama, or custom), paste your API Key, fetch models via **📡 Fetch Models**, and bind a global default Main Model.
+     - **🧠 Retrieval & Vectors**: Pure-text chunking + `pg_textsearch` BM25 works out of the box even with Embedding off. To enable hybrid vector + rerank search, use **🧭 Embedding Wizard** / **🧭 Rerank Wizard**, run **🔌 Test**, and toggle on (the background `EmbeddingWorker` backfills recent chunks automatically).
+     - Optionally import built-in bilingual starter personas and sample voices in **🎭 Personas** and **🔊 Voice & TTS** (from `templates/`), and configure **🌐 Web Search** or **📣 Proactive Engine**.
+4. **Activate your target group**:
+   - Newly joined groups stay **inactive** by default to protect API credits.
+   - Send `/activate <chat_id>` in Super Admin DM (or enable it under **📋 Groups**).
+5. **(Optional) Import existing Telegram group history**:
+   - Import years of past messages exported from Telegram Desktop (`result.json`) using [`import_history_json.py`](#1-telegram-desktop-history-import-import_history_jsonpy).
 
 ---
 
-## ✨ 核心特性
+## ✨ Key Features
 
-### 1. 记忆与检索的确定性工程解法
+### 1. Deterministic Engineering for Group Chat Memory
 
-| 群聊痛点 | 传统 RAG 缺陷 | Chimey 的工程解法 |
+| Group Chat Challenge | Classic RAG Limitation | Chimey's Engineering Solution |
 | :--- | :--- | :--- |
-| **时间范围模糊** | 问“昨天张三说了什么”，纯向量检索难以按自然日精准截断 | **绝对时空注入 + Tool Calling**：动态注入当前基准时间与群时区，LLM 自动换算 ISO-8601 时间戳调用 `search_chat_history`。 |
-| **动作统计失真** | 问“今天大家吃了几次饭”，向量碎片导致频次严重幻觉 | **SQL 聚合 + LLM 语义二次校验**：SQL 先行聚合频次并抽样，LLM 结合语境区分“口头提及”与“真实行为”。 |
-| **碎片消息浪费 Token** | 群聊短消息交错，逐条 Embedding 与后台摘要成本极高 | **纯规则分块 + 整块单次 Embedding**：`ChunkerWorker` 双触发打包（静默 5 分钟且 ≥ 8 条，或满 25 条），**零后台 LLM 摘要开销**。 |
-| **远期盖楼断层** | 回复数天前消息时，截取最近流水丢失因果上下文 | **PostgreSQL 递归 CTE**：单次 SQL 向上回溯最多 5 层 Reply 引用树，完整还原讨论脉络。 |
-| **历史溯源难定位** | 回答了群聊事实，但群员找不到原始消息现场 | **Telegram 原生消息深链**：全程追踪不可变 `message_id`，回答中的 `(msg:ID)` 自动转为公有/私有超级群可点击跳转链接。 |
-| **成员频繁改名/换号** | 改昵称或 `@username` 后历史归因割裂、搜索不到 | **不可变 `user_id` 消歧 + 历史别名池**：维护 `users` 别名表并在分块层建立 `participant_user_ids` GIN 索引硬过滤。 |
-| **多时区时间错位** | 漏传偏移或混淆 UTC 与本地时间，导致日期统计偏移 | **Timezone Guard 防呆守护**：查询强制绑定群时区转 UTC，吐给 LLM 与落库分块的时间戳统一转为群本地时区。 |
+| **Relative Time Queries** | Asking *"what did Alice say yesterday?"* fails with pure vector similarity | **Trusted Runtime Clock + Tool Calling**: Injects an isolated `<runtime_clock>` with group timezone so the LLM computes exact ISO-8601 windows for `search_chat_history`. |
+| **Event & Action Counting** | *"How many times did Bob eat ramen this week?"* causes severe count hallucinations | **SQL Aggregation + Semantic Verification**: SQL aggregates candidates & samples first; the LLM distinguishes actual events from casual mentions. |
+| **Noisy Fragmented Messages** | Per-message embeddings & LLM summarization explode token costs | **Rule-Based Chunking + Single Chunk Embedding**: `ChunkerWorker` batches by idle gap (5 min + ≥ 8 msgs) or max size (25 msgs) with **zero background LLM cost**. |
+| **Deep Reply Chains** | Replying to a days-old message loses parent context | **PostgreSQL Recursive CTE**: Traverses up to 5 levels of `reply_to_message_id` in a single query. |
+| **Fact Provenance** | Answers lack verifiable links to the original message | **Native Telegram Message Deep Links**: Tracks immutable `message_id` and converts `(msg:ID)` citations into clickable Telegram links. |
+| **Frequent Renames** | Changing display names or `@username` breaks attribution | **Immutable `user_id` + Alias Pool**: Tracks historical aliases in `users` and filters chunks via `participant_user_ids` GIN indexes. |
+| **Timezone Drift** | Mixing UTC and local dates shifts daily counts | **Timezone Guard**: All queries convert cleanly via per-group IANA timezones and display local timestamps consistently. |
 
-### 2. 全模态交互、主动协同与企业级运营能力
+### 2. Multimodal, Multilingual, MCP-Ready & Production-Hardened
 
-- **👁️ 全模态视觉理解**：归一化记录图片/文档/语音等富媒体元数据；看图问答支持 **Direct（原生多模态直连）** 与 **Adapter（双模型视觉转写）** 双模式，内置长边智能缩放、JPEG 压缩与超时熔断。
-
-- **🔊 情感语音回复 (TTS)**：可扩展多协议语音生成架构（支持 Fish Audio S3 Pro 及 OpenAI 兼容接口）；展示正文与 `<tts>` 口语稿严格分离，支持自然语言情绪与语气控制、短文本自动语音与主动要求语音双阈值、单气泡语音+文本交付及面板音色在线试听。
-  
-- **📣 双轨 AI 主动搭话**：由 `ProactiveStreamEvaluator` 从入库热路径异步解耦执行 Stage 0+1 评估，融合**实用求助合并正则 + 可选标准 Jev `/v1/systemone` 语义兜底（支持官方 Jev、自建 [`sidecars/vega`](sidecars/vega/README.md) 或任意兼容服务）+ 热度突增雷达**，经延迟防抢答复检与强打分模型裁决后自然切入；支持免打扰时段、负反馈自适应静默惩罚及 `messages.media_meta` 溯源标记。
-  
-- **🌐 外部联网检索**：内置 `web_search` 工具，支持 **Tavily** 与 **DuckDuckGo** 自适应切换与降级，并在 Prompt 沙箱内安全融合外部时效信息。
-  
-- **🎭 预设人设库与群管自主切换**：超管维护全局预设人设模板，支持多群动态同步或单群自定义锁定；群主及具备「修改群组信息」权限的群管可在群内使用 `/persona` 面板一键切换预设人设。
-  
-- **⚙️ 全局配置中心 & Credits 精细流控**：启动 `.env` 极简配置，运行期 7 大类全局参数全部收敛至超管私聊 **「⚙️ 全局配置」** 在线热更新；集中管理多供应商与模型三档单价（Input / Cached Input / Output）及 TTS 字节计价，配合群级并发信号量、每日 Credits / 次数双限额、个人滑窗频控、In-flight 互斥锁与按群自定义 Agent 最大迭代轮数，全面防控成本与滥用。
-  
-- **🤖 纯 `.env` 声明式多 Bot 与旁路监听**：在 `.env` 声明多 Bot Token 重启即生效，同群默认通过 Redis `SETNX` 顶层原子竞选主负责 Bot 避免互踩，支持控制台随时切换归属；Bot API 在 `@BotFather` 开启 Bot-to-Bot Mode 即可接收其他 Bot 消息，也支持可选接入 **Telethon Userbot** 个人号旁路监听。
-  
-- **🛡️ 高可靠通信与安全隔离**：敏感凭据采用 **Fernet (AES-128-CBC + HMAC)** 对称强加密落库，私聊发 Key 后自动焚毁原消息；内置 Telegram 429 自动退避重试中间件、Prompt Cache 友好结构、typing 状态保活复用及 Redis 阻塞连接池保护。
+- **🌐 Native Bilingual i18n (`English` + `简体中文`)**: Full localization across Telegram group replies, bot command menus, Super Admin inline console, MCP OAuth web UI & OTP messages, built-in `templates/*.json`, and `deploy.sh`. Supports global default language + per-group overrides, while the AI automatically replies in the language the group is speaking.
+- **🔌 Built-in MCP Server & OAuth 2.1**: Exposes 5 read-only group memory tools (`list_chats`, `search_chat_history`, `get_message_context`, `count_messages_or_events`, `search_episodic_memory`) over Streamable HTTP for Claude, Cursor, Gemini CLI, and other MCP clients, secured by either static Bearer Token or single-owner Telegram OTP OAuth 2.1 with console revocation.
+- **👁️ Multimodal Vision**: Supports both **Direct** (native multimodal main model) and **Adapter** (dedicated vision transcription model) modes, with automatic image resizing, JPEG compression, and timeout guards.
+- **🔊 Expressive Voice Replies (TTS)**: Extensible TTS architecture (Fish Audio S3 Pro & OpenAI-compatible `/audio/speech`); cleanly separates visible Markdown text from spoken `<tts>` scripts, supporting natural-language emotion cues, auto short-text & explicit voice thresholds, single-bubble voice + caption delivery, and live console voice previews.
+- **📣 Dual-Track Proactive Engagement**: Asynchronous `ProactiveStreamEvaluator` decouples Stage 0+1 scanning from ingestion, combining **bilingual utility regex + optional Jev `/v1/systemone` semantic gate (compatible with official Jev or [`sidecars/vega`](sidecars/vega/README.md)) + hot-velocity banter radar**, followed by anti-sniping delay checks and a fast scorer LLM. Includes quiet hours and adaptive bilingual negative-feedback cooldowns.
+- **🌐 Live Web Search**: Built-in `web_search` tool with **Tavily** and keyless **DuckDuckGo** fallback inside an untrusted sandbox block.
+- **🎭 Persona Library & Group Admin Control**: Maintain global persona presets with optional bound voices, sync dynamically across groups or lock custom per-group prompts, and let group admins switch presets via `/persona`.
+- **⚙️ Live Global Config & Credits Flow Control**: Keep `.env` minimal while hot-updating 7 categories of runtime config in DM. Track per-model 3-tier pricing (Input / Cached Input / Output) and TTS byte pricing, guarded by per-group concurrency semaphores, daily Credits & question caps, sliding-window user rate limits, and configurable max ReAct rounds.
+- **🤖 Multi-Bot & Optional Userbot Sidecar**: Declare multiple bot tokens in `.env` with automatic atomic Redis owner election per group (overridable in console), plus optional **Telethon Userbot** passive listening.
+- **🛡️ Security & Reliability**: Fernet (AES-128-CBC + HMAC) encrypted secrets at rest, automatic secret message deletion in admin DM, Telegram 429 flood-retry middleware, Prompt Cache-friendly static system prefixes, and prompt-injection context isolation.
 
 ---
 
-## 💬 群聊交互与控制台操作
+## 💬 Group Chat & Admin Console
 
-### 1. 群聊日常交互
+### 1. Everyday Group Interactions
 
-| 场景 | 使用方式 | 说明 |
+| Scenario | How to Trigger | Behavior |
 | :--- | :--- | :--- |
-| **问答与记忆检索** | `@机器人 昨天讨论了什么方案？`<br>`/ask 上周张三吃了几次面？` | 自动结合时空条件、历史分块与引用树作答，并附带可点击的消息深链。 |
-| **多轮连续追问** | 直接**回复**机器人的任意消息 | 自动继承当前话题上下文与递归引用链，无需重复 `@`。 |
-| **看图问答 (Vision)** | 发图配文 `@机器人 解释下这张图`<br>或回复群内图片 `@机器人 怎么修？` | 支持原生多模态直连或独立视觉转写模型，自动压缩缩放防超时。 |
-| **情感语音回复 (TTS)** | 日常简短对话自动触发<br>或主动说 `@机器人 用温柔语气念出来` | 开启本群语音开关后，自动以「单气泡语音条 + 文本」交付，展示正文干净无标签。 |
-| **切换本群人设** | `/persona` | 群内所有人可查看当前人设；**群主**与具备「修改群组信息」权限的**群管**可在面板中一键切换预设人设（超管手动自定义人设时自动锁定）。 |
-| **防误触与静默机制** | 空 `@机器人` 或空 `/ask`<br>回复机器人“闭嘴 / 别吵” | 空提问 0 Token 短路返回用法指引（30s 冷却）；明确负反馈触发 4 小时冷却，7 天累计 3 次自动关闭本群主动搭话。 |
+| **Memory Q&A & Search** | `@bot what did we decide yesterday?`<br>`/ask how many times did Bob eat ramen?` | Combines time-anchored SQL, hybrid episodic search, and reply trees with clickable deep links. |
+| **Multi-Turn Follow-Ups** | Reply directly to any bot message | Inherits topic context and recursive reply chain without re-mentioning `@bot`. |
+| **Image Q&A (Vision)** | Send an image captioned `@bot explain this`<br>or reply to an image with `@bot how to fix?` | Routes through Direct multimodal or Adapter vision model with auto-resize. |
+| **Voice Replies (TTS)** | Short casual replies (auto) or<br>`@bot read this aloud warmly` (explicit) | Sends voice bubble + clean text when group TTS is enabled. |
+| **Switch Group Persona** | `/persona` | Anyone can view; group owners and admins with "Change Group Info" can switch presets. |
+| **Anti-Spam & Silence** | Empty `@bot` / `/ask`<br>Reply *"shut up / be quiet / 闭嘴"* | Empty pings short-circuit at 0 tokens (30s cooldown); negative feedback pauses proactive replies for 4h (auto-disables after 3 strikes in 7 days). |
 
----
+### 2. Super Admin DM Commands
 
-### 2. 超级管理员私聊指令
-
-| 命令 | 适用范围 | 功能描述 |
+| Command | Scope | Description |
 | :--- | :--- | :--- |
-| `/start` | 私聊（超管） | 打开 **超级管理员控制台** 首页（含托管群数、在线 Bot 概览）。 |
-| `/activate <chat_id>` | 私聊（超管） | 按群组 ID 快速录入并激活目标群组。 |
-| `/chat` | 私聊（超管） | 选择目标群组进入**私聊代理问答模式**，直接代入该群记忆进行测试调试。 |
-| `/exit` | 私聊（超管） | 退出当前群组代理问答模式。 |
-| `/cancel` | 私聊（超管） | 随时取消正在进行的配置/文本输入状态并重置 FSM。 |
-| `/start` | 私聊（普通群员） | 查看机器人功能简介与群聊使用说明。 |
+| `/start` | Super Admin DM | Open the **Super Admin Console** (groups overview, online bots, language toggle). |
+| `/activate <chat_id>` | Super Admin DM | Register and activate a group by numeric chat ID. |
+| `/chat` | Super Admin DM | Enter **DM Proxy Chat Mode** to test/query a group's memory privately. |
+| `/exit` | Super Admin DM | Exit DM Proxy Chat Mode. |
+| `/cancel` | Super Admin DM | Cancel any pending input/FSM state. |
+| `/start` | Normal User DM | Show usage guide and help. |
+
+### 3. Inline Console Navigation
+
+Send `/start` in Super Admin DM to access:
+
+- **📋 Groups** (filterable by All / 🟢 Active / 🔴 Inactive):
+  - **🟢 Status / 💬 Proxy Chat**: Toggle activation or jump into proxy Q&A.
+  - **🎭 Persona**: Bind a global preset, set a custom prompt, or reset to default.
+  - **🧠 LLM Slots**: Per-group overrides for Main, Vision, and Scorer models + Reasoning Effort.
+  - **📣 Proactive**: Enable/disable, track mode (`all` / `utility_only` / `banter_only`), cooldowns, delays, velocity thresholds, quiet hours, and live stats.
+  - **🚦 Rate Limits**: Concurrency cap, daily Credits & question caps (reset at 00:00 group time; `0` disables Q&A while still recording), user sliding window, and per-group max tool rounds.
+  - **🔊 Voice (TTS)**: Per-group TTS switch, voice override, and auto/explicit char thresholds.
+  - **⚙️ Basic Settings**: Group timezone, **group language override** (Global / 简体中文 / English), ingestion source (`bot` / `userbot`), and owner bot assignment.
+- **💬 Proxy Chat**, **🤖 Bots**, **🎭 Personas**, **🔐 MCP Auth**, **🌐 Language Toggle**
+- **⚙️ Global Config** (persisted to DB and hot-reloaded instantly):
+  - **🌐 Models & Providers**, **🧠 Retrieval & Vectors**, **🔊 Voice & TTS**, **🌐 Web Search**, **📣 Proactive Engine**, **🧩 General & Q&A** (including `default_language`), **🔧 Pipeline Ops**.
 
 ---
 
-### 3. 全图形化控制台导航结构
-
-发送 `/start` 后，所有高频运营与全局参数均可通过内联键盘完成：
-
-- **📋 群组管理**（支持按 全部 / 🟢已启用 / 🔴已停用 筛选与分页）：
-  - **🟢 运行状态 / 💬 代理对话**：一键启停群组，或直达该群私聊代理问答。
-  - **🎭 人设配置**：绑定全局预设人设（动态同步）、手动编写群专属人设（锁定防群管覆盖）或恢复默认。
-  - **🧠 按群 LLM 槽位**：为单群覆写主模型、视觉模型、打分模型及思考档位（Reasoning Effort），未配置时自动继承全局默认。
-  - **📣 主动讨论中心**：开关与模式（`全部介入` / `仅实用求助` / `仅闲聊接梗`）、冷却与插话前等待、热度雷达窗口与阈值、免打扰时段（如 `01:00-08:00`）、负反馈计数重置与实时统计。
-  - **🚦 问答流控**：群级并发上限、每日 Credits 限额与每日次数上限（按群时区 00:00 重置，设为 `0` 禁用问答仅静默记录）、个人滑动窗口频控、以及**按群自定义 Agent 最大迭代轮数**（1 ~ 20，默认跟随全局 8）。
-  - **🔊 群语音回复**：单独开关本群 TTS、指定本群音色（或继承全局默认）及自动/主动朗读字数阈值。
-  - **⚙️ 基础设置**：群时区预设/自定义 IANA 时区、消息导入源切换（`bot` / `userbot`）、手动指定或恢复自动分配负责 Bot。
-- **💬 代理对话**：分页选择任一群组，在私聊中模拟群聊上下文问答。
-- **🤖 机器人管理**：查看 `.env` 加载的所有在线 Bot 状态及各自管辖群组；增删改 Bot 直接修改 `.env` 中的 `TELEGRAM_BOT_TOKEN(S)` 并重启即可。
-- **🎭 预设人设**：集中增删改查全局预设人设库（含对外简介与系统提示词），一键复用至多个群组。
-- **⚙️ 全局配置**（修改落库即时生效，敏感 Key 自动 Fernet 加密并在私聊焚毁原消息）：
-  - **🌐 模型与供应商**：集中维护供应商、模型能力标记与三档 Credits 单价、全局角色绑定与视觉压缩参数。
-  - **🧠 向量与检索**：Embedding 模型/地址/Key/Query 指令与 Rerank 开关及配置。
-  - **🔊 语音与 TTS**：TTS 全局开关、供应商（如 Fish Audio OpenAI 兼容接口）与音色管理、一键试听测试、全局默认阈值与合成超时。
-  - **🌐 网络搜索**：默认开启（免 Key 自动使用 DuckDuckGo），支持切换引擎策略（`auto` / `tavily` / `duckduckgo`）、配置 Tavily Key、条数与超时。
-  - **📣 主动发言引擎**：拒答/失败冷却、实用求助正则、初筛上下文/字数上限及 **Jev 语义初筛**（URL / Key / Model / 阈值）。
-  - **🧩 基础与问答**：未激活群管理员联系提示、全局默认单次最多工具轮数、回复消耗提示模式（`auto` 有单价自动显示 / `on` / `off`）。
-  - **🔧 流水线运维**：Redis Stream 保留天数、Pending 补偿周期、Chunker 回溯窗口。
-
----
-
-## 🏗 系统架构
+## 🏗 Architecture
 
 ```text
                                      ┌────────────────────────┐
-                                     │   Telegram 群聊消息    │
+                                     │  Telegram Group Chat   │
                                      └────────────┬───────────┘
                                                   │
                       ┌───────────────────────────┴───────────────────────────┐
-                      ▼ (默认 Bot API · 多 Bot 原子竞选)                      ▼ (可选 MTProto 用户号)
-    [ aiogram 3.x 接入层 + 429 退避重试 ]                        [ Telethon Userbot 监听器 ]
-                      │                                                       │ (可捕获其他 Bot 消息)
-     [ IngestionMiddleware (来源=bot) ]                      [ UserbotListener (来源=userbot) ]
+                      ▼ (Default Bot API · Atomic Multi-Bot Election)         ▼ (Optional MTProto)
+    [ aiogram 3.x + 429 Flood Retry ]                            [ Telethon Userbot Listener ]
+                      │                                                       │ (captures other bots)
+     [ IngestionMiddleware (source=bot) ]                     [ UserbotListener (source=userbot) ]
                       │                                                       │
                       └───────────────────────────┬───────────────────────────┘
-                                                  │ (按群路由防重：每群二选一)
-                                                  ▼ (xadd: 纯追加写入 <1ms，默认保留 3 天)
+                                                  │ (per-group dedup routing)
+                                                  ▼ (XADD <1ms, 3-day retention)
                                 [ Redis Stream: tg:stream:messages ]
                                                   │
-                                                  ▼ (XREADGROUP 批量拉取 + Pending 自动补偿)
-                                 [ IngestionWorker (独立常驻进程) ]
+                                                  ▼ (XREADGROUP batch + pending recovery)
+                                 [ IngestionWorker (background task) ]
                                                   │
-                                                  ▼ (批量 INSERT ON CONFLICT)
+                                                  ▼ (batch INSERT ON CONFLICT)
                                [ PostgreSQL 18 (messages / configs) ]
                                                   │
              ┌────────────────────────────────────┼─────────────────────────────────────────┐
              ▼                                    ▼                                         ▼
-  [ ReAct 问答调度核心 ]                 [ ProactiveWorker 进程 ]                    [ ChunkerWorker 进程 ]
- (艾特 / 指令 / 回复触发)                 (Stream 雷达 + 延迟决策)                   (纯规则切片 + 单次 Embedding)
+  [ Bounded ReAct Agent ]              [ ProactiveWorker ]                         [ ChunkerWorker ]
+ (@mention / /ask / reply)             (Stream Radar + Delayed Gate)               (Rule Chunking + Embedding)
              │                                    │                                         │
-             ├─ 1. 空消息短路 (0 Token)             ├─ Stage 0+1: 独立消费 Stream              ▼
-             ├─ 2. 流控守卫 / Credits 校验          │  ├─ 群快照 & 频控缓存           [ dialogue_chunks 表 ]
-             ├─ 3. 全局配置缓存 + 人设注入            │  ├─ 合并正则 + 热度雷达           (纯文本分块 + 向量)
-             ├─ 4. 视觉适配 (Direct/Adapter)        │  └─ 可选 Jev System-One                 ▲
-             ├─ 5. 工作记忆 + Reply 树回溯           ├─ Stage 2: 延迟防抢答 & 复检               │
-             ├─ 6. Bounded ReAct 循环              ├─ Stage 3: 强打分模型裁决                  |
-             │  ├─ 结构化时空 SQL 检索               └─ Stage 4: 生成回复 & 溯源打标─────────────┘           
-             │  ├─ 两阶段混合检索 + Rerank ◄───────────────────────┘
-             │  └─ Web Search 外部联网检索
-             ├─ 7. 消息深链解析 (msg:ID -> t.me/...) + Credits 结算
-             └─ 8. HTML 安全排版发送 / <tts> 情感语音单气泡交付
+             ├─ 1. Empty-query short-circuit      ├─ Stage 0+1: Stream consumer             ▼
+             ├─ 2. Rate limits & Credits guard    │  ├─ Group snapshot & caches     [ dialogue_chunks ]
+             ├─ 3. Global config + Persona        │  ├─ Bilingual regex + velocity   (BM25 + HNSW vector)
+             ├─ 4. Vision (Direct / Adapter)      │  └─ Optional Jev System-One             ▲
+             ├─ 5. Working memory + Reply CTE     ├─ Stage 2: Anti-sniping delay            │
+             ├─ 6. Bounded ReAct tool loop        ├─ Stage 3: Fast Scorer LLM               │
+             │  ├─ Time-anchored SQL history      └─ Stage 4: Reply & provenance ───────────┘
+             │  ├─ Hybrid Vector + BM25 + Rerank ◄────────────────────┘
+             │  └─ Web Search (Tavily / DDG)
+             ├─ 7. Deep-link resolution (msg:ID -> t.me/...) + Credits settlement
+             └─ 8. Safe Telegram HTML delivery / <tts> single-bubble voice delivery
 ```
 
-### 🛠 技术选型
+### 🛠 Tech Stack
 
-| 层次 | 核心技术 | 说明 |
+| Layer | Technology | Role |
 | :--- | :--- | :--- |
-| **运行环境** | Python 3.12+ · `uv` | 现代化高速依赖管理与全异步运行 |
-| **Bot 接入** | `aiogram 3.17+` · `Telethon 1.38+`（可选） | 多 Bot 轮询、429 退避重试、可选 MTProto 旁路监听 |
-| **数据与检索** | PostgreSQL 18 (`pgvector`, `pg_textsearch`, `pg_bigm`) + `jieba` | 结构化消息存储、HNSW 向量索引、本地中文分词 + BM25 排序、2-gram 复合索引、递归 CTE |
-| **缓存与总线** | Redis 7.2+ (AOF + Stream) | 毫秒级消息缓冲、阻塞连接池、多 Bot 原子选举与流控计数 |
-| **数据访问** | SQLAlchemy 2.0 (AsyncIO) · `asyncpg` · Alembic | 异步仓储分层与平滑数据库版本迁移 |
-| **AI 与多模态** | `httpx` 原生多协议适配器 · `Pillow` | 支持 OpenAI 兼容 / Anthropic 原生 / Gemini 原生对话与 `/models` 拉取、Embedding 直连、多厂商 Rerank 容错、视觉压缩与 TTS 语音合成 |
-| **外部搜索** | `tavily-python` · `ddgs` | Tavily 专业搜索与 DuckDuckGo 免 Key 自动降级 |
-| **排版与安全** | `markdown-it-py` · `cryptography` | Telegram 规范 HTML 渲染切分、Fernet (AES-128 + HMAC) 密钥加密 |
-
-<details>
-<summary>📂 <b>点击展开项目目录结构</b></summary>
-
-```text
-Chimey/
-├── pyproject.toml                     # uv 项目依赖与 Ruff / Pytest 配置
-├── deploy.sh                          # 一键引导配置、部署与运维入口脚本（支持 curl | bash 与本地运行）
-├── Dockerfile                         # 生产容器镜像构建文件
-├── docker-compose.example.yml         # Docker Compose 一键编排模板（含历史导入工具容器）
-├── .env.example                       # 启动基础设施环境变量模板
-├── alembic.ini & alembic/             # Alembic 异步数据库迁移脚本
-├── templates/                         # 随仓库提交的本地示例配置模板（人设、TTS 音色、LLM/检索厂商预设）
-│   ├── personas.json                  # 一键导入示例预设人设
-│   ├── tts_presets.json               # TTS 厂商预设与示例音色
-│   ├── llm_providers.json             # 常见 LLM 厂商预设
-│   └── retrieval_providers.json       # Embedding / Rerank 厂商接入向导模板
-├── docker/
-│   ├── entrypoint.sh                  # 容器入口（自动迁移、轮转日志分流、优雅退出）
-│   └── log_rotator.py                 # 纯标准库运行期日志轮转分流器（按天 + 体积上限 + 自动清理）
-├── docs/
-│   ├── assets/                        # 项目 Logo 与界面预览截图
-│   ├── specs/                         # 系统架构、消息深链、主动搭话、多模态、计费与多 Bot 规范
-│   └── plans/                         # 功能演进设计计划（含 TTS 语音生成）
-├── scripts/                           # 生产级运维、部署模块与离线数据工具
-│   ├── deploy/                        # deploy.sh 模块化组件（向导、校验、依赖安装、Docker/uv 运维、预检）
-│   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与分块（支持断点续传）
-│   ├── rebuild_embedding_dimension.py # 重建 dialogue_chunks.embedding 向量列维度与 HNSW 索引
-│   ├── refresh_chunks_raw_content.py  # 存量分块就地刷新脚本（免重跑 Embedding）
-│   └── build_vega_stage1_dataset.py   # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
-├── sidecars/vega/                     # 可选本地自建 /v1/systemone Sidecar（基于 vegaml）
-├── src/
-│   ├── config.py                      # pydantic-settings 启动基础设施配置
-│   ├── main.py                        # 主程序入口（BotManager 多实例与后台 Worker 生命周期守护）
-│   ├── bot/
-│   │   ├── manager.py                 # 纯 .env 驱动的多 Bot 实例管理与身份缓存
-│   │   ├── commands.py                # 群组 / 私聊 / 超管快捷命令菜单动态注册
-│   │   ├── dispatcher.py              # aiogram Dispatcher 装配
-│   │   ├── states.py                  # FSM 对话与参数输入状态机
-│   │   ├── filters/                   # 超管鉴权与群聊唤醒过滤
-│   │   ├── handlers/
-│   │   │   ├── chat.py                # 核心问答、空消息短路、负反馈识别、视觉与语音交付
-│   │   │   ├── persona.py             # 群内 /persona 预设人设查看与群管切换
-│   │   │   └── admin/                 # 超管私聊控制台（全局配置、供应商/模型、TTS、人设、流控、主动、多Bot、代理问答）
-│   │   ├── middlewares/               # Redis Stream 快轨写入与 Update 追踪日志
-│   │   ├── request_middlewares/       # Telegram 429 Flood Retry 请求中间件
-│   │   └── utils/                     # 群状态与 Bot 竞选、图片处理、流控、HTML 渲染、语音单气泡交付
-│   ├── db/
-│   │   ├── models.py & tts_models.py  # SQLAlchemy 声明式实体模型
-│   │   ├── session.py & redis.py      # 异步 DB 连接池与 Redis 阻塞连接池
-│   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/llm/persona/tts/system_config）
-│   ├── services/
-│   │   ├── agent.py & agent_prompt.py # Bounded ReAct 智能体核心与 Prompt Cache 友好提示词
-│   │   ├── llm/                       # 原生 httpx 多协议 LLM 客户端（openai_compat / anthropic / gemini）
-│   │   ├── templates.py               # 本地 templates/*.json 预设模板统一加载器
-│   │   ├── global_config*.py          # 全局配置中心 Schema 与进程内内存缓存
-│   │   ├── llm_config.py & billing.py # LLM 角色解析、Fernet 加解密与 Credits 计费结算
-│   │   ├── memory.py & search.py      # 工作记忆、Reply 树、两阶段混合检索与 Rerank
-│   │   ├── embedding.py & rerank.py   # Embedding 直连维度校验与多厂商容错 Rerank 服务
-│   │   ├── vision.py & persona.py     # 多模态视觉适配与预设人设解析
-│   │   ├── tts/                       # 可扩展 TTS 语音合成服务、情绪标签解析与双阈值判定
-│   │   ├── proactive/                 # 主动搭话雷达、System-One 客户端、打分器与负反馈状态管理
-│   │   └── tools/                     # Agent Tool Schema、沙箱派发、历史检索与 Web Search
-│   ├── userbot/listener.py            # 可选 Telethon MTProto 旁路监听
-│   ├── utils/                         # 加密、时区守卫、耗时统计、Stream 工具
-│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker 常驻进程
-└── tests/                             # 500+ 自动化单元与集成测试用例
-```
-
-</details>
+| **Runtime** | Python 3.12+ · `uv` | Fast dependency management & full async runtime |
+| **Bot & MTProto** | `aiogram 3.17+` · `Telethon 1.38+` (optional) | Multi-bot polling, 429 retry, optional userbot sidecar |
+| **Storage & Search** | PostgreSQL 18 (`pgvector`, `pg_textsearch`, `pg_bigm`) + `jieba` | Structured messages, HNSW vectors, BM25 ranking, 2-gram substring indexes, recursive CTEs |
+| **Cache & Bus** | Redis 7.2+ (AOF + Stream) | Sub-ms message buffer, blocking pool, multi-bot election, rate limiting |
+| **Data Access** | SQLAlchemy 2.0 (AsyncIO) · `asyncpg` · Alembic | Async repositories and schema migrations |
+| **AI & Multimodal** | Native `httpx` multi-protocol adapters · `Pillow` | OpenAI-compatible, native Anthropic (Prompt Cache), native Gemini, Embedding, multi-vendor Rerank, Vision & TTS |
+| **Web Search** | `tavily-python` · `ddgs` | Tavily search with keyless DuckDuckGo fallback |
+| **MCP Server** | `mcp` · `starlette` · `uvicorn` | Streamable HTTP read-only tools & Telegram OTP OAuth 2.1 |
+| **Formatting & Security** | `markdown-it-py` · `cryptography` | Telegram HTML rendering/splitting, Fernet (AES-128 + HMAC) secret encryption |
 
 ---
 
-## 📦 实用工具与历史数据管理
+## 📦 Utilities & History Import
 
-`scripts/` 目录提供生产级数据导入、分块刷新与离线数据集构建工具：
+### 1. Telegram Desktop History Import (`import_history_json.py`)
 
-### 1. Telegram Desktop 历史聊天记录导入 (`import_history_json.py`)
+Import exported `result.json` from Telegram Desktop with checkpoint resume (`Ctrl+C` safe) and instant zero-cost local BM25 chunking:
 
-支持直接读取 Telegram Desktop 导出的 `result.json`，将存量群史快速导入 Chimey。脚本内置 Checkpoint **断点续传**（随时 `Ctrl+C` 或 `docker stop` 安全暂停，下次执行相同命令自动续跑），且**默认执行纯本地极速入库与纯文本分块（秒级完成、零 API 费用、BM25 检索立即可用）**。
+1. In **Telegram Desktop**, open the target group ➔ **⋮** ➔ **Export chat history** ➔ choose **Format: `Machine-readable JSON`** (uncheck media downloads for fast, lightweight exports).
+2. Copy `result.json` to `./data/result.json`.
+3. Run the importer:
 
-#### 第一步：从 Telegram Desktop 导出 `result.json`
-1. 在电脑端打开 **Telegram Desktop**，进入目标群组；
-2. 点击右上角 **「⋮」更多菜单** ➔ **Export chat history（导出聊天记录）**；
-3. **Format（格式）** 务必选择 **`Machine-readable JSON`**；
-4. **强烈建议取消勾选** Photos / Video files / Voice messages / Files 等媒体下载项（仅导出文本与富媒体元数据即可，导出极快且体积小）；
-5. 导出完成后在输出目录找到 `result.json`。
-
-#### 第二步：放置导出文件到 `./data/`
-将导出的 `result.json` 复制到项目根目录下的 `./data/`（例如 `./data/result.json`；Docker Compose 默认将宿主机 `./data` 挂载到容器内 `/app/data`）。
-
-#### 第三步：执行导入脚本
-
-**方式 A：Docker Compose 部署（推荐，使用内置 `tools` profile）**
 ```bash
-# 标准全量导入（原始消息落库 + 纯本地 BM25 分块，自动激活群组）
+# Docker Compose (recommended)
 docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json
 
-# 若需在导入时同步批量生成向量（前提：已在控制台配好 Embedding 模型与地址）
+# With immediate embeddings (requires Embedding configured in console)
 docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json --with-embedding
 
-# 若导出 JSON 推导的群 ID 与实际超级群 ID 不一致，可显式指定 --chat-id
-docker compose -f docker-compose.example.yml --profile tools run --rm importer /app/data/result.json --chat-id -1001234567890
-```
-
-**方式 B：本地源码运行 (`uv`)**
-```bash
-# 标准全量导入（原始消息落库 + 纯本地 BM25 分块）
+# Local uv source
 uv run python scripts/import_history_json.py data/result.json
-
-# 仅入库原始消息不立即分块（后续由常驻 ChunkerWorker 后台分块）
-uv run python scripts/import_history_json.py data/result.json --no-chunk
-
-# 仅对数据库中未分块的历史消息补齐分块
-uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
 ```
 
-#### 第四步：常用参数速查与 Embedding 联动说明
+Common flags: `--no-chunk`, `--only-chunk`, `--with-embedding`, `--chat-id <ID>`, `--start-time <ISO>`, `--max-chunks <N>`, `--no-activate`, `--fresh`.
 
-| 参数 | 说明 |
-| :--- | :--- |
-| `--no-chunk` | 仅导入原始消息入库，跳过分块阶段 |
-| `--only-chunk` | 跳过原始消息入库，直接对库中未分块消息（或 JSON）生成会话分块 |
-| `--with-embedding` | 在分块阶段同步调用 Embedding API 生成向量（默认关闭，推荐交由后台限速补齐） |
-| `--chat-id <ID>` | 手动指定目标群组 ID（例如 `-1001234567890`）；未填时自动从 JSON `id` 推导 |
-| `--start-time <时间>` | 仅对指定时间之后的消息分块（如 `--start-time 2026-01-01`） |
-| `--max-chunks <N>` | 限制本次最多生成 `N` 个分块（适合先小批量抽样验证） |
-| `--no-activate` | 导入后不自动激活该群组（默认自动激活） |
-| `--fresh` | 忽略 `./data/.checkpoint_*.json` 历史断点，从第 0 条重新执行 |
+### 2. Rebuild Vector Dimensions & HNSW Index (`rebuild_embedding_dimension.py`)
 
-> 💡 **与 Embedding 开关的联动**：默认运行完成后，所有历史分块已写入 `dialogue_chunks`（`embedding=NULL`），**BM25 全文历史搜索立刻 100% 可用**。如果你在控制台「⚙️ 全局配置 ➔ 🧠 向量与检索」开启了 **Embedding 向量开关**，后台 `EmbeddingWorker` 会自动按时间**从新到旧**、在 `向量化最近天数窗口`（默认 90 天，可发送 `-` 设为全量）内小批量限速补齐存量向量，无需人工值守。
-
-### 2. 重建向量列维度与 HNSW 索引 (`rebuild_embedding_dimension.py`)
-
-如果部署后需要更换不同维度的 Embedding 模型（例如从 `1024` 维切换至 OpenAI `1536` 维），可先预演检查再安全重建列与索引（不会删除原始消息与纯文本 BM25 分块）：
+Switching to an embedding model with a different dimension (e.g. `1024` ➔ `1536`) without losing raw messages or BM25 chunks:
 
 ```bash
 uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --dry-run
 uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
 ```
 
-重建完成后同步更新 `.env` 中的 `EMBEDDING_DIMENSIONS` 并**重启 Chimey 主服务**（刷新启动期缓存的数据库维度），开启 Embedding 开关后由后台 `EmbeddingWorker` 自动按新模型重新补齐向量。
+Then update `EMBEDDING_DIMENSIONS` in `.env` and restart Chimey.
 
-### 3. 存量分块格式就地刷新 (`refresh_chunks_raw_content.py`)
-
-当分块格式升级（如补齐 `[message_id: ID]` 锚点）时，秒级就地刷新 `dialogue_chunks`，**无需重跑 Embedding，零额外费用**：
+### 3. In-Place Chunk Content Refresh (`refresh_chunks_raw_content.py`)
 
 ```bash
-uv run python scripts/refresh_chunks_raw_content.py --dry-run   # 预演检查
-uv run python scripts/refresh_chunks_raw_content.py             # 正式刷新
+uv run python scripts/refresh_chunks_raw_content.py --dry-run
+uv run python scripts/refresh_chunks_raw_content.py
 ```
 
-### 4. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+### 4. Vega Stage 1 Offline Dataset Builder (`build_vega_stage1_dataset.py`)
 
-用于从存量 `messages` 抽样构建适配 [`sidecars/vega/fit.py`](sidecars/vega/fit.py) 的训练/校准/验证集（Sidecar 部署与调优详见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
+Build training/calibration/evaluation datasets for [`sidecars/vega`](sidecars/vega/README.md):
 
 ```bash
-# 1. 分时间片分层抽样候选集 (data/vega_stage1/candidates.jsonl)
 uv run python scripts/build_vega_stage1_dataset.py --mode sample --target-total 2400
-
-# 2. 使用已配置的打分 LLM 自动标注
 uv run python scripts/build_vega_stage1_dataset.py --mode label --concurrency 8
-
-# 3. 按 (chat_id, bucket) 分层时序切分为 train / cal / eval.jsonl
 uv run python scripts/build_vega_stage1_dataset.py --mode split
 ```
 
 ---
 
-## 🧪 开发、测试与技术规范
+## 🧪 Development & Testing
 
-### 运行测试与代码检查
-
-项目包含 **500+ 自动化单元与集成测试用例**，覆盖流控与 Credits、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话与多 Bot 边界保护：
+Chimey includes **500+ automated unit and integration tests** covering rate limiting & Credits, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
 
 ```bash
-# 运行全量测试
+# Run full test suite
 uv run pytest
 
-# 代码规范与导入检查
+# Lint & import checks
 uv run ruff check .
 ```
 
-### 📚 技术规格文档索引
-
-- [初始系统设计规格](docs/specs/2026-09-19-initial-system-design-spec.md)
-- [消息 ID 锚点与原生深链规范](docs/specs/2026-09-23-message-id-anchor-spec.md)
-- [双轨 AI 主动搭话系统规格](docs/specs/2026-09-23-proactive-chat-engagement-spec.md)
-- [多模态视觉理解（Phase 1）规格](docs/specs/2026-10-08-multimodal-vision-phase-1-spec.md)
-- [LLM 供应商注册表与 Credits 配额计费规格](docs/specs/2026-11-02-llm-provider-and-credit-quota-spec.md)
-- [多机器人管理规格](docs/specs/2026-11-11-multi-bot-management-spec.md)
-- [可扩展语音生成（TTS）设计计划](docs/plans/2026-12-05-tts-voice-generation-plan.md)
-- [Vega System-One Sidecar 部署与调优指南](sidecars/vega/README.md)
-
 ---
 
-## 🙏 致谢
+## 🙏 Acknowledgements
 
-感谢 [LINUX DO](https://linux.do/) 社区提供的开放、真诚的技术交流氛围，以及社区佬友们在灵感启发、体验反馈与使用讨论中的宝贵支持。
+Thanks to the [LINUX DO](https://linux.do/) community for the open, constructive discussions, feedback, and inspiration.
 
 ---
 
 ## 📄 License
 
-本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源协议。
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
 
 Copyright (C) 2024-2026 Code2qing. All rights reserved.

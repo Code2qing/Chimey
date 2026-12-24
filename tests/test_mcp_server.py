@@ -411,7 +411,7 @@ def test_mcp_allowlist_and_validation_error_guards():
             req_id=1,
         )
         assert denied["result"]["isError"] is True
-        assert "无权访问" in denied["result"]["content"][0]["text"]
+        assert "Access denied" in denied["result"]["content"][0]["text"]
         message_repo.search_chat_history.assert_not_called()
 
         # keywords 为空列表或全空白 -> 拒绝
@@ -458,7 +458,7 @@ def test_mcp_allowlist_and_validation_error_guards():
             req_id=4,
         )
         assert bad_time["result"]["isError"] is True
-        assert "时间格式错误" in bad_time["result"]["content"][0]["text"]
+        assert "Invalid timestamp format" in bad_time["result"]["content"][0]["text"]
         search_service.compute_query_embedding.assert_not_called()
 
         # search_episodic_memory 内部非时间 ValueError 不会被误报为时间格式错误
@@ -470,7 +470,7 @@ def test_mcp_allowlist_and_validation_error_guards():
             req_id=5,
         )
         assert internal_err["result"]["isError"] is True
-        assert "时间格式错误" not in internal_err["result"]["content"][0]["text"]
+        assert "Invalid timestamp format" not in internal_err["result"]["content"][0]["text"]
 
         # 超 int64 范围的 chat_id / 非正游标被参数校验拦截
         overflow = _rpc(

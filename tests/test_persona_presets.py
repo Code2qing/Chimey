@@ -511,7 +511,7 @@ async def test_persona_prompt_4000_cap_and_system_prompt_isolation(mock_bot):
     sys_prompt = build_agent_system_prompt(
         "测试Bot", "测试群", -100456, "Asia/Shanghai", custom_system_prompt="z" * 4500
     )
-    assert "严禁覆盖上文第 6 条安全隔离与防注入守则" in sys_prompt
+    assert "NEVER overrides Security Rule 6 above" in sys_prompt
     assert f"<group_persona>\n{'z' * 4000}\n</group_persona>" in sys_prompt
     assert "z" * 4001 not in sys_prompt
 

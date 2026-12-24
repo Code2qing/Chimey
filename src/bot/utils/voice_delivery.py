@@ -13,6 +13,7 @@ from aiogram.types import BufferedInputFile, Message
 
 from src.bot.utils.sender import markdown_to_telegram_html, safe_send_message
 from src.bot.utils.typing import keep_chat_action_alive, stop_typing_task
+from src.i18n import t
 from src.services.billing import LLMCallUsage
 from src.services.tts.script import parse_tts_directive
 from src.services.tts.service import tts_service
@@ -22,7 +23,6 @@ logger = logging.getLogger("chimey.voice_delivery")
 
 TELEGRAM_CAPTION_MAX_LENGTH = 1024
 _MAX_VOICE_ATTEMPTS = 3
-_EXPLICIT_TTS_FAILURE_NOTICE = "🔇 语音生成暂时失败，本次已改为文字回复。"
 _HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
 
 
@@ -224,9 +224,10 @@ async def prepare_and_synthesize_tts(
     scene: str = "tts",
     source_chat_id: int | None = None,
     show_record_action: bool = True,
+    locale: str | None = None,
 ) -> PreparedTTSDelivery:
     """解析 `<tts>` 指令并在需要时执行语音合成（含 record_voice 动画与异常降级）。"""
-    clean_text, decision = parse_tts_directive(raw_reply, tts_config)
+    clean_text, decision = parse_tts_directive(raw_reply, tts_config, locale=locale)
     target_chat_id = source_chat_id if source_chat_id is not None else action_chat_id
     if tts_config is None or not decision.should_synthesize:
         if tts_config is not None:
@@ -259,6 +260,7 @@ async def prepare_and_synthesize_tts(
             script=decision.script,
             scene=scene,
             chat_id=source_chat_id if source_chat_id is not None else action_chat_id,
+            locale=locale,
         )
         return PreparedTTSDelivery(
             clean_text=clean_text,
@@ -274,7 +276,7 @@ async def prepare_and_synthesize_tts(
             tts_config.provider_name,
             exc,
         )
-        notice = _EXPLICIT_TTS_FAILURE_NOTICE if decision.mode == "explicit" else None
+        notice = t("tts.explicit_failure", locale) if decision.mode == "explicit" else None
         return PreparedTTSDelivery(
             clean_text=clean_text,
             notice=notice,

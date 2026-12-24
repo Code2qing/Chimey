@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from src.i18n import t
 from src.services.llm.base import build_http_timeout
 from src.services.tts.base import BaseTTSProvider
 from src.services.tts.types import (
@@ -54,20 +55,28 @@ def _extract_error_detail(response: httpx.Response) -> str:
     return text[:240] if text else f"HTTP {response.status_code}"
 
 
-def _raise_for_tts_status(response: httpx.Response) -> None:
+def _raise_for_tts_status(
+    response: httpx.Response, *, locale: str | None = None
+) -> None:
     status = response.status_code
     if 200 <= status < 300:
         return
     detail = _extract_error_detail(response)
     if status in (401, 403):
-        raise TTSAuthError(f"TTS 鉴权失败 ({status}): {detail}")
+        raise TTSAuthError(
+            t("admin_tts.err.http_auth", locale, status=status, detail=detail)
+        )
     if status == 402:
-        raise TTSQuotaError(f"TTS 账户余额不足 (402): {detail}")
+        raise TTSQuotaError(t("admin_tts.err.http_quota", locale, detail=detail))
     if status == 429:
         retry_after = response.headers.get("Retry-After")
         suffix = f" (Retry-After: {retry_after}s)" if retry_after else ""
-        raise TTSProviderError(f"TTS 触发上游限流 (429){suffix}: {detail}")
-    raise TTSProviderError(f"TTS 上游返回异常 ({status}): {detail}")
+        raise TTSProviderError(
+            t("admin_tts.err.http_ratelimit", locale, suffix=suffix, detail=detail)
+        )
+    raise TTSProviderError(
+        t("admin_tts.err.http_upstream", locale, status=status, detail=detail)
+    )
 
 
 class OpenAICompatTTSProvider(BaseTTSProvider):
@@ -87,9 +96,10 @@ class OpenAICompatTTSProvider(BaseTTSProvider):
         api_key: str,
         request: TTSRequest,
     ) -> TTSAudioResult:
+        locale = request.locale
         text = request.text.strip()
         if not text:
-            raise TTSProviderError("TTS 合成文本不能为空")
+            raise TTSProviderError(t("admin_tts.err.empty_text", locale))
         fmt = request.response_format.strip().lower()
         mime_type, file_ext = AUDIO_FORMAT_MIME_TYPES.get(fmt, ("audio/ogg", "ogg"))
         url = _build_speech_url(api_base)
@@ -107,14 +117,16 @@ class OpenAICompatTTSProvider(BaseTTSProvider):
             async with httpx.AsyncClient(timeout=build_http_timeout(request.timeout)) as client:
                 response = await client.post(url, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
-            raise TTSProviderError(f"TTS 请求超时 ({request.timeout}s)") from exc
+            raise TTSProviderError(
+                t("admin_tts.err.timeout", locale, timeout=request.timeout)
+            ) from exc
         except httpx.HTTPError as exc:
-            raise TTSProviderError(f"TTS 网络请求失败: {exc}") from exc
+            raise TTSProviderError(t("admin_tts.err.network", locale, error=exc)) from exc
 
-        _raise_for_tts_status(response)
+        _raise_for_tts_status(response, locale=locale)
         audio_bytes = response.content
         if not audio_bytes:
-            raise TTSProviderError("TTS 上游返回空音频内容")
+            raise TTSProviderError(t("admin_tts.err.empty_audio", locale))
 
         return TTSAudioResult(
             audio_bytes=audio_bytes,

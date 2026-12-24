@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # 终端输出样式与 TTY 安全的交互式输入工具（兼容 Bash 3.2+ / macOS / Linux）
 
+if ! type L >/dev/null 2>&1; then
+    _UI_MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # shellcheck source=scripts/deploy/i18n.sh
+    source "${_UI_MOD_DIR}/i18n.sh"
+fi
+
 # 颜色初始化：非交互终端或设置 NO_COLOR 时自动禁用
 ui_init_colors() {
     if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -49,15 +55,15 @@ ui_step() {
 ui_banner() {
     printf "%b\n" "${C_BOLD}${C_CYAN}"
     printf "============================================================\n"
-    printf "  Chimey (轻铃) 一键部署与运维脚本\n"
+    printf "  %s\n" "$(L "Chimey (轻铃) 一键部署与运维脚本" "Chimey — Interactive Deploy & Ops CLI")"
     printf "============================================================%b\n" "${C_RESET}"
 }
 
 # 检测当前是否存在可交互的终端（支持 curl | bash 场景通过 /dev/tty 读取）
 ui_require_tty() {
     if [[ ! -r /dev/tty ]]; then
-        ui_err "当前环境没有可交互终端 (/dev/tty 不可读)，无法启动配置向导。"
-        ui_info "请在交互式终端中运行，或提前准备好 .env 后使用 --no-interactive / 相应子命令。"
+        ui_err "$(L "当前环境没有可交互终端 (/dev/tty 不可读)，无法启动配置向导。" "No interactive terminal detected (/dev/tty is not readable); cannot start setup wizard.")"
+        ui_info "$(L "请在交互式终端中运行，或提前准备好 .env 后使用相应子命令。" "Run inside an interactive terminal, or prepare .env in advance and run lifecycle subcommands.")"
         exit 1
     fi
 }
@@ -77,7 +83,7 @@ ui_read_line() {
 
     if ! IFS= read -r input < /dev/tty; then
         printf "\n" > /dev/tty
-        ui_err "输入已中断。"
+        ui_err "$(L "输入已中断。" "Input interrupted.")"
         exit 130
     fi
 
@@ -95,14 +101,17 @@ ui_read_visible_token() {
     local input=""
 
     if [[ -n "$masked_hint" ]]; then
-        printf "%b%s%b [当前: %b%s%b，回车保留]: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "$masked_hint" "${C_RESET}" > /dev/tty
+        printf "%b%s%b [%s: %b%s%b, %s]: " \
+            "${C_BOLD}" "$prompt" "${C_RESET}" \
+            "$(L "当前" "current")" "${C_DIM}" "$masked_hint" "${C_RESET}" \
+            "$(L "回车保留" "Enter to keep")" > /dev/tty
     else
         printf "%b%s%b: " "${C_BOLD}" "$prompt" "${C_RESET}" > /dev/tty
     fi
 
     if ! IFS= read -r input < /dev/tty; then
         printf "\n" > /dev/tty
-        ui_err "输入已中断。"
+        ui_err "$(L "输入已中断。" "Input interrupted.")"
         exit 130
     fi
     REPLY="$input"
@@ -115,14 +124,19 @@ ui_read_secret() {
     local input=""
 
     if [[ -n "$masked_hint" ]]; then
-        printf "%b%s%b [当前: %b%s%b，回车保留；输入不回显]: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "$masked_hint" "${C_RESET}" > /dev/tty
+        printf "%b%s%b [%s: %b%s%b, %s]: " \
+            "${C_BOLD}" "$prompt" "${C_RESET}" \
+            "$(L "当前" "current")" "${C_DIM}" "$masked_hint" "${C_RESET}" \
+            "$(L "回车保留；输入不回显" "Enter to keep; hidden input")" > /dev/tty
     else
-        printf "%b%s%b %b(输入不回显，粘贴/输入后按回车)%b: " "${C_BOLD}" "$prompt" "${C_RESET}" "${C_DIM}" "${C_RESET}" > /dev/tty
+        printf "%b%s%b %b(%s)%b: " \
+            "${C_BOLD}" "$prompt" "${C_RESET}" \
+            "${C_DIM}" "$(L "输入不回显，粘贴/输入后按回车" "hidden input; type/paste and press Enter")" "${C_RESET}" > /dev/tty
     fi
 
     if ! IFS= read -rs input < /dev/tty; then
         printf "\n" > /dev/tty
-        ui_err "输入已中断。"
+        ui_err "$(L "输入已中断。" "Input interrupted.")"
         exit 130
     fi
     printf "\n" > /dev/tty
@@ -154,7 +168,7 @@ ui_confirm() {
         case "$ans" in
             y|yes) return 0 ;;
             n|no)  return 1 ;;
-            *)     ui_warn "请输入 y 或 n。" ;;
+            *)     ui_warn "$(L "请输入 y 或 n。" "Please enter y or n.")" ;;
         esac
     done
 }
@@ -168,11 +182,13 @@ ui_select() {
     local total="$#"
     local idx=1
     local choice=""
+    local default_tag=""
+    default_tag="$(L "默认" "default")"
 
     printf "\n%b%s%b\n" "${C_BOLD}" "$title" "${C_RESET}" > /dev/tty
     for item in "$@"; do
         if [[ "$idx" -eq "$default_idx" ]]; then
-            printf "  %b%d)%b %s %b(默认)%b\n" "${C_CYAN}" "$idx" "${C_RESET}" "$item" "${C_DIM}" "${C_RESET}" > /dev/tty
+            printf "  %b%d)%b %s %b(%s)%b\n" "${C_CYAN}" "$idx" "${C_RESET}" "$item" "${C_DIM}" "$default_tag" "${C_RESET}" > /dev/tty
         else
             printf "  %b%d)%b %s\n" "${C_CYAN}" "$idx" "${C_RESET}" "$item" > /dev/tty
         fi
@@ -180,7 +196,7 @@ ui_select() {
     done
 
     while true; do
-        printf "请选择 [1-%d] (默认 %d): " "$total" "$default_idx" > /dev/tty
+        printf "%s [1-%d] (%s %d): " "$(L "请选择" "Select")" "$total" "$default_tag" "$default_idx" > /dev/tty
         if ! IFS= read -r choice < /dev/tty; then
             printf "\n" > /dev/tty
             exit 130
@@ -194,7 +210,7 @@ ui_select() {
             REPLY="$choice"
             return 0
         fi
-        ui_warn "无效选项，请输入 1 到 $total 之间的数字。"
+        ui_warn "$(L "无效选项，请输入 1 到 ${total} 之间的数字。" "Invalid choice. Enter a number between 1 and ${total}.")"
     done
 }
 
@@ -211,7 +227,7 @@ ui_mask_secret() {
     local val="${1:-}"
     local len="${#val}"
     if [[ "$len" -eq 0 ]]; then
-        printf '未设置'
+        L "未设置" "Not set"
     elif [[ "$len" -le 8 ]]; then
         printf '****'
     else

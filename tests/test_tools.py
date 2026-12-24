@@ -109,14 +109,14 @@ async def test_search_chat_history_tool_schema_and_capping():
     props = schema["function"]["parameters"]["properties"]
 
     assert "limit" in props
-    assert "默认 50" in props["limit"]["description"]
-    assert "最大 300" in props["limit"]["description"]
+    assert "default 50" in props["limit"]["description"]
+    assert "max 300" in props["limit"]["description"]
 
     assert "order" in props
     assert props["order"]["type"] == "string"
     assert props["order"]["enum"] == ["asc", "desc"]
     assert props["order"]["default"] == "asc"
-    assert "默认 'asc'" in props["order"]["description"]
+    assert "'asc'" in props["order"]["description"]
 
     assert "after_message_id" in props
     assert props["after_message_id"]["type"] == "integer"

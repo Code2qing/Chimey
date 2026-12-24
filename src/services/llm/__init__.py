@@ -29,6 +29,7 @@ from src.services.llm.types import (
     LLMUsage,
     RemoteModelInfo,
     ToolCallFunction,
+    get_llm_protocol_label,
     normalize_llm_protocol,
 )
 
@@ -54,6 +55,7 @@ __all__ = [
     "build_http_timeout",
     "close_llm_http_clients",
     "get_llm_protocol",
+    "get_llm_protocol_label",
     "get_shared_http_client",
     "llm_complete",
     "llm_list_models",

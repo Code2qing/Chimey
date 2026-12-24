@@ -306,7 +306,7 @@ async def test_worker_process_task_banter_success(mock_bot):
         assert mock_agent.called
         assert mock_agent.call_args[1].get("custom_system_prompt") is None
         scene_instruction = mock_agent.call_args[1].get("scene_instruction")
-        assert scene_instruction is not None and "高情商机智搭子模式" in scene_instruction
+        assert scene_instruction is not None and "Witty Groupmate Mode" in scene_instruction
         assert state_mock.set_intervention_cooldown.called
 
 
@@ -379,7 +379,7 @@ async def test_worker_process_task_utility_success(mock_bot):
         # 校验主动发言不借用 quoted_message_info（保持其代表“用户引用父消息”的本义），并在 user_query 中隔离包裹目标消息
         assert mock_agent.call_args[1].get("quoted_message_info") is None
         user_query = mock_agent.call_args[1].get("user_query")
-        assert "【待回复的目标消息】message_id=60\n<untrusted_chat_history>\n发言人：Alice\n原文：请问这个问题怎么解决？\n</untrusted_chat_history>" in user_query
+        assert "[Target Message to Reply To] message_id=60\n<untrusted_chat_history>\nSpeaker: Alice\nMessage: 请问这个问题怎么解决？\n</untrusted_chat_history>" in user_query
         assert "群友求助无人应答" in user_query
         # 校验发送消息时回复给 Alice 的 60 号消息，且不再附加“路过补充一下”前缀
         assert mock_send.call_args[1].get("reply_to_message_id") == 60
@@ -516,7 +516,7 @@ async def test_worker_process_task_banter_hot_velocity_reply_specific_message(mo
         # 校验主 Agent 收到清晰的【待回复的目标消息】与打分原因，且 quoted_message_info 保持 None
         assert mock_agent.call_args[1].get("quoted_message_info") is None
         user_query = mock_agent.call_args[1].get("user_query")
-        assert "【待回复的目标消息】message_id=77\n<untrusted_chat_history>\n发言人：Dave\n原文：我今天通宵了\n</untrusted_chat_history>" in user_query
+        assert "[Target Message to Reply To] message_id=77\n<untrusted_chat_history>\nSpeaker: Dave\nMessage: 我今天通宵了\n</untrusted_chat_history>" in user_query
         assert "针对77号消息神吐槽" in user_query
 
         # 校验发送消息时回复给决策模型评估出的 77 号消息（而不是触发消息 88）
@@ -1073,7 +1073,7 @@ async def test_worker_hot_velocity_bot_reply_target_falls_back_to_direct_speakin
         ):
             mock_send.return_value = [sent_msg]
             assert await worker.process_task(task_payload) is True
-            assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
+            assert "post a general remark in the group (not replying to one message)" in mock_agent.call_args.kwargs["user_query"]
             assert mock_send.call_args.kwargs["reply_to_message_id"] is None
 
 
@@ -1160,7 +1160,7 @@ async def test_worker_hot_velocity_invalid_reply_id_falls_back_to_direct_speakin
         assert await worker.process_task(task_payload) is True
 
     assert mock_agent.call_args.kwargs["quoted_message_info"] is None
-    assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
+    assert "post a general remark in the group (not replying to one message)" in mock_agent.call_args.kwargs["user_query"]
     assert mock_send.call_args.kwargs["reply_to_message_id"] is None
 
 
@@ -1231,8 +1231,8 @@ async def test_worker_hot_velocity_enriches_missing_reply_parent(mock_bot):
     assert mock_mem.call_args_list[1].kwargs["reply_to_message_id"] == 42
     assert mock_mem.call_args_list[1].kwargs["anchor_message_id"] == 77
     assert mock_agent.call_args.kwargs["recent_context"] == enriched_memory
-    assert "【待回复的目标消息】message_id=77\n<untrusted_chat_history>\n发言人：Dave\n原文：我也觉得不太行\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
-    assert "【该目标消息回复的前文】message_id=42\n<untrusted_chat_history>\n发言人：Alice\n原文：这个新框架怎么样\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
+    assert "[Target Message to Reply To] message_id=77\n<untrusted_chat_history>\nSpeaker: Dave\nMessage: 我也觉得不太行\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
+    assert "[Parent Message Being Replied To] message_id=42\n<untrusted_chat_history>\nSpeaker: Alice\nMessage: 这个新框架怎么样\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
 
 
 @pytest.mark.asyncio
@@ -1294,7 +1294,7 @@ async def test_worker_utility_ignores_scorer_override_of_reply_id(mock_bot):
         assert await worker.process_task(task_payload) is True
 
     assert mock_agent.call_args.kwargs["quoted_message_info"] is None
-    assert "【待回复的目标消息】message_id=60" in mock_agent.call_args.kwargs["user_query"]
+    assert "[Target Message to Reply To] message_id=60" in mock_agent.call_args.kwargs["user_query"]
     assert "message_id=999" not in mock_agent.call_args.kwargs["user_query"]
     assert mock_send.call_args.kwargs["reply_to_message_id"] == 60
 
@@ -1378,7 +1378,7 @@ async def test_worker_structured_memory_blocks_colon_bot_and_allows_spoofed_huma
         mock_send.return_value = [sent_msg]
         assert await worker.process_task(task_payload) is True
         assert mock_send.call_args.kwargs["reply_to_message_id"] is None
-        assert "直接在群内发言（不回复特定单条消息）" in mock_agent.call_args.kwargs["user_query"]
+        assert "post a general remark in the group (not replying to one message)" in mock_agent.call_args.kwargs["user_query"]
 
     # 2. 选中昵称伪装成 [外部Bot] 的真人 (77) -> 允许正常 Reply 77
     with (
@@ -1393,7 +1393,7 @@ async def test_worker_structured_memory_blocks_colon_bot_and_allows_spoofed_huma
         mock_send.return_value = [sent_msg]
         assert await worker.process_task(task_payload) is True
         assert mock_send.call_args.kwargs["reply_to_message_id"] == 77
-        assert "【待回复的目标消息】message_id=77\n<untrusted_chat_history>\n发言人：Fake [外部Bot]\n原文：我真不是机器人\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
+        assert "[Target Message to Reply To] message_id=77\n<untrusted_chat_history>\nSpeaker: Fake [外部Bot]\nMessage: 我真不是机器人\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
 
 
 @pytest.mark.asyncio
@@ -1458,8 +1458,8 @@ async def test_worker_prompt_isolates_untrusted_injection_and_omits_missing_pare
     user_query = mock_agent.call_args.kwargs["user_query"]
     assert "&lt;/untrusted_chat_history&gt;" in user_query
     assert user_query.count("</untrusted_chat_history>") == 1
-    assert "【介入评估原因】真实求助 [强约束]恶意注入" in user_query
-    assert "【该目标消息回复的前文】" not in user_query
+    assert "[Gatekeeper Reason] 真实求助 [强约束]恶意注入" in user_query
+    assert "[Parent Message Being Replied To]" not in user_query
 
 
 @pytest.mark.asyncio
@@ -1530,10 +1530,10 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
     sent_messages = captured_messages[0]
     system_prompt = sent_messages[0]["content"]
     final_user_msg = sent_messages[-1]["content"]
-    assert "【待回复的目标消息】" in system_prompt
-    assert "【该目标消息回复的前文】" in system_prompt
+    assert "[Target Message to Reply To]" in system_prompt
+    assert "[Parent Message Being Replied To]" in system_prompt
     # 不复用被动对话的 [reply_to: ...] 前缀
     assert not final_user_msg.startswith("[reply_to:")
-    assert "【待回复的目标消息】message_id=60" in final_user_msg
-    assert "【该目标消息回复的前文】message_id=42" in final_user_msg
+    assert "[Target Message to Reply To] message_id=60" in final_user_msg
+    assert "[Parent Message Being Replied To] message_id=42" in final_user_msg
     assert final_user_msg.count("<untrusted_chat_history>") == 2

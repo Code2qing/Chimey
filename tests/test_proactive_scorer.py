@@ -60,10 +60,10 @@ async def test_proactive_scorer_utility_decision():
         req = mock_acompletion.call_args.args[0]
         assert req.reasoning_effort == "low"
         prompt_content = req.messages[1]["content"]
-        assert "【待评估的目标消息】" in prompt_content
-        assert "- 目标发言人：Alice" in prompt_content
-        assert "- 目标消息 ID：105" in prompt_content
-        assert "- 目标消息内容：请问有人知道怎么解决这个问题吗？" in prompt_content
+        assert "[Target Message Under Evaluation]" in prompt_content
+        assert "- Speaker: Alice" in prompt_content
+        assert "- Message ID: 105" in prompt_content
+        assert "- Content: 请问有人知道怎么解决这个问题吗？" in prompt_content
 
 
 @pytest.mark.asyncio
@@ -103,9 +103,9 @@ async def test_proactive_scorer_banter_decision():
         req = mock_acompletion.call_args.args[0]
         system_content = req.messages[0]["content"]
         prompt_content = req.messages[1]["content"]
-        assert "【群聊公开性与私聊边界认知】" in system_content
-        assert "不属于私密聊天" in system_content
-        assert "触发特征释义：群内多位群友正在高频热烈吹水，气氛活跃轻松" in prompt_content
+        assert "[Public Group Chat vs. Private Boundary]" in system_content
+        assert "NOT private conversation" in system_content
+        assert "Trigger meaning: Multiple group members are chatting rapidly" in prompt_content
 
 
 @pytest.mark.asyncio
@@ -249,15 +249,15 @@ def test_build_scorer_messages_target_section_and_track_fallback():
         historical_hint=None,
     )
     user_prompt = msgs_without_target[1]["content"]
-    assert "- 目标发言人：" not in user_prompt
-    assert "- 目标消息 ID：" not in user_prompt
-    assert "系统初筛认为该条发言可能值得 AI 介入" not in user_prompt
-    assert "触发特征释义：群聊特征分类: banter - unknown_sub" in user_prompt
-    assert "（如群聊热度突增 hot_velocity），请直接全面评估整体上下文" in user_prompt
-    assert "严禁选择标记为 (本助手) 或 [外部Bot] 的机器人消息" in user_prompt
-    assert "严禁误填 [reply_to: X]" in user_prompt
-    assert '允许的 "decision" 取值："BANTER" | "NONE"' in user_prompt
-    assert '严禁跨轨道输出 "UTILITY"' in user_prompt
+    assert "- Speaker:" not in user_prompt
+    assert "- Message ID:" not in user_prompt
+    assert "Stage-1 flagged this message" not in user_prompt
+    assert "Trigger meaning: Group trigger category: banter - unknown_sub" in user_prompt
+    assert "No single target message is locked (e.g. hot_velocity)" in user_prompt
+    assert "NEVER pick bot messages marked" in user_prompt
+    assert "NEVER use a [reply_to: X] ID" in user_prompt
+    assert 'Allowed "decision" values: "BANTER" | "NONE"' in user_prompt
+    assert 'NEVER output "UTILITY"' in user_prompt
 
     msgs_with_target = _build_scorer_messages(
         chat_title="General",
@@ -272,12 +272,12 @@ def test_build_scorer_messages_target_section_and_track_fallback():
         historical_hint=None,
     )
     target_user_prompt = msgs_with_target[1]["content"]
-    assert "【待评估的目标消息】" in target_user_prompt
-    assert "- 目标消息 ID：2" in target_user_prompt
-    assert "已锁定【待评估的目标消息】(ID=2)" in target_user_prompt
-    assert "决定介入时固定填 2" in target_user_prompt
-    assert '允许的 "decision" 取值："UTILITY" | "NONE"' in target_user_prompt
-    assert '严禁跨轨道输出 "BANTER"' in target_user_prompt
+    assert "[Target Message Under Evaluation]" in target_user_prompt
+    assert "- Message ID: 2" in target_user_prompt
+    assert "[Target Message Under Evaluation] is locked (ID=2)" in target_user_prompt
+    assert "locked to 2 when intervening" in target_user_prompt
+    assert 'Allowed "decision" values: "UTILITY" | "NONE"' in target_user_prompt
+    assert 'NEVER output "BANTER"' in target_user_prompt
 
 
 def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
@@ -298,13 +298,12 @@ def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
     system_prompt = msgs[0]["content"]
     user_prompt = msgs[1]["content"]
 
-    assert "门控决策器" in system_prompt
-    assert "群聊历史检索与搜索能力的主 Agent" in system_prompt
-    assert "【决策角色与下游能力边界】" in system_prompt
-    assert "群聊历史检索、长期情景记忆检索及联网搜索能力" in system_prompt
-    assert "【严禁】仅因为当前短上下文里暂未出现答案或推荐线索就判定为 NONE" in system_prompt
-    assert "交由主 Agent 检索历史记忆或外部资料处理" in system_prompt
-    assert "【决策角色与下游能力边界】" not in user_prompt
+    assert "gatekeeper" in system_prompt
+    assert "main AI Agent" in system_prompt
+    assert "[Role & Downstream Capability Boundary]" in system_prompt
+    assert "search full chat history, episodic memory, and the web" in system_prompt
+    assert "NEVER return NONE merely because the answer does not appear in this short context window" in system_prompt
+    assert "[Role & Downstream Capability Boundary]" not in user_prompt
 
 
 def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():

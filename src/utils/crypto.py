@@ -3,6 +3,7 @@
 from cryptography.fernet import Fernet, InvalidToken
 
 from src.config import settings
+from src.i18n import t
 
 
 class SecretKeyConfigError(ValueError):
@@ -43,10 +44,15 @@ def decrypt_secret(enc: str) -> str:
         ) from exc
 
 
-def mask_secret(plain: str | None) -> str:
+def mask_secret(
+    plain: str | None,
+    *,
+    unset_label: str | None = None,
+    locale: str | None = None,
+) -> str:
     """将明文密钥脱敏为首尾掩码形式用于控制台展示。"""
     if not plain:
-        return "未设置"
+        return unset_label if unset_label is not None else t("common.status.unset", locale)
     if len(plain) <= 8:
         return "****"
     return f"{plain[:3]}…{plain[-4:]}"

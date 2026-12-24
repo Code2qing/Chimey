@@ -6,6 +6,8 @@ from dataclasses import dataclass, fields
 from typing import Any
 from urllib.parse import urlparse
 
+from src.i18n import t
+from src.services.global_config_i18n import get_spec_label
 from src.services.global_config_specs import (
     DEFAULT_AGENT_MAX_ITERATIONS,
     DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH,
@@ -60,6 +62,7 @@ class GlobalConfigSnapshot:
     """进程内不可变全局运行期配置快照（字段与 GLOBAL_CONFIG_SPECS 严格一一对应）。"""
 
     # 基础与问答
+    default_language: str = "auto"
     inactive_prompt_admin_username: str | None = None
     llm_max_iterations: int = DEFAULT_AGENT_MAX_ITERATIONS
     usage_footer_mode: str = "auto"
@@ -106,73 +109,101 @@ class GlobalConfigSnapshot:
     chunker_single_message_max_length: int = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 
 
-def _check_numeric_bounds(spec: ConfigSpec, num: int | float) -> None:
+def _check_numeric_bounds(
+    spec: ConfigSpec, num: int | float, *, locale: str | None = None
+) -> None:
+    label = get_spec_label(spec, locale)
     if isinstance(num, float) and not math.isfinite(num):
-        raise GlobalConfigValidationError("请输入有限数字")
+        raise GlobalConfigValidationError(t("gcfg.val_err.finite", locale))
     if spec.min_val is not None:
         if spec.min_exclusive and num <= spec.min_val:
-            raise GlobalConfigValidationError(f"{spec.label}必须大于 {spec.min_val}")
+            raise GlobalConfigValidationError(
+                t("gcfg.val_err.gt", locale, label=label, val=spec.min_val)
+            )
         if not spec.min_exclusive and num < spec.min_val:
-            raise GlobalConfigValidationError(f"{spec.label}不能小于 {spec.min_val}")
+            raise GlobalConfigValidationError(
+                t("gcfg.val_err.gte", locale, label=label, val=spec.min_val)
+            )
     if spec.max_val is not None and num > spec.max_val:
-        raise GlobalConfigValidationError(f"{spec.label}不能大于 {spec.max_val}")
+        raise GlobalConfigValidationError(
+            t("gcfg.val_err.lte", locale, label=label, val=spec.max_val)
+        )
 
 
-def _parse_url_value(spec: ConfigSpec, stripped: str, optional: bool) -> str | None:
+def _parse_url_value(
+    spec: ConfigSpec, stripped: str, optional: bool, *, locale: str | None = None
+) -> str | None:
     if optional and (not stripped or stripped in CLEAR_TOKENS):
         return None
+    label = get_spec_label(spec, locale)
     if any(ch.isspace() for ch in stripped):
-        raise GlobalConfigValidationError(f"{spec.label}不能包含空白字符")
+        raise GlobalConfigValidationError(t("gcfg.val_err.no_space", locale, label=label))
     parsed = urlparse(stripped)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise GlobalConfigValidationError(f"{spec.label}必须是合法的 http:// 或 https:// 地址")
+        raise GlobalConfigValidationError(t("gcfg.val_err.url", locale, label=label))
     return stripped
 
 
-def _parse_int_value(spec: ConfigSpec, stripped: str, optional: bool) -> int | None:
+def _parse_int_value(
+    spec: ConfigSpec, stripped: str, optional: bool, *, locale: str | None = None
+) -> int | None:
     if optional and (not stripped or stripped in CLEAR_TOKENS):
         return None
+    label = get_spec_label(spec, locale)
     try:
         val = int(stripped)
     except ValueError as exc:
-        raise GlobalConfigValidationError(f"{spec.label}请输入有效整数") from exc
-    _check_numeric_bounds(spec, val)
+        raise GlobalConfigValidationError(t("gcfg.val_err.int", locale, label=label)) from exc
+    _check_numeric_bounds(spec, val, locale=locale)
     return val
 
 
-def _parse_float_value(spec: ConfigSpec, stripped: str) -> float:
+def _parse_float_value(
+    spec: ConfigSpec, stripped: str, *, locale: str | None = None
+) -> float:
+    label = get_spec_label(spec, locale)
     try:
         val = float(stripped)
     except ValueError as exc:
-        raise GlobalConfigValidationError(f"{spec.label}请输入有效数字") from exc
-    _check_numeric_bounds(spec, val)
+        raise GlobalConfigValidationError(t("gcfg.val_err.float", locale, label=label)) from exc
+    _check_numeric_bounds(spec, val, locale=locale)
     return val
 
 
-def _parse_bool_value(spec: ConfigSpec, stripped: str) -> bool:
+def _parse_bool_value(
+    spec: ConfigSpec, stripped: str, *, locale: str | None = None
+) -> bool:
     low = stripped.lower()
     if low in ("1", "true", "yes", "on", "开", "开启"):
         return True
     if low in ("0", "false", "no", "off", "关", "关闭"):
         return False
-    raise GlobalConfigValidationError(f"{spec.label}仅支持 true/false 或 开启/关闭")
+    label = get_spec_label(spec, locale)
+    raise GlobalConfigValidationError(t("gcfg.val_err.bool", locale, label=label))
 
 
-def _parse_regex_value(spec: ConfigSpec, stripped: str) -> str | None:
+def _parse_regex_value(
+    spec: ConfigSpec, stripped: str, *, locale: str | None = None
+) -> str | None:
     if not stripped or stripped in CLEAR_TOKENS:
         return None
     try:
         re.compile(stripped, re.IGNORECASE)
     except re.error as exc:
-        raise GlobalConfigValidationError(f"正则表达式语法无效：{exc}") from exc
+        raise GlobalConfigValidationError(t("gcfg.val_err.regex", locale, err=exc)) from exc
     return stripped
 
 
-def _parse_string_value(spec: ConfigSpec, raw: str, stripped: str) -> Any:
+def _parse_string_value(
+    spec: ConfigSpec, raw: str, stripped: str, *, locale: str | None = None
+) -> Any:
+    label = get_spec_label(spec, locale)
     if spec.value_type == "choice":
         low = stripped.lower()
         if low not in spec.choices:
-            raise GlobalConfigValidationError(f"{spec.label}仅支持：{', '.join(spec.choices)}")
+            raise GlobalConfigValidationError(
+                t("gcfg.val_err.choice", locale, label=label, choices=", ".join(spec.choices))
+            )
         return low
     if spec.value_type == "multiline_str":
         if not stripped or stripped in CLEAR_TOKENS:
@@ -183,65 +214,72 @@ def _parse_string_value(spec: ConfigSpec, raw: str, stripped: str) -> Any:
     if stripped in CLEAR_TOKENS:
         if spec.allow_empty_str:
             return ""
-        raise GlobalConfigValidationError(
-            f"{spec.label}为必填项，不可清空；如需恢复默认请点击「恢复默认值」"
-        )
+        raise GlobalConfigValidationError(t("gcfg.val_err.required_clear", locale, label=label))
     if not stripped and not spec.allow_empty_str:
-        raise GlobalConfigValidationError(f"{spec.label}不能为空")
+        raise GlobalConfigValidationError(t("gcfg.val_err.required_empty", locale, label=label))
     return stripped
 
 
-def parse_and_validate_config_input(spec: ConfigSpec, raw: str) -> Any:
+def parse_and_validate_config_input(
+    spec: ConfigSpec, raw: str, *, locale: str | None = None
+) -> Any:
     """将面板文本或字符串输入解析并校验为强类型目标值。"""
     stripped = raw.strip()
     vt = spec.value_type
     if vt == "bool":
-        return _parse_bool_value(spec, stripped)
+        return _parse_bool_value(spec, stripped, locale=locale)
     if vt in ("int", "optional_int"):
-        return _parse_int_value(spec, stripped, optional=(vt == "optional_int"))
+        return _parse_int_value(spec, stripped, optional=(vt == "optional_int"), locale=locale)
     if vt == "float":
-        return _parse_float_value(spec, stripped)
+        return _parse_float_value(spec, stripped, locale=locale)
     if vt in ("url", "optional_url"):
-        return _parse_url_value(spec, stripped, optional=(vt == "optional_url"))
+        return _parse_url_value(spec, stripped, optional=(vt == "optional_url"), locale=locale)
     if vt == "optional_regex":
-        return _parse_regex_value(spec, stripped)
-    return _parse_string_value(spec, raw, stripped)
+        return _parse_regex_value(spec, stripped, locale=locale)
+    return _parse_string_value(spec, raw, stripped, locale=locale)
 
 
-def validate_typed_config_value(spec: ConfigSpec, value: Any) -> Any:
+def validate_typed_config_value(
+    spec: ConfigSpec, value: Any, *, locale: str | None = None
+) -> Any:
     """校验已解析的强类型值是否符合元数据定义与边界约束。"""
     vt = spec.value_type
+    label = get_spec_label(spec, locale)
     if vt == "bool":
         if not isinstance(value, bool):
-            raise GlobalConfigValidationError(f"{spec.label}必须为布尔值")
+            raise GlobalConfigValidationError(t("gcfg.val_err.type_bool", locale, label=label))
         return value
     if vt in ("int", "optional_int"):
         if value is None and vt == "optional_int":
             return None
         if not isinstance(value, int) or isinstance(value, bool):
-            raise GlobalConfigValidationError(f"{spec.label}必须为整数")
-        _check_numeric_bounds(spec, value)
+            raise GlobalConfigValidationError(t("gcfg.val_err.type_int", locale, label=label))
+        _check_numeric_bounds(spec, value, locale=locale)
         return value
     if vt == "float":
         if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise GlobalConfigValidationError(f"{spec.label}必须为数字")
+            raise GlobalConfigValidationError(t("gcfg.val_err.type_float", locale, label=label))
         f_val = float(value)
-        _check_numeric_bounds(spec, f_val)
+        _check_numeric_bounds(spec, f_val, locale=locale)
         return f_val
     if value is None:
         if vt in ("optional_str", "optional_url", "optional_regex"):
             return None
-        raise GlobalConfigValidationError(f"{spec.label}不能为空")
+        raise GlobalConfigValidationError(t("gcfg.val_err.required_empty", locale, label=label))
     if not isinstance(value, str):
-        raise GlobalConfigValidationError(f"{spec.label}必须为字符串")
+        raise GlobalConfigValidationError(t("gcfg.val_err.type_str", locale, label=label))
     if vt in ("url", "optional_url"):
-        return _parse_url_value(spec, value.strip(), optional=(vt == "optional_url"))
+        return _parse_url_value(
+            spec, value.strip(), optional=(vt == "optional_url"), locale=locale
+        )
     if vt == "optional_regex":
-        return _parse_regex_value(spec, value.strip())
+        return _parse_regex_value(spec, value.strip(), locale=locale)
     if vt == "choice":
         low = value.strip().lower()
         if low not in spec.choices:
-            raise GlobalConfigValidationError(f"{spec.label}仅支持：{', '.join(spec.choices)}")
+            raise GlobalConfigValidationError(
+                t("gcfg.val_err.choice", locale, label=label, choices=", ".join(spec.choices))
+            )
         return low
     if vt == "multiline_str":
         return value
@@ -250,10 +288,12 @@ def validate_typed_config_value(spec: ConfigSpec, value: Any) -> Any:
         return None if (not cleaned or cleaned in CLEAR_TOKENS) else cleaned
     if vt == "str" and not spec.allow_empty_str:
         if not cleaned:
-            raise GlobalConfigValidationError(f"{spec.label}不能为空")
+            raise GlobalConfigValidationError(
+                t("gcfg.val_err.required_empty", locale, label=label)
+            )
         if cleaned in CLEAR_TOKENS:
             raise GlobalConfigValidationError(
-                f"{spec.label}为必填项，不可清空；如需恢复默认请点击「恢复默认值」"
+                t("gcfg.val_err.required_clear", locale, label=label)
             )
     return cleaned
 

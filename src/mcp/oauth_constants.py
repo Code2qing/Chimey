@@ -78,8 +78,9 @@ DISALLOWED_REDIRECT_SCHEMES: frozenset[str] = frozenset(
 )
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
 
-# 浏览器 CSRF Cookie 名称与静态兼容主体标识
+# 浏览器 CSRF Cookie 名称、语言偏好 Cookie 与静态兼容主体标识
 CSRF_COOKIE_NAME = "chimey_mcp_oauth_csrf"
+LANG_COOKIE_NAME = "chimey_mcp_oauth_lang"
 STATIC_TOKEN_CLIENT_ID = "static-bearer"
 OWNER_SUBJECT_PREFIX = "tg:"
 

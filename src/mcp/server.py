@@ -48,12 +48,13 @@ logger = logging.getLogger("chimey.mcp")
 _DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT = 5
 _SERVER_NAME = "chimey-chat-history"
 _SERVER_TITLE = "Chimey"
-_SERVER_DESCRIPTION = "Chimey 群聊记录与长期记忆只读检索服务"
+_SERVER_DESCRIPTION = "Read-only retrieval service for Chimey Telegram group chat history and episodic memory"
 
 _SERVER_INSTRUCTIONS = (
-    "Chimey 群聊记录只读查询服务。调用任何按群检索工具前，请先调用 list_chats 获取目标群组的 "
-    "chat_id、timezone、current_time 与 latest_message_time，再使用 search_chat_history、"
-    "get_message_context、count_messages_or_events 或 search_episodic_memory 精准查询。"
+    "Chimey read-only group chat memory service. Before calling any per-group retrieval tool, "
+    "call list_chats first to obtain the target group's chat_id, timezone, current_time, and "
+    "latest_message_time, then use search_chat_history, get_message_context, "
+    "count_messages_or_events, or search_episodic_memory for targeted queries."
 )
 
 

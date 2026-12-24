@@ -25,6 +25,7 @@ from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
 from src.db.session import SessionFactory
+from src.i18n import resolve_admin_locale, resolve_user_locale, t
 
 from .keyboards import (
     _build_proxy_chat_keyboard,
@@ -47,12 +48,19 @@ async def cmd_admin_start(
     total_chats, active_chats, active_bots, has_main_model = await _load_root_overview(
         session_factory, chat_repo=chat_repo
     )
-    text = _render_root_text(total_chats, active_chats, active_bots, has_main_model=has_main_model)
+    cmd_start_locale = resolve_admin_locale(message)
+    text = _render_root_text(
+        total_chats,
+        active_chats,
+        active_bots,
+        has_main_model=has_main_model,
+        locale=cmd_start_locale,
+    )
     await _send_panel_message(
         message.bot,
         message.chat.id,
         text,
-        reply_markup=_build_root_keyboard(),
+        reply_markup=_build_root_keyboard(locale=cmd_start_locale),
         is_html=True,
     )
 
@@ -60,17 +68,8 @@ async def cmd_admin_start(
 @admin_router.message(Command("start"), F.chat.type == "private")
 async def cmd_user_start(message: Message) -> None:
     bot = message.bot
-    text = (
-        "👋 你好！我是 <b>Chimey（轻铃）</b>，有记忆、懂气氛的 Telegram AI 群友。\n\n"
-        "✨ <b>我能做什么</b>：\n"
-        "• <b>记住群史</b>：帮大家找历史讨论、统计话题，回答附带原消息跳转链接\n"
-        "• <b>看图问答</b>：发图或回复群里图片直接问我\n"
-        "• <b>情感语音</b>：开启语音后，能用带情绪的声音和大家聊天\n"
-        "• <b>百变人设</b>：群管理员可通过 <code>/persona</code> 一键切换人设\n\n"
-        "💡 <b>群内玩法</b>：\n"
-        "把我拉进群并由管理员激活后，在群里 <code>@我</code>、发 <code>/ask 问题</code>，或直接回复我的消息就能开聊。\n\n"
-        "ℹ️ 私聊管理面板仅限超级管理员使用。"
-    )
+    locale = resolve_user_locale(message)
+    text = t("start.user.welcome", locale)
     await _send_panel_message(
         bot,
         message.chat.id,
@@ -84,24 +83,17 @@ async def cmd_user_start(message: Message) -> None:
 async def cmd_cancel_input(message: Message, state: FSMContext) -> None:
     """取消任何进行中的面板文本输入 / 代理会话，回到干净状态"""
     bot = message.bot
+    locale = resolve_admin_locale(message)
     current = await state.get_state()
     await state.clear()
-    if current:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "✅ 已取消当前操作，状态已重置。",
-            reply_to_message_id=message.message_id,
-            parse_mode=None,
-        )
-    else:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            "ℹ️ 当前没有进行中的操作。",
-            reply_to_message_id=message.message_id,
-            parse_mode=None,
-        )
+    key = "entry.cancel.done" if current else "entry.cancel.idle"
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        t(key, locale),
+        reply_to_message_id=message.message_id,
+        parse_mode=None,
+    )
 
 
 async def _is_candidate_in_group(candidate, chat_id: int) -> bool:
@@ -163,15 +155,16 @@ async def _activate_and_bind_if_needed(
 
 
 async def _resolve_activate_target(
-    message: Message, command: CommandObject
+    message: Message, command: CommandObject, locale: str
 ) -> tuple[int, str, int | None] | None:
     """解析 /activate 参数并向在线 Bot 拉取群信息；失败时直接回复并返回 None。"""
     bot = message.bot
     raw = (command.args or "").strip().split()
     if not raw:
         await safe_send_message(
-            bot, message.chat.id,
-            "用法：/activate <群组ID>\n例如：/activate -100123456789\n\n群组 ID 可在未激活群的提示消息里复制。",
+            bot,
+            message.chat.id,
+            t("entry.activate.usage", locale),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
@@ -180,7 +173,9 @@ async def _resolve_activate_target(
         chat_id = int(raw[0])
     except ValueError:
         await safe_send_message(
-            bot, message.chat.id, "❌ 群组 ID 格式不正确，应为数字（例如 -100123456789）。",
+            bot,
+            message.chat.id,
+            t("entry.activate.invalid_id", locale),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
@@ -188,7 +183,9 @@ async def _resolve_activate_target(
     chat, matched_other_bot_id = await _probe_group_across_bots(bot, chat_id)
     if chat is None:
         await safe_send_message(
-            bot, message.chat.id, "❌ 无法获取该群组信息，请确认 ID 正确且至少有一个在线 Bot 已在群内。",
+            bot,
+            message.chat.id,
+            t("entry.activate.not_found", locale),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
@@ -205,7 +202,8 @@ async def cmd_activate_group(
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     """私聊激活指定群组：/activate <chat_id>（自动跨在线 Bot 查找所在群，且不覆盖已有在线绑定）。"""
-    resolved = await _resolve_activate_target(message, command)
+    locale = resolve_admin_locale(message)
+    resolved = await _resolve_activate_target(message, command, locale)
     if resolved is None:
         return
     chat_id, title, matched_other_bot_id = resolved
@@ -216,13 +214,17 @@ async def cmd_activate_group(
             r, session_factory, chat_id, title, matched_other_bot_id, chat_repo=chat_repo
         )
         if bound:
-            bot_hint = f"\n🤖 已自动绑定所在 Bot：{bot_manager.format_bot_label(matched_other_bot_id)}"
+            bot_hint = t(
+                "entry.activate.bot_bound",
+                locale,
+                label=bot_manager.format_bot_label(matched_other_bot_id, locale=locale),
+            )
     else:
         await set_chat_active(r, session_factory, chat_id, True, title=title, chat_repo=chat_repo)
     await safe_send_message(
         message.bot,
         message.chat.id,
-        f"✅ 群组「{title}」({chat_id}) 已激活，消息开始入库。{bot_hint}",
+        t("entry.activate.success", locale, title=title, chat_id=chat_id, bot_hint=bot_hint),
         reply_to_message_id=message.message_id,
         parse_mode=None,
     )
@@ -237,14 +239,15 @@ async def cmd_proxy_chat(
 ) -> None:
     """在私聊中发起指定群组的代理问答会话（基于 FSM 有限状态机）"""
     bot = message.bot
+    locale = resolve_admin_locale(message)
     async with session_factory() as session:
         chats = await chat_repo.list_all_chats(session)
-        kb = _build_proxy_chat_keyboard(chats) if chats else None
+        kb = _build_proxy_chat_keyboard(chats, locale=locale) if chats else None
     if not kb:
         await safe_send_message(
             bot,
             message.chat.id,
-            "⚠️ 当前数据库中尚无任何群组记录。请先将 Bot 添加到目标群组中。",
+            t("entry.chat.no_groups", locale),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
@@ -253,7 +256,7 @@ async def cmd_proxy_chat(
     await _send_panel_message(
         bot,
         message.chat.id,
-        "👑 <b>请选择您要进入对话上下文的目标群组：</b>",
+        t("entry.chat.select_prompt", locale),
         reply_markup=kb,
         is_html=True,
     )
@@ -266,24 +269,25 @@ async def cmd_exit_proxy(
 ) -> None:
     """通过 /exit 命令退出群组代理对话模式"""
     bot = message.bot
+    locale = resolve_admin_locale(message)
     current_state = await state.get_state()
     if current_state != AdminProxyChatState.chatting:
         await safe_send_message(
             bot,
             message.chat.id,
-            "ℹ️ 您当前未处于任何群组的代理会话模式中。\n发送 /chat 可选择目标群组进入会话。",
+            t("entry.exit.not_in_proxy", locale),
             reply_to_message_id=message.message_id,
             parse_mode=None,
         )
         return
 
     data = await state.get_data()
-    title = data.get("target_chat_title", "群组")
+    title = data.get("target_chat_title") or t("entry.exit.default_group", locale)
     await state.clear()
     await safe_send_message(
         bot,
         message.chat.id,
-        f"🔴 已退出【{title}】的代理会话模式，恢复超级管理员控制台。",
+        t("entry.exit.done", locale, title=title),
         reply_to_message_id=message.message_id,
         parse_mode=None,
     )

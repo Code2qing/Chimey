@@ -32,6 +32,7 @@ from src.db.repositories import (
     llm_repo as default_llm_repo,
 )
 from src.db.session import SessionFactory, async_session_factory
+from src.i18n import resolve_chat_locale
 from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.billing import LLMCallUsage
@@ -232,6 +233,8 @@ class ProactiveWorker:
                 cfg.agent_max_iterations = normalize_chat_max_iterations(
                     getattr(chat_rec, "agent_max_iterations", None)
                 )
+                raw_lang = getattr(chat_rec, "language", None)
+                cfg.language = raw_lang.strip() if isinstance(raw_lang, str) and raw_lang.strip() else None
                 tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
                 return recent_context, llm_cfg, tts_cfg
         if stale_reason is not None:
@@ -353,6 +356,7 @@ class ProactiveWorker:
                 chat_kwargs["scene_instruction"] = prompts.scene_instruction
             if cfg.agent_max_iterations is not None:
                 chat_kwargs["max_iterations"] = cfg.agent_max_iterations
+            chat_kwargs["chat_language"] = resolve_chat_locale(cfg.language)
             reply_content = await agent_service.chat(**chat_kwargs)
         except Exception as exc:
             await self._handle_generation_error(exc, parsed, decision_type)
@@ -407,6 +411,7 @@ class ProactiveWorker:
             tts_config=tts_cfg,
             scene="proactive_tts",
             source_chat_id=parsed.chat_id,
+            locale=resolve_chat_locale(cfg.language),
         )
         if delivery.usage is not None:
             await self._log_proactive_usage(

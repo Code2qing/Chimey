@@ -20,6 +20,7 @@ wizard_load_existing_env() {
     CFG_REDIS_PORT="$(env_read_value "$env_file" "REDIS_PORT")"
     CFG_REDIS_PASSWORD="$(env_read_value "$env_file" "REDIS_PASSWORD")"
 
+    CFG_DEFAULT_LANGUAGE="$(env_read_value "$env_file" "DEFAULT_LANGUAGE")"
     CFG_POLLING_CONCURRENCY="$(env_read_value "$env_file" "POLLING_TASKS_CONCURRENCY_LIMIT")"
     CFG_REDIS_MAX_CONNECTIONS="$(env_read_value "$env_file" "REDIS_MAX_CONNECTIONS")"
     CFG_REDIS_POOL_TIMEOUT="$(env_read_value "$env_file" "REDIS_POOL_TIMEOUT")"
@@ -44,34 +45,37 @@ wizard_existing_env_is_complete() {
 
 wizard_print_summary() {
     local mode="$1"
-    printf "\n%b---------------- 配置摘要 ----------------%b\n" "${C_BOLD}" "${C_RESET}"
-    printf "  部署模式:       %s\n" "$mode"
-    printf "  Bot Token(s):   %s\n" "$(ui_mask_secret "$CFG_BOT_TOKENS")"
-    printf "  超管 User ID:   %s\n" "${CFG_SUPER_ADMIN_IDS}"
-    printf "  Fernet 加密密钥: %s\n" "$(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
+    printf "\n%b---------------- %s ----------------%b\n" "${C_BOLD}" "$(L "配置摘要" "Configuration Summary")" "${C_RESET}"
+    printf "  %-18s %s\n" "$(L "部署模式:" "Deploy Mode:")" "$mode"
+    printf "  %-18s %s\n" "$(L "默认语言:" "Default Language:")" "${CFG_DEFAULT_LANGUAGE:-auto}"
+    printf "  %-18s %s\n" "Bot Token(s):" "$(ui_mask_secret "$CFG_BOT_TOKENS")"
+    printf "  %-18s %s\n" "$(L "超管 User ID:" "Super Admin IDs:")" "${CFG_SUPER_ADMIN_IDS}"
+    printf "  %-18s %s\n" "$(L "Fernet 密钥:" "Fernet Key:")" "$(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
     if [[ "$mode" == "docker" ]]; then
-        printf "  PostgreSQL:     内置 PG18 (db=%s, user=%s, pwd=%s)\n" \
+        printf "  %-18s %s (db=%s, user=%s, pwd=%s)\n" \
+            "PostgreSQL:" "$(L "内置 PG18" "Bundled PG18")" \
             "${CFG_POSTGRES_DB:-chimey}" "${CFG_POSTGRES_USER:-postgres}" "$(ui_mask_secret "$CFG_POSTGRES_PASSWORD")"
-        printf "  Redis:          内置 Redis 7 (AOF 持久化)\n"
+        printf "  %-18s %s\n" "Redis:" "$(L "内置 Redis 7 (AOF 持久化)" "Bundled Redis 7 (AOF enabled)")"
     else
-        printf "  PostgreSQL:     %s:%s/%s (user=%s)\n" \
-            "${CFG_POSTGRES_HOST:-localhost}" "${CFG_POSTGRES_PORT:-5432}" "${CFG_POSTGRES_DB:-chimey}" "${CFG_POSTGRES_USER:-postgres}"
-        printf "  Redis:          %s:%s (auth=%s)\n" \
-            "${CFG_REDIS_HOST:-localhost}" "${CFG_REDIS_PORT:-6379}" "$([[ -n "${CFG_REDIS_PASSWORD:-}" ]] && printf '已设置' || printf '无')"
+        printf "  %-18s %s:%s/%s (user=%s)\n" \
+            "PostgreSQL:" "${CFG_POSTGRES_HOST:-localhost}" "${CFG_POSTGRES_PORT:-5432}" "${CFG_POSTGRES_DB:-chimey}" "${CFG_POSTGRES_USER:-postgres}"
+        printf "  %-18s %s:%s (auth=%s)\n" \
+            "Redis:" "${CFG_REDIS_HOST:-localhost}" "${CFG_REDIS_PORT:-6379}" \
+            "$([[ -n "${CFG_REDIS_PASSWORD:-}" ]] && L "已设置" "set" || L "无" "none")"
     fi
-    printf "  向量列维度:     %s\n" "${CFG_EMBEDDING_DIMENSIONS:-1024}"
-    printf "  Telethon 监听:  %s\n" "${CFG_TELETHON_ENABLED:-false}"
+    printf "  %-18s %s\n" "$(L "向量列维度:" "Vector Dims:")" "${CFG_EMBEDDING_DIMENSIONS:-1024}"
+    printf "  %-18s %s\n" "$(L "Telethon 监听:" "Telethon Listener:")" "${CFG_TELETHON_ENABLED:-false}"
     printf "%b------------------------------------------%b\n" "${C_BOLD}" "${C_RESET}"
 }
 
 wizard_prompt_bot_tokens() {
-    ui_step "配置 Telegram Bot Token（必填）"
-    ui_info "向 @BotFather 发送 /newbot 获取；支持填写多个 Token（以英文逗号分隔）。"
+    ui_step "$(L "配置 Telegram Bot Token（必填）" "Configure Telegram Bot Token (Required)")"
+    ui_info "$(L "向 @BotFather 发送 /newbot 获取；支持填写多个 Token（以英文逗号分隔）。" "Message @BotFather and send /newbot to create a bot; separate multiple tokens with commas.")"
 
     while true; do
         local masked=""
         [[ -n "$CFG_BOT_TOKENS" ]] && masked="$(ui_mask_secret "$CFG_BOT_TOKENS")"
-        ui_read_visible_token "请输入 TELEGRAM_BOT_TOKEN（多 Bot 用逗号分隔）" "$masked"
+        ui_read_visible_token "$(L "请输入 TELEGRAM_BOT_TOKEN（多 Bot 用逗号分隔）" "Enter TELEGRAM_BOT_TOKEN (comma-separated for multi-bot)")" "$masked"
         local raw="${REPLY}"
         if [[ -z "$raw" && -n "$CFG_BOT_TOKENS" ]]; then
             raw="$CFG_BOT_TOKENS"
@@ -88,49 +92,49 @@ wizard_prompt_bot_tokens() {
 }
 
 wizard_prompt_super_admins() {
-    ui_step "配置超级管理员 User ID（必填）"
-    ui_info "向 @userinfobot 或 @RawDataBot 发送任意消息获取纯数字 ID；多个 ID 用英文逗号分隔。"
+    ui_step "$(L "配置超级管理员 User ID（必填）" "Configure Super Admin User ID (Required)")"
+    ui_info "$(L "向 @userinfobot 或 @RawDataBot 发送任意消息获取纯数字 ID；多个 ID 用英文逗号分隔。" "Message @userinfobot or @RawDataBot to get your numeric User ID; separate multiple IDs with commas.")"
 
     while true; do
-        ui_read_line "请输入 SUPER_ADMIN_IDS" "$CFG_SUPER_ADMIN_IDS"
+        ui_read_line "$(L "请输入 SUPER_ADMIN_IDS" "Enter SUPER_ADMIN_IDS")" "$CFG_SUPER_ADMIN_IDS"
         if validate_super_admin_ids "$REPLY"; then
             CFG_SUPER_ADMIN_IDS="$REPLY"
-            ui_ok "超级管理员 ID: $CFG_SUPER_ADMIN_IDS"
+            ui_ok "$(L "超级管理员 ID" "Super Admin IDs"): $CFG_SUPER_ADMIN_IDS"
             return 0
         fi
     done
 }
 
 wizard_prompt_encryption_key() {
-    ui_step "配置数据库敏感凭据加密主密钥 (LLM_CONFIG_ENCRYPTION_KEY)"
+    ui_step "$(L "配置数据库敏感凭据加密主密钥 (LLM_CONFIG_ENCRYPTION_KEY)" "Configure Database Encryption Key (LLM_CONFIG_ENCRYPTION_KEY)")"
 
     if [[ -n "$CFG_ENCRYPTION_KEY" ]] && validate_fernet_key "$CFG_ENCRYPTION_KEY" >/dev/null 2>&1; then
-        ui_info "检测到已有合法加密密钥: $(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
-        ui_warn "提示：若数据库已有保存的 LLM/TTS API Key，更换主密钥会导致旧密钥无法解密！"
-        if ! ui_confirm "是否更换加密主密钥？" "n"; then
-            ui_ok "已保留原有加密主密钥。"
+        ui_info "$(L "检测到已有合法加密密钥" "Existing valid encryption key detected"): $(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
+        ui_warn "$(L "提示：若数据库已有保存的 LLM/TTS API Key，更换主密钥会导致旧密钥无法解密！" "Warning: rotating this key will make previously encrypted LLM/TTS API keys unreadable!")"
+        if ! ui_confirm "$(L "是否更换加密主密钥？" "Replace the existing encryption key?")" "n"; then
+            ui_ok "$(L "已保留原有加密主密钥。" "Kept existing encryption key.")"
             return 0
         fi
     fi
 
-    if ui_confirm "是否自动生成安全的随机 Fernet 加密主密钥？" "y"; then
+    if ui_confirm "$(L "是否自动生成安全的随机 Fernet 加密主密钥？" "Auto-generate a secure random Fernet encryption key?")" "y"; then
         CFG_ENCRYPTION_KEY="$(env_generate_fernet_key | tr -d '\r\n')"
-        ui_ok "已自动生成 Fernet 加密主密钥: $(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
+        ui_ok "$(L "已自动生成 Fernet 加密主密钥" "Generated Fernet encryption key"): $(ui_mask_secret "$CFG_ENCRYPTION_KEY")"
         return 0
     fi
 
     while true; do
-        ui_read_visible_token "请粘贴 44 位 URL-safe Base64 Fernet 密钥"
+        ui_read_visible_token "$(L "请粘贴 44 位 URL-safe Base64 Fernet 密钥" "Paste a 44-char URL-safe Base64 Fernet key")"
         if validate_fernet_key "$REPLY"; then
             CFG_ENCRYPTION_KEY="$REPLY"
-            ui_ok "已保存自定义加密主密钥。"
+            ui_ok "$(L "已保存自定义加密主密钥。" "Saved custom encryption key.")"
             return 0
         fi
     done
 }
 
 wizard_prompt_docker_db() {
-    ui_step "配置内置 PostgreSQL 18 凭据"
+    ui_step "$(L "配置内置 PostgreSQL 18 凭据" "Configure Bundled PostgreSQL 18 Credentials")"
     CFG_POSTGRES_USER="${CFG_POSTGRES_USER:-postgres}"
     CFG_POSTGRES_DB="${CFG_POSTGRES_DB:-chimey}"
     CFG_POSTGRES_HOST="localhost"
@@ -140,55 +144,55 @@ wizard_prompt_docker_db() {
     CFG_REDIS_PASSWORD=""
 
     if [[ -n "$CFG_POSTGRES_PASSWORD" && "$CFG_POSTGRES_PASSWORD" != "postgres" ]]; then
-        ui_ok "已保留现有 PostgreSQL 密码 ($(ui_mask_secret "$CFG_POSTGRES_PASSWORD"))，避免与已初始化数据卷冲突。"
+        ui_ok "$(L "已保留现有 PostgreSQL 密码 ($(ui_mask_secret "$CFG_POSTGRES_PASSWORD"))，避免与已初始化数据卷冲突。" "Kept existing PostgreSQL password ($(ui_mask_secret "$CFG_POSTGRES_PASSWORD")) to avoid volume mismatch.")"
         return 0
     fi
 
     CFG_POSTGRES_PASSWORD="$(env_generate_pg_password | tr -d '\r\n')"
-    ui_ok "已为首次部署自动生成 24 位强随机 PostgreSQL 密码: $(ui_mask_secret "$CFG_POSTGRES_PASSWORD")"
+    ui_ok "$(L "已为首次部署自动生成 24 位强随机 PostgreSQL 密码" "Generated 24-char random PostgreSQL password"): $(ui_mask_secret "$CFG_POSTGRES_PASSWORD")"
 }
 
 wizard_prompt_local_db_and_redis() {
-    ui_step "配置外部 PostgreSQL 18 与 Redis 连接（本地 uv 模式）"
+    ui_step "$(L "配置外部 PostgreSQL 18 与 Redis 连接（本地 uv 模式）" "Configure External PostgreSQL 18 & Redis (Local uv Mode)")"
 
-    ui_read_line "PostgreSQL 主机 (POSTGRES_HOST)" "${CFG_POSTGRES_HOST:-localhost}"
+    ui_read_line "$(L "PostgreSQL 主机 (POSTGRES_HOST)" "PostgreSQL Host (POSTGRES_HOST)")" "${CFG_POSTGRES_HOST:-localhost}"
     CFG_POSTGRES_HOST="$(str_trim "$REPLY")"
 
     while true; do
-        ui_read_line "PostgreSQL 端口 (POSTGRES_PORT)" "${CFG_POSTGRES_PORT:-5432}"
+        ui_read_line "$(L "PostgreSQL 端口 (POSTGRES_PORT)" "PostgreSQL Port (POSTGRES_PORT)")" "${CFG_POSTGRES_PORT:-5432}"
         if validate_port "$REPLY"; then
             CFG_POSTGRES_PORT="$REPLY"
             break
         fi
     done
 
-    ui_read_line "PostgreSQL 用户名 (POSTGRES_USER)" "${CFG_POSTGRES_USER:-postgres}"
+    ui_read_line "$(L "PostgreSQL 用户名 (POSTGRES_USER)" "PostgreSQL User (POSTGRES_USER)")" "${CFG_POSTGRES_USER:-postgres}"
     CFG_POSTGRES_USER="$(str_trim "$REPLY")"
 
     while true; do
         local masked=""
         [[ -n "$CFG_POSTGRES_PASSWORD" ]] && masked="$(ui_mask_secret "$CFG_POSTGRES_PASSWORD")"
-        ui_read_secret "PostgreSQL 密码 (POSTGRES_PASSWORD)" "$masked"
+        ui_read_secret "$(L "PostgreSQL 密码 (POSTGRES_PASSWORD)" "PostgreSQL Password (POSTGRES_PASSWORD)")" "$masked"
         local pwd="${REPLY:-$CFG_POSTGRES_PASSWORD}"
         if [[ -z "$pwd" ]]; then
-            ui_warn "PostgreSQL 密码不能为空。"
+            ui_warn "$(L "PostgreSQL 密码不能为空。" "PostgreSQL password cannot be empty.")"
             continue
         fi
-        if ! check_url_safe_password_warn "PostgreSQL 密码" "$pwd"; then
-            ui_confirm "仍要使用该密码吗？" "n" || continue
+        if ! check_url_safe_password_warn "$(L "PostgreSQL 密码" "PostgreSQL password")" "$pwd"; then
+            ui_confirm "$(L "仍要使用该密码吗？" "Use this password anyway?")" "n" || continue
         fi
         CFG_POSTGRES_PASSWORD="$pwd"
         break
     done
 
-    ui_read_line "PostgreSQL 数据库名 (POSTGRES_DB)" "${CFG_POSTGRES_DB:-chimey}"
+    ui_read_line "$(L "PostgreSQL 数据库名 (POSTGRES_DB)" "PostgreSQL Database (POSTGRES_DB)")" "${CFG_POSTGRES_DB:-chimey}"
     CFG_POSTGRES_DB="$(str_trim "$REPLY")"
 
-    ui_read_line "Redis 主机 (REDIS_HOST)" "${CFG_REDIS_HOST:-localhost}"
+    ui_read_line "$(L "Redis 主机 (REDIS_HOST)" "Redis Host (REDIS_HOST)")" "${CFG_REDIS_HOST:-localhost}"
     CFG_REDIS_HOST="$(str_trim "$REPLY")"
 
     while true; do
-        ui_read_line "Redis 端口 (REDIS_PORT)" "${CFG_REDIS_PORT:-6379}"
+        ui_read_line "$(L "Redis 端口 (REDIS_PORT)" "Redis Port (REDIS_PORT)")" "${CFG_REDIS_PORT:-6379}"
         if validate_port "$REPLY"; then
             CFG_REDIS_PORT="$REPLY"
             break
@@ -197,16 +201,16 @@ wizard_prompt_local_db_and_redis() {
 
     local redis_hint=""
     [[ -n "$CFG_REDIS_PASSWORD" ]] && redis_hint="$(ui_mask_secret "$CFG_REDIS_PASSWORD")"
-    ui_read_secret "Redis 密码 (REDIS_PASSWORD，无密码直接回车)" "$redis_hint"
+    ui_read_secret "$(L "Redis 密码 (REDIS_PASSWORD，无密码直接回车)" "Redis Password (REDIS_PASSWORD; press Enter if none)")" "$redis_hint"
     if [[ -n "$REPLY" ]]; then
-        check_url_safe_password_warn "Redis 密码" "$REPLY" || true
+        check_url_safe_password_warn "$(L "Redis 密码" "Redis password")" "$REPLY" || true
         CFG_REDIS_PASSWORD="$REPLY"
     fi
 }
 
 wizard_prompt_embedding_dim() {
-    ui_step "配置向量列维度 (EMBEDDING_DIMENSIONS)"
-    ui_info "仅首次建库时决定列维度（pgvector HNSW 上限 2000，日后可用 scripts/rebuild_embedding_dimension.py 调整）。"
+    ui_step "$(L "配置向量列维度 (EMBEDDING_DIMENSIONS)" "Configure Vector Dimensions (EMBEDDING_DIMENSIONS)")"
+    ui_info "$(L "仅首次建库时决定列维度（pgvector HNSW 上限 2000，日后可用 scripts/rebuild_embedding_dimension.py 调整）。" "Sets the initial DB vector column dimension (pgvector HNSW max 2000; adjustable later via scripts/rebuild_embedding_dimension.py).")"
 
     local current="${CFG_EMBEDDING_DIMENSIONS:-1024}"
     local default_idx=1
@@ -218,12 +222,12 @@ wizard_prompt_embedding_dim() {
         *)    default_idx=5 ;;
     esac
 
-    ui_select "请选择向量维度（当前: ${current}）" "$default_idx" \
+    ui_select "$(L "请选择向量维度（当前: ${current}）" "Select vector dimensions (current: ${current})")" "$default_idx" \
         "1024 — Qwen3-Embedding / BGE-M3 / Jina v3 / text-embedding-v4" \
         "1536 — OpenAI text-embedding-3-small" \
-        "768  — 常见轻量多语言模型" \
-        "512  — 紧凑型向量模型" \
-        "自定义维度 (1 ~ 2000)"
+        "$(L "768  — 常见轻量多语言模型" "768  — Common lightweight multilingual models")" \
+        "$(L "512  — 紧凑型向量模型" "512  — Compact embedding models")" \
+        "$(L "自定义维度 (1 ~ 2000)" "Custom dimensions (1 ~ 2000)")"
 
     case "$REPLY" in
         1) CFG_EMBEDDING_DIMENSIONS="1024" ;;
@@ -232,7 +236,7 @@ wizard_prompt_embedding_dim() {
         4) CFG_EMBEDDING_DIMENSIONS="512" ;;
         5)
             while true; do
-                ui_read_line "请输入自定义向量维度 (1 ~ 2000)" "$current"
+                ui_read_line "$(L "请输入自定义向量维度 (1 ~ 2000)" "Enter custom vector dimensions (1 ~ 2000)")" "$current"
                 if validate_embedding_dimensions "$REPLY"; then
                     CFG_EMBEDDING_DIMENSIONS="$REPLY"
                     break
@@ -240,48 +244,48 @@ wizard_prompt_embedding_dim() {
             done
             ;;
     esac
-    ui_ok "向量列维度已设为: $CFG_EMBEDDING_DIMENSIONS"
+    ui_ok "$(L "向量列维度已设为" "Vector dimensions set to"): $CFG_EMBEDDING_DIMENSIONS"
 }
 
 wizard_prompt_advanced() {
     printf "\n"
-    if ! ui_confirm "是否配置可选高级项（Telethon Userbot 旁路监听 / 连接池调优）？" "n"; then
+    if ! ui_confirm "$(L "是否配置可选高级项（Telethon Userbot 旁路监听 / 连接池调优）？" "Configure optional advanced settings (Telethon Userbot listener / pool tuning)?")" "n"; then
         CFG_TELETHON_ENABLED="${CFG_TELETHON_ENABLED:-false}"
         CFG_TELETHON_SESSION="${CFG_TELETHON_SESSION:-chimey_userbot}"
         return 0
     fi
 
-    ui_step "可选高级配置"
+    ui_step "$(L "可选高级配置" "Optional Advanced Configuration")"
     local tel_default="n"
     [[ "${CFG_TELETHON_ENABLED:-false}" == "true" ]] && tel_default="y"
 
-    if ui_confirm "是否启用 Telethon Userbot MTProto 旁路监听？" "$tel_default"; then
+    if ui_confirm "$(L "是否启用 Telethon Userbot MTProto 旁路监听？" "Enable Telethon Userbot MTProto sidecar listener?")" "$tel_default"; then
         CFG_TELETHON_ENABLED="true"
         while true; do
-            ui_read_line "TELETHON_API_ID（纯数字，在 my.telegram.org 申请）" "$CFG_TELETHON_API_ID"
+            ui_read_line "$(L "TELETHON_API_ID（纯数字，在 my.telegram.org 申请）" "TELETHON_API_ID (numeric, from my.telegram.org)")" "$CFG_TELETHON_API_ID"
             if validate_int_range "$REPLY" 1; then
                 CFG_TELETHON_API_ID="$REPLY"
                 break
             fi
-            ui_warn "TELETHON_API_ID 必须是正整数。"
+            ui_warn "$(L "TELETHON_API_ID 必须是正整数。" "TELETHON_API_ID must be a positive integer.")"
         done
         ui_read_visible_token "TELETHON_API_HASH" "$([[ -n "$CFG_TELETHON_API_HASH" ]] && ui_mask_secret "$CFG_TELETHON_API_HASH")"
         [[ -n "$REPLY" ]] && CFG_TELETHON_API_HASH="$REPLY"
-        ui_read_line "TELETHON_SESSION 文件名" "${CFG_TELETHON_SESSION:-chimey_userbot}"
+        ui_read_line "$(L "TELETHON_SESSION 文件名" "TELETHON_SESSION filename")" "${CFG_TELETHON_SESSION:-chimey_userbot}"
         CFG_TELETHON_SESSION="$(str_trim "$REPLY")"
-        ui_read_line "TELETHON_PHONE（含国际区号，如 +8613800138000）" "$CFG_TELETHON_PHONE"
+        ui_read_line "$(L "TELETHON_PHONE（含国际区号，如 +8613800138000）" "TELETHON_PHONE (with country code, e.g. +14155552671)")" "$CFG_TELETHON_PHONE"
         CFG_TELETHON_PHONE="$(str_trim "$REPLY")"
     else
         CFG_TELETHON_ENABLED="false"
         CFG_TELETHON_SESSION="${CFG_TELETHON_SESSION:-chimey_userbot}"
     fi
 
-    if ui_confirm "是否自定义并发/Redis 连接池调优参数？" "n"; then
-        ui_read_line "POLLING_TASKS_CONCURRENCY_LIMIT（<=0 不限制）" "${CFG_POLLING_CONCURRENCY:-200}"
+    if ui_confirm "$(L "是否自定义并发/Redis 连接池调优参数？" "Customize concurrency / Redis connection pool settings?")" "n"; then
+        ui_read_line "$(L "POLLING_TASKS_CONCURRENCY_LIMIT（<=0 不限制）" "POLLING_TASKS_CONCURRENCY_LIMIT (<=0 for unlimited)")" "${CFG_POLLING_CONCURRENCY:-200}"
         CFG_POLLING_CONCURRENCY="$(str_trim "$REPLY")"
-        ui_read_line "REDIS_MAX_CONNECTIONS（最小 10）" "${CFG_REDIS_MAX_CONNECTIONS:-50}"
+        ui_read_line "$(L "REDIS_MAX_CONNECTIONS（最小 10）" "REDIS_MAX_CONNECTIONS (min 10)")" "${CFG_REDIS_MAX_CONNECTIONS:-50}"
         CFG_REDIS_MAX_CONNECTIONS="$(str_trim "$REPLY")"
-        ui_read_line "REDIS_POOL_TIMEOUT（秒）" "${CFG_REDIS_POOL_TIMEOUT:-20.0}"
+        ui_read_line "$(L "REDIS_POOL_TIMEOUT（秒）" "REDIS_POOL_TIMEOUT (seconds)")" "${CFG_REDIS_POOL_TIMEOUT:-20.0}"
         CFG_REDIS_POOL_TIMEOUT="$(str_trim "$REPLY")"
         ui_read_line "REDIS_STREAM_KEY" "${CFG_REDIS_STREAM_KEY:-tg:stream:messages}"
         CFG_REDIS_STREAM_KEY="$(str_trim "$REPLY")"
@@ -295,22 +299,26 @@ wizard_run() {
     local env_file="${PROJECT_DIR}/.env"
 
     wizard_load_existing_env "$env_file"
+    if [[ -z "${CFG_DEFAULT_LANGUAGE:-}" ]]; then
+        CFG_DEFAULT_LANGUAGE="$(deploy_default_bot_language)"
+    fi
 
     if [[ -f "$env_file" && "$force_reconfigure" -eq 0 ]] && wizard_existing_env_is_complete; then
-        ui_info "检测到目录中已存在有效的 .env 配置文件。"
+        ui_info "$(L "检测到目录中已存在有效的 .env 配置文件。" "Existing valid .env configuration detected.")"
         wizard_print_summary "$mode"
-        ui_select "请选择配置处理方式" 1 \
-            "沿用现有 .env 配置直接部署" \
-            "重新进入向导修改配置（自动备份旧 .env，默认保留未改动项）"
+        ui_select "$(L "请选择配置处理方式" "How would you like to proceed with .env?")" 1 \
+            "$(L "沿用现有 .env 配置直接部署" "Reuse existing .env and deploy")" \
+            "$(L "重新进入向导修改配置（自动备份旧 .env，默认保留未改动项）" "Re-run setup wizard (backs up old .env and keeps unchanged fields)")"
         if [[ "$REPLY" -eq 1 ]]; then
             chmod 600 "$env_file"
-            ui_ok "已沿用现有 .env 配置。"
+            ui_ok "$(L "已沿用现有 .env 配置。" "Reusing existing .env configuration.")"
             return 0
         fi
     fi
 
     [[ -f "$env_file" ]] && env_backup_file "$env_file"
 
+    CFG_DEFAULT_LANGUAGE="$(deploy_default_bot_language)"
     wizard_prompt_bot_tokens
     wizard_prompt_super_admins
     wizard_prompt_encryption_key
@@ -326,5 +334,5 @@ wizard_run() {
 
     wizard_print_summary "$mode"
     env_write_file "$env_file"
-    ui_ok "已生成 .env 配置并设置安全权限 (chmod 600)。"
+    ui_ok "$(L "已生成 .env 配置并设置安全权限 (chmod 600)。" "Generated .env with secure permissions (chmod 600).")"
 }

@@ -84,7 +84,7 @@ def test_agent_system_prompt_shares_core_and_tts_prefix_across_groups():
     shared_prefix = AGENT_CORE_SYSTEM_PROMPT + tts_section
     assert sys_a.startswith(shared_prefix)
     assert sys_b.startswith(shared_prefix)
-    assert sys_a.index("当前群组运行环境：") < sys_a.index("<group_persona>")
+    assert sys_a.index("Current group runtime context:") < sys_a.index("<group_persona>")
 
 
 def test_banter_scene_instruction_appends_at_tail_without_breaking_prefix_or_truncating():
@@ -129,7 +129,7 @@ def test_runtime_time_message_normalizes_timezone_and_now_dt():
     assert msg_sh["role"] == "user"
     assert msg_sh["content"].startswith("<runtime_clock>\n")
     assert msg_sh["content"].endswith("\n</runtime_clock>")
-    assert "[当前现实系统时间：2027-03-15 02:05:06 (Monday, 时区: Asia/Shanghai, UTC+08:00)]" in msg_sh["content"]
+    assert "[Current system time: 2027-03-15 02:05:06 (Monday, timezone: Asia/Shanghai, UTC+08:00)]" in msg_sh["content"]
 
     # 2. naive datetime 自动绑定至群时区而非裸 UTC
     naive_dt = datetime(2027, 3, 15, 2, 5, 6)
@@ -145,8 +145,8 @@ def test_runtime_time_message_normalizes_timezone_and_now_dt():
     msg_bad, _ = build_runtime_time_message("Invalid/Timezone", now_dt=dt_sh)
     sys_bad = build_agent_system_prompt("MemoBot", "测试群", -1001, "Invalid/Timezone")
     assert "Invalid/Timezone" not in msg_bad["content"]
-    assert "时区: Asia/Shanghai, UTC+08:00" in msg_bad["content"]
-    assert "群组时区：Asia/Shanghai" in sys_bad
+    assert "timezone: Asia/Shanghai, UTC+08:00" in msg_bad["content"]
+    assert "Group timezone: Asia/Shanghai" in sys_bad
     assert "Invalid/Timezone" not in sys_bad
 
 
@@ -331,6 +331,6 @@ def test_proactive_scorer_system_prompt_cache_and_anti_injection_ordering():
     assert u_user.count("</untrusted_chat_history>") == 1
     assert "&lt;/untrusted_chat_history&gt;" in u_user
     # 【本次决策硬约束】位于【最近群聊上下文】与【历史记忆检索参考】之后
-    assert u_user.index("【最近群聊上下文】") < u_user.index("【本次决策硬约束】")
-    assert b_user.index("【历史记忆检索参考】") < b_user.index("【本次决策硬约束】")
-    assert "从上方【最近群聊上下文】中" in b_user
+    assert u_user.index("[Recent Group Chat Context]") < u_user.index("[Hard Constraints for This Decision]")
+    assert b_user.index("[Historical Memory Reference]") < b_user.index("[Hard Constraints for This Decision]")
+    assert "[Recent Group Chat Context]" in b_user

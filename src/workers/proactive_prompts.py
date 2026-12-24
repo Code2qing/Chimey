@@ -19,15 +19,17 @@ from src.services.proactive.state import is_in_quiet_hours
 logger = logging.getLogger("chimey.proactive.worker")
 
 BANTER_SYSTEM_INSTRUCTION = (
-    "【当前场景特殊指令 - 高情商机智搭子模式】\n"
-    "你现在正在以群内“高情商机智搭子与气氛组”的身份主动参与讨论。\n"
-    "1. 核心目标：发表一句风趣幽默、分寸感极佳的趣味发言或根据场景直接参与复读（One-Liner，必须控制在 30~50 字以内，发完即走，轻松自然，绝不长篇大论）；\n"
-    "2. 分寸与情商守则（极重要）：\n"
-    "   - 善意幽默：调侃要像熟络朋友间会心一笑的逗趣，温和风趣，切忌尖酸刻薄、冷嘲热讽或阴阳怪气；\n"
-    "   - 给足台阶：即使发现群友言行矛盾或立Flag，应以轻度打趣、巧妙提醒或捧哏为主，严禁居高临下“公开处刑”让人难堪；\n"
-    "   - 拒绝刻薄与攻击：严禁人身攻击、粗口谩骂，严禁杠精挑刺，严禁无营养的附和（如‘哈哈确实’、‘+1’）；\n"
-    "3. 工具赋能与目标聚焦：你可以根据需要自主调用所有群记忆、检索与统计工具寻找趣味素材（如立誓名场面、历史言论趣味对照）；"
-    "若用户指令已指定回复某条具体消息，务必以该条消息为核心展开，切勿答非所问；若未指定单条消息且无需查工具，也可以直接针对现场气氛即兴接梗。"
+    "[Active Scene Directive — Witty Groupmate Mode]\n"
+    "You are proactively joining the discussion as a socially savvy, witty groupmate.\n"
+    "1. Goal: Deliver a single crisp, lighthearted, well-calibrated remark or playful callback "
+    "(a short one-liner — under ~50 CJK chars or ~30 English words; drop in naturally and never ramble). "
+    "Match the exact language the group is currently chatting in.\n"
+    "2. Tact & Empathy Rules (Critical):\n"
+    "   - Warm humor: Tease like a close friend who gets a smile — never be sarcastic, harsh, mean-spirited, or passive-aggressive;\n"
+    "   - Save face: Even when playfully calling out a broken promise or bold claim, keep it light and endearing — never publicly embarrass anyone;\n"
+    "   - No hostility or empty filler: Never insult, swear, nitpick, or reply with empty filler ('haha true', '+1');\n"
+    "3. Tool Use & Focus: You may optionally call memory/search tools to surface fun callbacks (e.g. past bold promises); "
+    "if a specific target message is designated below, stay tightly anchored to it; otherwise improvise naturally on the room's vibe."
 )
 
 
@@ -64,6 +66,7 @@ class PreparedChatConfig:
     max_daily_banter: int
     chat_bot_id: int | None
     agent_max_iterations: int | None = None
+    language: str | None = None
 
 
 def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:
@@ -124,6 +127,7 @@ def build_chat_config_from_snapshot(
         min_msg_gap=snap.min_message_gap,
         max_daily_banter=snap.max_daily_banter,
         chat_bot_id=snap.bot_id,
+        language=getattr(snap, "language", None),
     )
 
 
@@ -167,6 +171,7 @@ def build_chat_config_if_eligible(
         max_daily_banter=raw_banter if raw_banter is not None else DEFAULT_PROACTIVE_MAX_DAILY_BANTER,
         chat_bot_id=getattr(chat, "bot_id", None),
         agent_max_iterations=max_iter,
+        language=getattr(chat, "language", None),
     )
 
 
@@ -228,9 +233,27 @@ async def check_already_answered_in_db(
         )
         .limit(100)
     )
-    solved_keywords = ("解决了", "搞定了", "弄好了", "没事了", "懂了", "好了好了", "谢谢大家")
+    solved_keywords = (
+        "解决了",
+        "搞定了",
+        "弄好了",
+        "没事了",
+        "懂了",
+        "好了好了",
+        "谢谢大家",
+        "solved",
+        "fixed it",
+        "got it",
+        "figured it out",
+        "never mind",
+        "nvm",
+        "all good",
+        "thanks everyone",
+        "thank you all",
+    )
     for (f_text,) in (await session.execute(followup_stmt)).all():
-        if any(kw in f_text for kw in solved_keywords):
+        lower_text = (f_text or "").lower()
+        if any(kw in lower_text for kw in solved_keywords):
             logger.info("群组 %s 提问者已解决问题，取消主动介入", chat_id)
             return True
     return False
@@ -369,24 +392,24 @@ def _format_target_context_block(
     parent_is_bot: bool = False,
     parent_is_self: bool = False,
 ) -> str:
-    target_speaker = (speaker or "群友").strip() or "群友"
-    target_payload_lines = [f"发言人：{target_speaker}"]
+    target_speaker = (speaker or "Member").strip() or "Member"
+    target_payload_lines = [f"Speaker: {target_speaker}"]
     if text:
-        target_payload_lines.append(f"原文：{text}")
+        target_payload_lines.append(f"Message: {text}")
     lines = [
-        f"【待回复的目标消息】message_id={reply_to_message_id}",
+        f"[Target Message to Reply To] message_id={reply_to_message_id}",
         _wrap_untrusted_chat_block("\n".join(target_payload_lines)),
     ]
     if parent_id and (parent_speaker is not None or parent_text is not None):
-        p_speaker = (parent_speaker or "群友").strip() or "群友"
+        p_speaker = (parent_speaker or "Member").strip() or "Member"
         if parent_is_self:
-            p_speaker = f"{p_speaker} (本助手)"
+            p_speaker = f"{p_speaker} (assistant)"
         elif parent_is_bot:
-            p_speaker = f"{p_speaker} [外部Bot]"
-        parent_payload_lines = [f"发言人：{p_speaker}"]
+            p_speaker = f"{p_speaker} [External Bot]"
+        parent_payload_lines = [f"Speaker: {p_speaker}"]
         if parent_text:
-            parent_payload_lines.append(f"原文：{parent_text}")
-        lines.append(f"【该目标消息回复的前文】message_id={parent_id}")
+            parent_payload_lines.append(f"Message: {parent_text}")
+        lines.append(f"[Parent Message Being Replied To] message_id={parent_id}")
         lines.append(_wrap_untrusted_chat_block("\n".join(parent_payload_lines)))
     return "\n".join(lines)
 
@@ -405,7 +428,7 @@ def _build_banter_user_prompt(
 ) -> str:
     """按热聊触发模式生成幽默搭子模式的用户提示词。"""
     clean_reason = _sanitize_reason(decision_reason)
-    reason_line = f"\n【切入角度参考】{clean_reason}" if clean_reason else ""
+    reason_line = f"\n[Suggested Angle] {clean_reason}" if clean_reason else ""
 
     if reply_to_message_id:
         target_block = _format_target_context_block(
@@ -419,21 +442,22 @@ def _build_banter_user_prompt(
             parent_is_self=parent_is_self,
         )
         return (
-            "【系统触发】决策评估决定直接回复该条群聊消息（你的回复将以 Telegram Reply 形式挂在它下方）。\n"
+            "[System Trigger] The gatekeeper decided to reply directly to this group message "
+            "(your response will be sent as a Telegram Reply attached to it).\n"
             f"{target_block}{reason_line}\n"
-            "【强约束】你必须紧扣上述【待回复的目标消息】内容与直接语境进行机智接梗、立Flag呼应或善意调侃（30~50 字以内）；"
-            "严禁忽略该目标消息而去回复上下文中其他无关人的发言，也不要泛泛总结全场。"
+            "[Hard Constraint] Stay tightly focused on the [Target Message to Reply To] and its immediate context "
+            "with a short, witty, friendly one-liner in the group's active language; do NOT ignore it to answer unrelated members or give a generic room summary."
         )
 
     if sub_type == "hot_velocity":
         return (
-            f"【系统触发】群内多位群友正在高频热烈交流，决策评估决定直接在群内发言（不回复特定单条消息）。{reason_line}\n"
-            "请结合当前群聊气氛与整体上下文，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
+            f"[System Trigger] Multiple members are chatting energetically; the gatekeeper decided to post a general remark in the group (not replying to one message).{reason_line}\n"
+            "Match the group's active language and mood, optionally check memory if helpful, and chime in with a concise, witty, socially savvy one-liner."
         )
-    fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker or '群友'}\n原文：{text or ''}")
+    fallback_block = _wrap_untrusted_chat_block(f"Speaker: {speaker or 'Member'}\nMessage: {text or ''}")
     return (
-        f"【系统触发】群内多位群友正在高频热烈交流。\n{fallback_block}{reason_line}\n"
-        "请结合当前群聊气氛与话题，自主决定是否检索记忆，直接插一句 30~50 字以内、幽默风趣且高情商的机智接梗/气氛总结。"
+        f"[System Trigger] Multiple members are chatting energetically.\n{fallback_block}{reason_line}\n"
+        "Match the group's active language and mood, optionally check memory if helpful, and chime in with a concise, witty, socially savvy one-liner."
     )
 
 
@@ -459,9 +483,9 @@ def _build_utility_user_prompt(
 ) -> str:
     """构造 UTILITY 实用解答模式的用户提示词。"""
     clean_reason = _sanitize_reason(decision_reason)
-    reason_line = f"\n【介入评估原因】{clean_reason}" if clean_reason else ""
+    reason_line = f"\n[Gatekeeper Reason] {clean_reason}" if clean_reason else ""
     if reply_to_message_id:
-        target_speaker = (speaker or "群友").strip() or "群友"
+        target_speaker = (speaker or "Member").strip() or "Member"
         target_block = _format_target_context_block(
             reply_to_message_id,
             target_speaker,
@@ -473,16 +497,17 @@ def _build_utility_user_prompt(
             parent_is_self=parent_is_self,
         )
         return (
-            "【系统触发】你的回复将直接作为 Telegram Reply 挂在目标消息下方，请紧扣该目标消息解答，切勿答非所问。\n"
+            "[System Trigger] Your response will be sent directly as a Telegram Reply to the target message below — "
+            "address it directly and concisely in the same language.\n"
             f"{target_block}{reason_line}\n"
-            "必要时可调用历史检索或搜索工具核实，简明扼要地给出准确解答（若上述目标消息中使用第一人称“我”，即指代该目标消息的发言人）。"
+            "Use history retrieval or web search tools if needed to verify facts (if the target message uses first-person pronouns like 'I'/'me', they refer to that message's speaker)."
         )
     if speaker and text:
-        fallback_block = _wrap_untrusted_chat_block(f"发言人：{speaker}\n原文：{text}")
-        return f"【系统触发】请针对以下群友提问或讨论简明扼要地解答：\n{fallback_block}{reason_line}"
+        fallback_block = _wrap_untrusted_chat_block(f"Speaker: {speaker}\nMessage: {text}")
+        return f"[System Trigger] Concisely answer the following group question in the same language:\n{fallback_block}{reason_line}"
     return (
-        f"【系统触发】群内正在讨论需要解答的问题。{reason_line}\n"
-        "请结合最近群聊上下文，简明扼要地解答群友尚未解决的疑问。"
+        f"[System Trigger] The group has an unanswered question.{reason_line}\n"
+        "Use recent chat context (and tools if needed) to provide a concise, helpful answer in the group's language."
     )
 
 

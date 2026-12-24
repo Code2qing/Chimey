@@ -1,4 +1,4 @@
-"""群组二级子面板（基础设置、时区、人设、主动讨论中心、问答流控）的文本与键盘渲染。"""
+"""群组二级子面板（基础设置、语言、时区、人设、主动讨论中心、问答流控）的文本与键盘渲染。"""
 
 import html
 from typing import Any
@@ -11,6 +11,14 @@ from src.bot.utils.chat_status import (
     DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD,
     DEFAULT_PROACTIVE_VELOCITY_USER_THRESHOLD,
     DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS,
+)
+from src.i18n import (
+    LOCALE_EN,
+    LOCALE_ZH_CN,
+    get_locale_display_name,
+    normalize_locale,
+    resolve_chat_locale,
+    t,
 )
 from src.services.billing import format_limit_amount
 from src.services.global_config import get_global_config
@@ -26,20 +34,11 @@ from .consts import (
     AGENT_FLOW_CONTROL_ITEMS,
     PROACTIVE_MODES,
     TZ_PRESETS,
+    get_advanced_config_item,
+    get_flow_control_item,
+    get_proactive_mode_label,
 )
 from .utils import _grid_buttons
-
-_ADV_UNITS = {
-    "cooldown_utility": "s",
-    "cooldown_banter": "s",
-    "min_message_gap": "条",
-    "max_daily_banter": "次",
-    "velocity_window": "s",
-    "velocity_msgs": "条",
-    "velocity_users": "人",
-    "utility_delay": "s",
-    "banter_delay": "s",
-}
 
 
 def _format_num_compact(val: Any) -> str:
@@ -48,10 +47,10 @@ def _format_num_compact(val: Any) -> str:
     return str(val)
 
 
-def _format_window_label(seconds: int) -> str:
+def _format_window_label(seconds: int, locale: str | None = None) -> str:
     if seconds >= 60 and seconds % 60 == 0:
-        return f"近 {seconds // 60} 分钟"
-    return f"近 {seconds} 秒"
+        return t("adm.pro.win_min", locale, minutes=seconds // 60)
+    return t("adm.pro.win_sec", locale, seconds=seconds)
 
 
 def _normalize_bot_id(chat: Any) -> int | None:
@@ -59,115 +58,170 @@ def _normalize_bot_id(chat: Any) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
 
 
-def _render_basic_settings_text(chat: Any, bot_label: str | None = None) -> str:
+def _format_chat_lang_display(chat: Any, locale: str | None = None, *, short: bool = False) -> str:
+    raw_lang = getattr(chat, "language", None)
+    override = normalize_locale(raw_lang if isinstance(raw_lang, str) else None)
+    if override is not None:
+        return get_locale_display_name(override)
+    if short:
+        return t("common.lang.follow_global", locale)
+    effective = get_locale_display_name(resolve_chat_locale(None))
+    return t("adm.basic.lang_follow", locale, effective=effective)
+
+
+def _render_basic_settings_text(
+    chat: Any, bot_label: str | None = None, *, locale: str | None = None
+) -> str:
     """渲染「⚙️ 基础设置」子面板文本（受控 HTML，动态字段严格转义）。"""
     bot_id = _normalize_bot_id(chat)
-    bot_disp = bot_label or (f"ID {bot_id}" if bot_id else "未指定（首个自动绑定）")
+    bot_disp = bot_label or (f"ID {bot_id}" if bot_id else t("adm.basic.bot_unassigned", locale))
     source_desc = (
-        "Bot API（常规推荐；在 @BotFather 开启 Bot-to-Bot 后亦可接收其他机器人消息）"
+        t("adm.basic.source_bot", locale)
         if chat.ingestion_source == "bot"
-        else "Userbot（个人号旁路监听）"
+        else t("adm.basic.source_userbot", locale)
     )
-    safe_title = html.escape(chat.title or "未知群组")
-    safe_tz = html.escape(str(chat.timezone))
-    safe_src = html.escape(str(chat.ingestion_source))
-    safe_bot = html.escape(str(bot_disp))
-    return (
-        f"⚙️ <b>基础设置</b>\n"
-        f"<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
-        f"- <b>群组时区</b>：<code>{safe_tz}</code>\n"
-        f"- <b>消息导入源</b>：<code>{safe_src}</code>（{source_desc}）\n"
-        f"- <b>负责 Bot</b>：<code>{safe_bot}</code>\n\n"
-        "点击下方按钮切换或修改对应环境配置。"
+    return t(
+        "adm.basic.body",
+        locale,
+        title=html.escape(chat.title or t("common.unknown_group", locale)),
+        chat_id=chat.chat_id,
+        tz=html.escape(str(chat.timezone)),
+        lang=html.escape(_format_chat_lang_display(chat, locale, short=False)),
+        source=html.escape(str(chat.ingestion_source)),
+        source_desc=source_desc,
+        bot=html.escape(str(bot_disp)),
     )
 
 
 def _build_basic_settings_keyboard(
-    chat: Any, bot_label: str | None = None
+    chat: Any, bot_label: str | None = None, *, locale: str | None = None
 ) -> InlineKeyboardMarkup:
     """构建「⚙️ 基础设置」子面板内联键盘。"""
     cid = chat.chat_id
     bot_id = _normalize_bot_id(chat)
-    bot_short = bot_label or (str(bot_id) if bot_id else "自动绑定")
+    bot_short = bot_label or (str(bot_id) if bot_id else t("adm.basic.bot_auto", locale))
+    lang_short = _format_chat_lang_display(chat, locale, short=True)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"🌍 时区：{chat.timezone}",
+                    text=t("adm.basic.btn.tz", locale, tz=chat.timezone),
                     callback_data=f"adm:tzmenu:{cid}",
                 ),
                 InlineKeyboardButton(
-                    text=f"📥 导入源：{chat.ingestion_source}",
-                    callback_data=f"adm:toggle_source:{cid}",
+                    text=t("adm.basic.btn.lang", locale, lang=lang_short),
+                    callback_data=f"adm:langmenu:{cid}",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text=f"🤖 负责 Bot：{bot_short}",
+                    text=t("adm.basic.btn.source", locale, source=chat.ingestion_source),
+                    callback_data=f"adm:toggle_source:{cid}",
+                ),
+                InlineKeyboardButton(
+                    text=t("adm.basic.btn.bot", locale, bot=bot_short),
                     callback_data=f"adm:cbot_menu:{cid}",
-                )
+                ),
             ],
-            [InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{cid}")],
+            [InlineKeyboardButton(text=t("adm.btn.back_chat", locale), callback_data=f"adm:menu:{cid}")],
         ]
     )
 
 
-def _build_tzmenu_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+def _render_chat_lang_menu_text(chat: Any, *, locale: str | None = None) -> str:
+    """渲染单群语言选择子面板文本。"""
+    current = _format_chat_lang_display(chat, locale, short=False)
+    return t("adm.lang.menu_title", locale, current=html.escape(current))
+
+
+def _build_chat_lang_menu_keyboard(chat: Any, *, locale: str | None = None) -> InlineKeyboardMarkup:
+    """构建单群语言选择键盘（跟随全局 / 简体中文 / English）。"""
+    cid = chat.chat_id
+    raw_lang = getattr(chat, "language", None)
+    current = normalize_locale(raw_lang if isinstance(raw_lang, str) else None)
+    follow_mark = "✅ " if current is None else ""
+    zh_mark = "✅ " if current == LOCALE_ZH_CN else ""
+    en_mark = "✅ " if current == LOCALE_EN else ""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{follow_mark}{t('adm.lang.btn.follow', locale)}",
+                    callback_data=f"adm:setlang:{cid}:auto",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"{zh_mark}🇨🇳 简体中文",
+                    callback_data=f"adm:setlang:{cid}:{LOCALE_ZH_CN}",
+                ),
+                InlineKeyboardButton(
+                    text=f"{en_mark}🇺🇸 English",
+                    callback_data=f"adm:setlang:{cid}:{LOCALE_EN}",
+                ),
+            ],
+            [InlineKeyboardButton(text=t("adm.btn.back_basic", locale), callback_data=f"adm:basic:{cid}")],
+        ]
+    )
+
+
+def _build_tzmenu_keyboard(chat_id: int, *, locale: str | None = None) -> InlineKeyboardMarkup:
     """构建两列排布的群组时区选择键盘。"""
     preset_btns = [
         InlineKeyboardButton(text=tz, callback_data=f"adm:settz:{chat_id}:{tz}")
         for tz in TZ_PRESETS
     ]
     rows = _grid_buttons(preset_btns, cols=2)
-    rows.append([InlineKeyboardButton(text="✏️ 自定义输入…", callback_data=f"adm:tzcustom:{chat_id}")])
-    rows.append([InlineKeyboardButton(text="🔙 返回基础设置", callback_data=f"adm:basic:{chat_id}")])
+    rows.append(
+        [InlineKeyboardButton(text=t("adm.tz.btn.custom", locale), callback_data=f"adm:tzcustom:{chat_id}")]
+    )
+    rows.append(
+        [InlineKeyboardButton(text=t("adm.btn.back_basic", locale), callback_data=f"adm:basic:{chat_id}")]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _render_prompt_menu_text(chat: Any) -> str:
+def _render_prompt_menu_text(chat: Any, *, locale: str | None = None) -> str:
     """渲染「🎭 人设配置」子面板文本（受控 HTML，所有动态字段严格转义）。"""
     state = resolve_chat_persona(chat)
-    safe_title = html.escape(chat.title or "未知群组")
-    header = f"🎭 <b>群组人设配置</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n\n"
+    safe_title = html.escape(chat.title or t("common.unknown_group", locale))
+    header = t("adm.prompt.header", locale, title=safe_title, chat_id=chat.chat_id)
     if state.mode == "custom" and state.prompt:
-        safe_preview = html.escape(format_prompt_preview(state.prompt))
-        return (
-            f"{header}"
-            "- <b>当前模式</b>：手动自定义人设（群内 <code>/persona</code> 已锁定不可覆盖）\n\n"
-            f"当前人设内容：\n<blockquote>{safe_preview}</blockquote>\n\n"
-            "可切换为预设人设、修改手动文本，或恢复系统默认人设。"
-        )
+        safe_preview = html.escape(format_prompt_preview(state.prompt, locale=locale))
+        return t("adm.prompt.body_custom", locale, header=header, preview=safe_preview)
     if state.mode == "preset" and state.preset_name and state.prompt:
         safe_name = html.escape(state.preset_name)
-        safe_preview = html.escape(format_prompt_preview(state.prompt))
+        safe_preview = html.escape(format_prompt_preview(state.prompt, locale=locale))
         desc_line = (
-            f"- <b>对外简介</b>：{html.escape(state.preset_description)}\n"
+            t("adm.prompt.desc_line", locale, desc=html.escape(state.preset_description))
             if state.preset_description
             else ""
         )
-        return (
-            f"{header}"
-            f"- <b>当前模式</b>：预设人设「<b>{safe_name}</b>」（动态同步）\n"
-            f"{desc_line}\n"
-            f"当前生效提示词：\n<blockquote>{safe_preview}</blockquote>\n\n"
-            "可更换其他预设、改为手动输入，或恢复系统默认人设。"
+        return t(
+            "adm.prompt.body_preset",
+            locale,
+            header=header,
+            name=safe_name,
+            desc_line=desc_line,
+            preview=safe_preview,
         )
-    return (
-        f"{header}"
-        "- <b>当前模式</b>：系统默认人设（未自定义，未绑定预设）\n\n"
-        "可为本群指定预设人设，或手动输入专属人设文本。"
-    )
+    return t("adm.prompt.body_default", locale, header=header)
 
 
-def _build_prompt_menu_keyboard(chat: Any) -> InlineKeyboardMarkup:
+def _build_prompt_menu_keyboard(chat: Any, *, locale: str | None = None) -> InlineKeyboardMarkup:
     """构建「🎭 人设配置」子面板键盘。"""
     chat_id = chat if isinstance(chat, int) else chat.chat_id
     state = resolve_chat_persona(None if isinstance(chat, int) else chat)
-    edit_label = "✏️ 修改手动人设" if state.mode == "custom" else "✏️ 手动输入人设"
+    edit_label = (
+        t("adm.prompt.btn.edit_custom", locale)
+        if state.mode == "custom"
+        else t("adm.prompt.btn.add_custom", locale)
+    )
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="🎭 选择预设人设", callback_data=f"adm:prompt_presets:{chat_id}:0"
+                text=t("adm.prompt.btn.pick_preset", locale),
+                callback_data=f"adm:prompt_presets:{chat_id}:0",
             ),
             InlineKeyboardButton(text=edit_label, callback_data=f"adm:prompt:{chat_id}"),
         ]
@@ -176,22 +230,30 @@ def _build_prompt_menu_keyboard(chat: Any) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🗑️ 恢复默认人设", callback_data=f"adm:prompt_clear:{chat_id}"
+                    text=t("adm.prompt.btn.reset_default", locale),
+                    callback_data=f"adm:prompt_clear:{chat_id}",
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")])
+    rows.append([InlineKeyboardButton(text=t("adm.btn.back_chat", locale), callback_data=f"adm:menu:{chat_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _render_proactive_center_text(
-    chat: Any, runtime_stats: dict[str, Any] | None = None
+    chat: Any,
+    runtime_stats: dict[str, Any] | None = None,
+    *,
+    locale: str | None = None,
 ) -> str:
     """渲染整合开关、策略参数与实时状态指标的「📣 主动讨论中心」文本（受控 HTML）。"""
-    mode_label = html.escape(str(PROACTIVE_MODES.get(chat.proactive_mode, chat.proactive_mode)))
-    status_line = f"🟢 已开启（{mode_label}）" if chat.proactive_enabled else "🔴 已关闭"
-    safe_title = html.escape(chat.title or "未知群组")
-    safe_quiet = html.escape(str(chat.proactive_quiet_hours or "未设置"))
+    mode_label = html.escape(get_proactive_mode_label(chat.proactive_mode, locale))
+    status_line = (
+        t("adm.pro.status_on", locale, mode=mode_label)
+        if chat.proactive_enabled
+        else t("adm.pro.status_off", locale)
+    )
+    safe_title = html.escape(chat.title or t("common.unknown_group", locale))
+    safe_quiet = html.escape(str(chat.proactive_quiet_hours or t("common.status.unset", locale)))
     v_win = getattr(
         chat, "proactive_velocity_window_seconds", DEFAULT_PROACTIVE_VELOCITY_WINDOW_SECONDS
     )
@@ -208,70 +270,122 @@ def _render_proactive_center_text(
         getattr(chat, "proactive_banter_delay_seconds", DEFAULT_PROACTIVE_BANTER_DELAY_SECONDS)
     )
     lines = [
-        f"📣 <b>主动讨论中心</b>\n<b>{safe_title}</b> (<code>{chat.chat_id}</code>)\n",
-        f"- <b>当前状态</b>：{status_line}",
-        f"- <b>冷却时间</b>：实用 <code>{chat.proactive_cooldown_utility}s</code> ｜ 闲聊 <code>{chat.proactive_cooldown_banter}s</code>",
-        f"- <b>触发门槛</b>：间隔 ≥ <code>{chat.proactive_min_message_gap}</code> 条 ｜ 闲聊上限 <code>{chat.proactive_max_daily_banter}</code> 次/天",
-        f"- <b>热度雷达</b>：窗口 <code>{v_win}s</code> ｜ 消息 ≥ <code>{v_msgs}</code> 条 ｜ 人数 ≥ <code>{v_users}</code> 人",
-        f"- <b>插话前等待</b>：实用 <code>{u_delay}s</code> ｜ 闲聊 <code>{b_delay}s</code>",
-        f"- <b>免打扰时段</b>：<code>{safe_quiet}</code>",
-        f"- <b>累计负反馈</b>：<code>{chat.proactive_negative_feedback_count}</code> 次",
+        t("adm.pro.center_header", locale, title=safe_title, chat_id=chat.chat_id),
+        t("adm.pro.line_status", locale, status=status_line),
+        t(
+            "adm.pro.line_cooldown",
+            locale,
+            cd_u=chat.proactive_cooldown_utility,
+            cd_b=chat.proactive_cooldown_banter,
+        ),
+        t(
+            "adm.pro.line_threshold",
+            locale,
+            gap=chat.proactive_min_message_gap,
+            daily=chat.proactive_max_daily_banter,
+        ),
+        t("adm.pro.line_velocity", locale, win=v_win, msgs=v_msgs, users=v_users),
+        t("adm.pro.line_delay", locale, u_delay=u_delay, b_delay=b_delay),
+        t("adm.pro.line_quiet", locale, quiet=safe_quiet),
+        t("adm.pro.line_neg", locale, count=chat.proactive_negative_feedback_count),
     ]
     if runtime_stats is not None:
-        u_stat = f"⏳冷却中({runtime_stats['remain_u']}s)" if runtime_stats["in_cd_u"] else "✅就绪"
-        b_stat = f"⏳冷却中({runtime_stats['remain_b']}s)" if runtime_stats["in_cd_b"] else "✅就绪"
-        penalty_str = "⚠️ 惩罚静默中" if runtime_stats["is_penalty"] else "正常"
+        u_stat = (
+            t("adm.pro.cd_cooling", locale, remain=runtime_stats["remain_u"])
+            if runtime_stats["in_cd_u"]
+            else t("adm.pro.cd_ready", locale)
+        )
+        b_stat = (
+            t("adm.pro.cd_cooling", locale, remain=runtime_stats["remain_b"])
+            if runtime_stats["in_cd_b"]
+            else t("adm.pro.cd_ready", locale)
+        )
+        penalty_str = (
+            t("adm.pro.penalty_active", locale)
+            if runtime_stats["is_penalty"]
+            else t("adm.pro.penalty_normal", locale)
+        )
         win_sec = int(runtime_stats.get("velocity_window") or v_win or 120)
         lines.extend(
             [
                 "",
-                "📈 <b>实时活跃度指标</b>：",
-                f"- 冷却状态：实用 {u_stat} ｜ 闲聊 {b_stat}",
-                f"- 距上次发言：<code>{runtime_stats['msg_counter']}/{chat.proactive_min_message_gap}</code> 条 ｜ 惩罚：{penalty_str}",
-                f"- {_format_window_label(win_sec)}热度：<code>{runtime_stats['v_msgs']}</code> 条消息 / <code>{runtime_stats['v_users']}</code> 位群友",
+                t("adm.pro.rt_header", locale),
+                t("adm.pro.rt_cd", locale, u_stat=u_stat, b_stat=b_stat),
+                t(
+                    "adm.pro.rt_gap",
+                    locale,
+                    counter=runtime_stats["msg_counter"],
+                    gap=chat.proactive_min_message_gap,
+                    penalty=penalty_str,
+                ),
+                t(
+                    "adm.pro.rt_velocity",
+                    locale,
+                    window=_format_window_label(win_sec, locale),
+                    msgs=runtime_stats["v_msgs"],
+                    users=runtime_stats["v_users"],
+                ),
             ]
         )
-    lines.append("\n点击下方参数按钮可修改数值，发送 /cancel 可取消输入。")
+    lines.append(t("adm.pro.footer_tip", locale))
     return "\n".join(lines)
 
 
-def _format_adv_btn_text(key: str, label: str, current: Any) -> str:
+def _adv_unit_for(key: str, locale: str | None = None) -> str:
+    if key in ("cooldown_utility", "cooldown_banter", "velocity_window", "utility_delay", "banter_delay"):
+        return "s"
+    if key in ("min_message_gap", "velocity_msgs"):
+        return t("adm.pro.unit.msgs", locale)
+    if key == "max_daily_banter":
+        return t("adm.pro.unit.times", locale)
+    if key == "velocity_users":
+        return t("adm.pro.unit.users", locale)
+    return ""
+
+
+def _format_adv_btn_text(key: str, label: str, current: Any, locale: str | None = None) -> str:
     if key == "quiet_hours":
-        return f"🌙 免打扰：{current or '未设置'}"
-    unit = _ADV_UNITS.get(key, "")
-    val = f"{_format_num_compact(current)}{unit}" if current is not None else "未设置"
-    return f"{label}：{val}"
+        return t("adm.pro.btn.quiet", locale, val=current or t("common.status.unset", locale))
+    unit = _adv_unit_for(key, locale)
+    val = f"{_format_num_compact(current)}{unit}" if current is not None else t("common.status.unset", locale)
+    return f"{label}: {val}" if locale == LOCALE_EN else f"{label}：{val}"
 
 
 def _build_proactive_center_keyboard(
-    chat: Any, is_penalty: bool = False
+    chat: Any, is_penalty: bool = False, *, locale: str | None = None
 ) -> InlineKeyboardMarkup:
     """构建「📣 主动讨论中心」条件渲染与两列 5 行平铺参数键盘。"""
     cid = chat.chat_id
-    toggle_text = "📣 状态：🟢 已开启" if chat.proactive_enabled else "📣 状态：🔴 已关闭"
+    toggle_text = (
+        t("adm.pro.btn.status_on", locale)
+        if chat.proactive_enabled
+        else t("adm.pro.btn.status_off", locale)
+    )
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(text=toggle_text, callback_data=f"adm:pro_toggle:{cid}"),
-            InlineKeyboardButton(text="🔄 刷新状态", callback_data=f"adm:promenu:{cid}"),
+            InlineKeyboardButton(text=t("adm.pro.btn.refresh", locale), callback_data=f"adm:promenu:{cid}"),
         ]
     ]
     if chat.proactive_enabled:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"{'✅ ' if chat.proactive_mode == m else ''}{label}",
+                    text=f"{'✅ ' if chat.proactive_mode == m else ''}{get_proactive_mode_label(m, locale)}",
                     callback_data=f"adm:pmode:{cid}:{m}",
                 )
-                for m, label in PROACTIVE_MODES.items()
+                for m in PROACTIVE_MODES
             ]
         )
-    adv_btns = [
-        InlineKeyboardButton(
-            text=_format_adv_btn_text(key, label, getattr(chat, db_field, None)),
-            callback_data=f"adm:cfg:{cid}:{key}",
+    adv_btns = []
+    for key in ADVANCED_CONFIG_ITEMS:
+        db_field, label, _hint = get_advanced_config_item(key, locale)
+        adv_btns.append(
+            InlineKeyboardButton(
+                text=_format_adv_btn_text(key, label, getattr(chat, db_field, None), locale),
+                callback_data=f"adm:cfg:{cid}:{key}",
+            )
         )
-        for key, (db_field, label, _hint) in ADVANCED_CONFIG_ITEMS.items()
-    ]
     rows.extend(_grid_buttons(adv_btns, cols=2))
 
     neg_count = getattr(chat, "proactive_negative_feedback_count", 0) or 0
@@ -279,44 +393,48 @@ def _build_proactive_center_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"🧹 重置负反馈 ({neg_count})",
+                    text=t("adm.pro.btn.reset_neg", locale, count=neg_count),
                     callback_data=f"adm:reset_neg:{cid}",
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{cid}")])
+    rows.append([InlineKeyboardButton(text=t("adm.btn.back_chat", locale), callback_data=f"adm:menu:{cid}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _format_flow_btn_text(key: str, label: str, current: Any) -> str:
+def _format_flow_btn_text(key: str, label: str, current: Any, locale: str | None = None) -> str:
     if key == "daily_limit" and current is not None:
         disp = format_limit_amount(float(current))
     elif key == "max_iterations":
         normalized = normalize_chat_max_iterations(current)
         if normalized is not None:
-            disp = f"{normalized}轮"
+            disp = t("adm.flow.iter_btn_override", locale, val=normalized)
         else:
-            disp = f"全局({get_global_config().llm_max_iterations})"
+            disp = t("adm.flow.iter_btn_global", locale, val=get_global_config().llm_max_iterations)
     else:
-        disp = str(current) if current is not None else "未设置"
-    return f"{label}：{disp}"
+        disp = str(current) if current is not None else t("common.status.unset", locale)
+    return f"{label}: {disp}" if locale == LOCALE_EN else f"{label}：{disp}"
 
 
-def _build_flowctl_keyboard(chat: Any, chat_id: int) -> InlineKeyboardMarkup:
+def _build_flowctl_keyboard(
+    chat: Any, chat_id: int, *, locale: str | None = None
+) -> InlineKeyboardMarkup:
     """构建两列网格排布的 Agent 问答流控配置菜单。"""
-    btns = [
-        InlineKeyboardButton(
-            text=_format_flow_btn_text(key, label, getattr(chat, db_field, None)),
-            callback_data=f"adm:flow:{chat_id}:{key}",
+    btns = []
+    for key in AGENT_FLOW_CONTROL_ITEMS:
+        db_field, label, _hint = get_flow_control_item(key, locale)
+        btns.append(
+            InlineKeyboardButton(
+                text=_format_flow_btn_text(key, label, getattr(chat, db_field, None), locale),
+                callback_data=f"adm:flow:{chat_id}:{key}",
+            )
         )
-        for key, (db_field, label, _hint) in AGENT_FLOW_CONTROL_ITEMS.items()
-    ]
     rows = _grid_buttons(btns, cols=2)
-    rows.append([InlineKeyboardButton(text="🔙 返回群组设置", callback_data=f"adm:menu:{chat_id}")])
+    rows.append([InlineKeyboardButton(text=t("adm.btn.back_chat", locale), callback_data=f"adm:menu:{chat_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _render_flowctl_text(chat: Any) -> str:
+def _render_flowctl_text(chat: Any, *, locale: str | None = None) -> str:
     """渲染 Agent 问答流控配置详情文本（受控 HTML）。"""
     count = getattr(chat, "agent_user_rate_limit_count", 5)
     window = getattr(chat, "agent_user_rate_limit_window", 600)
@@ -326,16 +444,20 @@ def _render_flowctl_text(chat: Any) -> str:
         q_limit = 200
     normalized_iter = normalize_chat_max_iterations(getattr(chat, "agent_max_iterations", None))
     global_iter = get_global_config().llm_max_iterations
-    if normalized_iter is not None:
-        iter_disp = f"{normalized_iter} 轮（群覆写）"
-    else:
-        iter_disp = f"跟随全局 ({global_iter} 轮)"
-    return (
-        "🚦 <b>问答流控配置</b>\n\n"
-        f"- <b>并发问答数</b>：<code>{chat.agent_max_concurrency}</code>（该群同时进行的问答上限）\n"
-        f"- <b>每日 Credits 限额</b>：<code>{daily_disp}</code>（按群时区每日 00:00 重置；准入预检拦截超额请求）\n"
-        f"- <b>每日问答次数上限</b>：<code>{q_limit}</code>（按群时区每日 00:00 重置；Credits 之外的次数保底）\n"
-        f"- <b>个人频次上限 / 个人时间窗口</b>：<code>{count}</code> 次 / <code>{window}</code> 秒（单人滑动时间窗口）\n"
-        f"- <b>单次最多工具轮数</b>：<code>{iter_disp}</code>（单次问答最多调用几轮检索/搜索工具，{MIN_AGENT_MAX_ITERATIONS} ~ {MAX_AGENT_MAX_ITERATIONS}）\n\n"
-        "点击下方按钮修改，并发数/频次上限/时间窗口至少为 1。"
+    iter_disp = (
+        t("adm.flow.iter_disp_override", locale, val=normalized_iter)
+        if normalized_iter is not None
+        else t("adm.flow.iter_disp_global", locale, val=global_iter)
+    )
+    return t(
+        "adm.flow.body",
+        locale,
+        max_c=chat.agent_max_concurrency,
+        daily=daily_disp,
+        q_limit=q_limit,
+        count=count,
+        window=window,
+        iter_disp=iter_disp,
+        min_iter=MIN_AGENT_MAX_ITERATIONS,
+        max_iter=MAX_AGENT_MAX_ITERATIONS,
     )
