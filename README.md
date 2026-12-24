@@ -266,19 +266,23 @@ Chimey embeds a stateless **Streamable HTTP MCP Server** (disabled by default) s
 - **Standards-Compliant Metadata**: Exposes RFC 9728 `/.well-known/oauth-protected-resource/mcp` (`resource_name: "Chimey"`) and MCP `serverInfo` (`title`, `description`, package `version`).
 - **Two Auth Modes**:
 
+Mode 1: Static Bearer Token (great for local/self-hosted MCP clients):
+
 ```dotenv
 # Enable embedded MCP Server (default listen: 0.0.0.0:8000/mcp)
 # For Docker Compose, also uncomment the MCP port mapping in docker-compose.yml
 MCP_ENABLED=true
 # Optional: restrict accessible group IDs (empty = all ingested groups)
 # MCP_ALLOWED_CHAT_IDS=-1001234567890,-1009876543210
-
-# Mode 1: Static Bearer Token (great for local/self-hosted MCP clients)
 # Generate: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 MCP_AUTH_TOKEN=your-secret-token
+```
 
-# Mode 2: Single-Owner OAuth 2.1 via Telegram OTP (for remote clients like Claude.ai / ChatGPT / Gemini)
-# Requires a valid LLM_CONFIG_ENCRYPTION_KEY; leave MCP_AUTH_TOKEN empty for OAuth-only mode
+Mode 2: Single-Owner OAuth 2.1 via Telegram OTP (for remote clients like Claude.ai / ChatGPT / Gemini). Requires a valid `LLM_CONFIG_ENCRYPTION_KEY`. Keep `MCP_AUTH_TOKEN` empty for OAuth-only mode — do not copy the placeholder from Mode 1, or it becomes a publicly known static token that bypasses the Telegram OTP:
+
+```dotenv
+MCP_ENABLED=true
+MCP_AUTH_TOKEN=
 MCP_OAUTH_ENABLED=true
 MCP_PUBLIC_URL=https://mcp.example.com
 # Optional: Telegram user ID to receive 6-digit OTPs (defaults to the sole SUPER_ADMIN_IDS entry)
