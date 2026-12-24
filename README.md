@@ -14,7 +14,7 @@
 [![Redis](https://img.shields.io/badge/Redis-7.2%2B%20Stream-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 
-[Preview](#-preview) · [Quick Start](#-quick-start--deployment) · [Features](#-key-features) · [Usage & Console](#-group-chat--admin-console) · [Architecture](#-architecture) · [Utilities](#-utilities--history-import)
+[Preview](#-preview) · [Quick Start](#-quick-start--deployment) · [Features](#-key-features) · [Usage & Console](#-group-chat--admin-console) · [MCP Server](#-mcp-server--oauth-21) · [Architecture](#-architecture) · [Utilities](#-utilities--history-import)
 
 </div>
 
@@ -258,6 +258,40 @@ Send `/start` in Super Admin DM to access:
 
 ---
 
+## 🔌 MCP Server & OAuth 2.1
+
+Chimey embeds a stateless **Streamable HTTP MCP Server** (disabled by default) so external AI clients (Claude.ai, Claude Desktop, Cursor, ChatGPT, Gemini CLI, etc.) can query your Telegram group history safely in read-only mode.
+
+- **5 Read-Only Tools**: `list_chats` (fast `pg_stats`/`reltuples` row estimates + latest timestamps), `search_chat_history`, `get_message_context`, `count_messages_or_events`, and `search_episodic_memory`, plus an unauthenticated `GET /healthz` probe.
+- **Standards-Compliant Metadata**: Exposes RFC 9728 `/.well-known/oauth-protected-resource/mcp` (`resource_name: "Chimey"`) and MCP `serverInfo` (`title`, `description`, package `version`).
+- **Two Auth Modes**:
+
+```dotenv
+# Enable embedded MCP Server (default listen: 0.0.0.0:8000/mcp)
+# For Docker Compose, also uncomment the MCP port mapping in docker-compose.yml
+MCP_ENABLED=true
+# Optional: restrict accessible group IDs (empty = all ingested groups)
+# MCP_ALLOWED_CHAT_IDS=-1001234567890,-1009876543210
+
+# Mode 1: Static Bearer Token (great for local/self-hosted MCP clients)
+# Generate: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+MCP_AUTH_TOKEN=your-secret-token
+
+# Mode 2: Single-Owner OAuth 2.1 via Telegram OTP (for remote clients like Claude.ai / ChatGPT / Gemini)
+# Requires a valid LLM_CONFIG_ENCRYPTION_KEY; leave MCP_AUTH_TOKEN empty for OAuth-only mode
+MCP_OAUTH_ENABLED=true
+MCP_PUBLIC_URL=https://mcp.example.com
+# Optional: Telegram user ID to receive 6-digit OTPs (defaults to the sole SUPER_ADMIN_IDS entry)
+# MCP_OAUTH_TELEGRAM_USER_ID=123456789
+```
+
+- **Built-in Security & UX**:
+  - Bilingual consent & error web UI (`?lang=` / Cookie / `Accept-Language` with zero-JS switcher) and localized Telegram OTP DMs.
+  - Application-layer sliding-window rate limiting (`OAuthProtectionMiddleware`), streaming request body caps, PostgreSQL advisory locks on token rotation/revocation, and extended `state` length support (up to 4,096 chars) for clients such as Gemini.
+  - Manage and revoke active OAuth sessions/clients anytime in Super Admin DM ➔ **🔐 MCP Auth**.
+
+---
+
 ## 🏗 Architecture
 
 ```text
@@ -371,7 +405,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ## 🧪 Development & Testing
 
-Chimey includes **500+ automated unit and integration tests** covering rate limiting & Credits, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
+Chimey includes **600+ automated unit and integration tests** covering rate limiting & Credits, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
 
 ```bash
 # Run full test suite
