@@ -311,19 +311,23 @@ Chimey 内嵌了无状态 **Streamable HTTP MCP Server**（默认关闭），方
 - **标准元数据**：支持 RFC 9728 `/.well-known/oauth-protected-resource/mcp`（`resource_name: "Chimey"`）以及 MCP `serverInfo`（`title`、`description` 与包版本号 `version`）。
 - **两种鉴权模式**：
 
+方式 1：静态 Bearer Token（适合本地或自托管 MCP 客户端）：
+
 ```dotenv
 # 开启内嵌 MCP Server（默认监听 0.0.0.0:8000/mcp）
 # Docker Compose 部署同时取消 docker-compose.yml 中的 MCP 端口映射注释
 MCP_ENABLED=true
 # 可选：限制允许暴露的群组 ID 白名单（留空表示允许全部已入库群组）
 # MCP_ALLOWED_CHAT_IDS=-1001234567890,-1009876543210
-
-# 方式 1：静态 Bearer Token（适合本地或自托管 MCP 客户端）
 # 生成：python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 MCP_AUTH_TOKEN=your-secret-token
+```
 
-# 方式 2：单人 OAuth 2.1（Telegram 一次性验证码 + PostgreSQL 持久化，适合 Claude.ai / ChatGPT / Gemini 等远程客户端）
-# 启用时强制要求配置合法的 LLM_CONFIG_ENCRYPTION_KEY；MCP_AUTH_TOKEN 留空即仅允许 OAuth
+方式 2：单人 OAuth 2.1（Telegram 一次性验证码 + PostgreSQL 持久化，适合 Claude.ai / ChatGPT / Gemini 等远程客户端）。启用时强制要求配置合法的 `LLM_CONFIG_ENCRYPTION_KEY`。`MCP_AUTH_TOKEN` 必须留空才表示仅允许 OAuth——不要把方式 1 的占位符抄过来，否则它会变成一个全网皆知的静态 token、直接绕过 Telegram 验证码：
+
+```dotenv
+MCP_ENABLED=true
+MCP_AUTH_TOKEN=
 MCP_OAUTH_ENABLED=true
 MCP_PUBLIC_URL=https://mcp.example.com
 # 可选：接收 6 位一次性验证码的 Telegram 用户 ID（SUPER_ADMIN_IDS 仅有一个时可留空自动复用）
