@@ -24,8 +24,8 @@ async def test_memory_build_working_memory_merge():
     msg2 = MagicMock(id=2, message_id=11, user_id=1002, full_name="HelpBot", username="helpbot", text="External bot announcement", created_at=t2, is_bot=True, is_self=False)
     msg3 = MagicMock(id=3, message_id=12, user_id=1003, full_name="Bob", username="bob", text="Followup question", created_at=t3, is_bot=False, is_self=False)
     recent_res = MagicMock()
-    # get_recent_messages 查出来是倒序，内部会 reverse
-    recent_res.scalars.return_value.all.return_value = [msg3, msg2]
+    # get_recent_messages 查出来是倒序 (Message, current_full_name, current_username)，内部会 reverse
+    recent_res.fetchall.return_value = [(msg3, "Bob", "bob"), (msg2, "HelpBot", "helpbot")]
 
     mock_session.execute.side_effect = [tree_res, recent_res]
 
@@ -70,7 +70,12 @@ async def test_memory_build_working_memory_with_self_bot():
     msg4 = MagicMock(id=4, message_id=4, user_id=103, full_name="Bob", username="bob", text="收到谢谢", created_at=t4, is_bot=False, is_self=False, reply_to_message_id=None)
 
     recent_res = MagicMock()
-    recent_res.scalars.return_value.all.return_value = [msg4, msg3, msg2, msg1]
+    recent_res.fetchall.return_value = [
+        (msg4, "Bob", "bob"),
+        (msg3, "Chimey", "chimey_bot"),
+        (msg2, "GroupHelpBot", "help_bot"),
+        (msg1, "Alice", "alice"),
+    ]
     mock_session.execute.return_value = recent_res
 
     service = MemoryService()
@@ -112,7 +117,11 @@ async def test_memory_filters_current_message_id():
     msg3 = MagicMock(id=3, message_id=103, user_id=2, full_name="Bob", username="bob", text="当前最新提问", created_at=t3, is_bot=False, is_self=False, reply_to_message_id=None)
 
     recent_res = MagicMock()
-    recent_res.scalars.return_value.all.return_value = [msg3, msg2, msg1]
+    recent_res.fetchall.return_value = [
+        (msg3, "Bob", "bob"),
+        (msg2, "Chimey", "chimey"),
+        (msg1, "Alice", "alice"),
+    ]
     mock_session.execute.return_value = recent_res
 
     service = MemoryService()
@@ -260,10 +269,14 @@ async def test_memory_build_working_memory_three_way_dedup_tiebreak_and_structur
 
     mock_session.execute.side_effect = [
         tree_res,
-        MagicMock(scalar_one_or_none=MagicMock(return_value=msg_100)),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_99])))),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_101])))),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg_120, msg_101])))),
+        MagicMock(one_or_none=MagicMock(return_value=(msg_100, "Alice", "alice"))),
+        MagicMock(fetchall=MagicMock(return_value=[(msg_99, "Bot: Helper", "helper_bot")])),
+        MagicMock(fetchall=MagicMock(return_value=[(msg_101, "Chimey", "chimey")])),
+        MagicMock(
+            fetchall=MagicMock(
+                return_value=[(msg_120, "Charlie", "charlie"), (msg_101, "Chimey", "chimey")]
+            )
+        ),
     ]
 
     service = MemoryService(message_repo=MessageRepository())

@@ -424,7 +424,6 @@ Chimey/
 │   ├── deploy/                        # deploy.sh 模块化组件（i18n、向导、校验、依赖安装、Docker/uv 运维、预检）
 │   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与分块（支持断点续传）
 │   ├── rebuild_embedding_dimension.py # 重建 dialogue_chunks.embedding 向量列维度与 HNSW 索引
-│   ├── refresh_chunks_raw_content.py  # 存量分块就地刷新脚本（免重跑 Embedding）
 │   └── build_vega_stage1_dataset.py   # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
 ├── sidecars/vega/                     # 可选本地自建 /v1/systemone Sidecar（基于 vegaml）
 ├── src/
@@ -541,16 +540,7 @@ uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
 
 重建完成后同步更新 `.env` 中的 `EMBEDDING_DIMENSIONS` 并**重启 Chimey 主服务**（刷新启动期缓存的数据库维度），开启 Embedding 开关后由后台 `EmbeddingWorker` 自动按新模型重新补齐向量。
 
-### 3. 存量分块格式就地刷新 (`refresh_chunks_raw_content.py`)
-
-当分块格式升级（如补齐 `[message_id: ID]` 锚点）时，秒级就地刷新 `dialogue_chunks`，**无需重跑 Embedding，零额外费用**：
-
-```bash
-uv run python scripts/refresh_chunks_raw_content.py --dry-run   # 预演检查
-uv run python scripts/refresh_chunks_raw_content.py             # 正式刷新
-```
-
-### 4. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+### 3. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
 
 用于从存量 `messages` 抽样构建适配 [`sidecars/vega/fit.py`](sidecars/vega/fit.py) 的训练/校准/验证集（Sidecar 部署与调优详见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
 

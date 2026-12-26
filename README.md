@@ -388,14 +388,7 @@ uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
 
 Then update `EMBEDDING_DIMENSIONS` in `.env` and restart Chimey.
 
-### 3. In-Place Chunk Content Refresh (`refresh_chunks_raw_content.py`)
-
-```bash
-uv run python scripts/refresh_chunks_raw_content.py --dry-run
-uv run python scripts/refresh_chunks_raw_content.py
-```
-
-### 4. Vega Stage 1 Offline Dataset Builder (`build_vega_stage1_dataset.py`)
+### 3. Vega Stage 1 Offline Dataset Builder (`build_vega_stage1_dataset.py`)
 
 Build training/calibration/evaluation datasets for [`sidecars/vega`](sidecars/vega/README.md):
 

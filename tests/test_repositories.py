@@ -97,10 +97,12 @@ async def test_message_repository_operations():
 
     # get_recent_messages
     msg1 = MagicMock(id=1, message_id=10, full_name="Alice", username="alice", text="Recent", created_at=datetime.now(UTC), is_bot=False, is_self=False)
-    mock_session.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[msg1]))))
+    mock_session.execute.return_value = MagicMock(
+        fetchall=MagicMock(return_value=[(msg1, "AliceNew", "alice")])
+    )
     recent = await repo.get_recent_messages(mock_session, 123, 10)
     assert len(recent) == 1
-    assert recent[0]["speaker"] == "Alice"
+    assert recent[0]["speaker"] == "AliceNew (当时昵称: Alice)"
     assert recent[0]["is_bot"] is False
     assert recent[0]["is_self"] is False
 
@@ -144,14 +146,15 @@ async def test_chunk_repository_operations():
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC),
         participant_user_ids=[101, 102],
-        raw_content="[2026-03-31 10:00:00] Alice: Hello",
+        search_text="alice hello",
         embedding=[0.1] * 1024,
     )
     assert chunk.chat_id == 123
     assert chunk.search_text == "alice hello"
+    assert not hasattr(chunk, "raw_content")
     mock_session.add.assert_called_once()
 
-    # 显式传入 search_text（包括空串 ""）时直接透传，不触发自动分词覆盖
+    # 显式传入空串 search_text 时直接透传
     explicit_chunk = await repo.create_chunk(
         mock_session,
         chat_id=123,
@@ -159,7 +162,6 @@ async def test_chunk_repository_operations():
         end_message_id=12,
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC),
-        raw_content="[2026-03-31 10:00:00] Alice: Hello",
         embedding=[0.1] * 1024,
         search_text="",
     )

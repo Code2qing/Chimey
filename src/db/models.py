@@ -30,6 +30,7 @@ from src.db.mcp_oauth_models import (  # noqa: F401
 )
 from src.db.search_constants import (
     BIGM_MESSAGES_INDEX_NAME,
+    BIGM_USERS_INDEX_NAME,
     BM25_CHUNKS_INDEX_NAME,
     BM25_TEXT_CONFIG,
 )
@@ -48,16 +49,20 @@ class User(Base):
     current_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     historical_names: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     historical_usernames: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    alias_search_text: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )  # 归一化小写别名检索串（\n 分隔，供 pg_bigm GIN 索引精确加速 LIKE 子串匹配）
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
     __table_args__ = (
-        Index("idx_users_current_full_name", "current_full_name"),
-        Index("idx_users_current_username", "current_username"),
-        Index("idx_users_historical_names_gin", "historical_names", postgresql_using="gin"),
-        Index("idx_users_historical_usernames_gin", "historical_usernames", postgresql_using="gin"),
+        Index(
+            BIGM_USERS_INDEX_NAME,
+            sa_text("alias_search_text gin_bigm_ops"),
+            postgresql_using="gin",
+        ),
     )
 
 
@@ -345,14 +350,26 @@ class Message(Base):
 
     __table_args__ = (
         UniqueConstraint("chat_id", "message_id", name="uq_chat_message"),
-        Index("idx_messages_chat_created_user", "chat_id", "created_at", "full_name"),
-        Index("idx_messages_chat_user_id", "chat_id", "user_id"),
-        Index("idx_messages_reply", "chat_id", "reply_to_message_id"),
-        Index("idx_messages_media_type", "chat_id", "media_type"),
+        Index("idx_messages_chat_created_msg", "chat_id", "created_at", "message_id"),
         Index(
-            "idx_messages_unchunked_chat_created",
+            "idx_messages_chat_user_created_msg",
+            "chat_id",
+            "user_id",
+            "created_at",
+            "message_id",
+        ),
+        Index(
+            "idx_messages_reply_not_null",
+            "chat_id",
+            "reply_to_message_id",
+            "message_id",
+            postgresql_where=sa_text("reply_to_message_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_messages_unchunked_chat_created_msg",
             "chat_id",
             "created_at",
+            "message_id",
             postgresql_where=sa_text("chunked IS FALSE"),
         ),
         Index(
@@ -365,7 +382,7 @@ class Message(Base):
 
 
 class DialogueChunk(Base):
-    """会话分块长期记忆表（无 summary 字段，纯规则聚合 raw_content 并整块单次 Embedding）"""
+    """会话分块长期记忆表（仅存检索索引与消息边界，正文按需从 messages + users 实时回查拼装）"""
 
     __tablename__ = "dialogue_chunks"
 
@@ -373,9 +390,6 @@ class DialogueChunk(Base):
     chat_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("chats.chat_id", ondelete="CASCADE"), nullable=False
     )
-    raw_content: Mapped[str] = mapped_column(
-        Text, nullable=False
-    )  # 对话片段原始内容拼接: "[message_id: ...] [时间] 发言人: 内容\n..."
     search_text: Mapped[str] = mapped_column(
         Text, default="", server_default="", nullable=False
     )  # 清洗元数据后的本地 jieba 预分词文本（空格分隔，供 pg_textsearch simple BM25 索引）
@@ -403,6 +417,7 @@ class DialogueChunk(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
         Index("idx_chunks_chat_time", "chat_id", "start_time", "end_time"),
+        Index("idx_chunks_chat_end_time", "chat_id", "end_time"),
         Index(
             "idx_chunks_unembedded_end_time",
             sa_text("end_time DESC"),

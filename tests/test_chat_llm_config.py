@@ -979,19 +979,37 @@ def test_partial_indexes_compile_correctly_for_postgresql():
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.schema import CreateIndex
 
-    from src.db.models import DialogueChunk, Message
+    from src.db.models import DialogueChunk, Message, User
 
     msg_indexes = {idx.name: idx for idx in Message.__table__.indexes}
     chunk_indexes = {idx.name: idx for idx in DialogueChunk.__table__.indexes}
+    user_indexes = {idx.name: idx for idx in User.__table__.indexes}
 
-    assert "idx_messages_unchunked_chat_created" in msg_indexes
+    assert "idx_messages_unchunked_chat_created_msg" in msg_indexes
     msg_ddl = str(
-        CreateIndex(msg_indexes["idx_messages_unchunked_chat_created"]).compile(
+        CreateIndex(msg_indexes["idx_messages_unchunked_chat_created_msg"]).compile(
             dialect=postgresql.dialect()
         )
     )
-    assert "ON messages (chat_id, created_at)" in msg_ddl
+    assert "ON messages (chat_id, created_at, message_id)" in msg_ddl
     assert "WHERE chunked IS FALSE" in msg_ddl
+
+    assert "idx_messages_reply_not_null" in msg_indexes
+    reply_ddl = str(
+        CreateIndex(msg_indexes["idx_messages_reply_not_null"]).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "ON messages (chat_id, reply_to_message_id, message_id)" in reply_ddl
+    assert "WHERE reply_to_message_id IS NOT NULL" in reply_ddl
+
+    assert "idx_users_alias_search_bigm" in user_indexes
+    user_ddl = str(
+        CreateIndex(user_indexes["idx_users_alias_search_bigm"]).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "USING gin (alias_search_text gin_bigm_ops)" in user_ddl
 
     assert "idx_chunks_unembedded_end_time" in chunk_indexes
     chunk_ddl = str(

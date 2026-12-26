@@ -14,7 +14,9 @@ async def test_search_first_stage_and_rerank():
     # 模拟向量检索结果
     vec_row = MagicMock(
         id=1,
-        raw_content="Chunk 1 content",
+        chat_id=123,
+        start_message_id=1,
+        end_message_id=5,
         start_time=datetime(2026, 9, 18, 10, 0),
         end_time=datetime(2026, 9, 18, 10, 5),
     )
@@ -24,7 +26,9 @@ async def test_search_first_stage_and_rerank():
     # 模拟 BM25 文本检索结果
     bm25_row = MagicMock(
         id=2,
-        raw_content="Chunk 2 content",
+        chat_id=123,
+        start_message_id=6,
+        end_message_id=10,
         start_time=datetime(2026, 9, 18, 11, 0),
         end_time=datetime(2026, 9, 18, 11, 5),
         bm25_score=-3.2,
@@ -32,7 +36,36 @@ async def test_search_first_stage_and_rerank():
     bm25_res = MagicMock()
     bm25_res.fetchall.return_value = [bm25_row]
 
-    mock_session.execute.side_effect = [vec_res, bm25_res]
+    hydrate_rows = [
+        MagicMock(
+            chunk_id=1,
+            message_id=1,
+            reply_to_message_id=None,
+            user_id=101,
+            full_name="Alice",
+            username="alice",
+            current_full_name="Alice",
+            current_username="alice",
+            text="Chunk 1 content",
+            created_at=datetime(2026, 9, 18, 10, 0),
+        ),
+        MagicMock(
+            chunk_id=2,
+            message_id=6,
+            reply_to_message_id=None,
+            user_id=102,
+            full_name="Bob",
+            username="bob",
+            current_full_name="Bob",
+            current_username="bob",
+            text="Chunk 2 content",
+            created_at=datetime(2026, 9, 18, 11, 0),
+        ),
+    ]
+    hydrate_res = MagicMock()
+    hydrate_res.fetchall.return_value = hydrate_rows
+
+    mock_session.execute.side_effect = [vec_res, bm25_res, hydrate_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -84,7 +117,9 @@ async def test_search_rerank_degradation():
 
     vec_row = MagicMock(
         id=1,
-        raw_content="Chunk 1 content",
+        chat_id=123,
+        start_message_id=1,
+        end_message_id=5,
         start_time=datetime(2026, 9, 18, 10, 0),
         end_time=datetime(2026, 9, 18, 10, 5),
     )
@@ -94,7 +129,22 @@ async def test_search_rerank_degradation():
     bm25_res = MagicMock()
     bm25_res.fetchall.return_value = []
 
-    mock_session.execute.side_effect = [vec_res, bm25_res]
+    hydrate_row = MagicMock(
+        chunk_id=1,
+        message_id=1,
+        reply_to_message_id=None,
+        user_id=101,
+        full_name="Alice",
+        username="alice",
+        current_full_name="Alice",
+        current_username="alice",
+        text="Chunk 1 content",
+        created_at=datetime(2026, 9, 18, 10, 0),
+    )
+    hydrate_res = MagicMock()
+    hydrate_res.fetchall.return_value = [hydrate_row]
+
+    mock_session.execute.side_effect = [vec_res, bm25_res, hydrate_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -140,10 +190,15 @@ async def test_embedding_failure_graceful_degradation():
     # 模拟 BM25 关键词检索依然能找到结果
     bm25_chunk = MagicMock()
     bm25_chunk.id = 100
-    bm25_chunk.raw_content = "PostgreSQL pg_textsearch BM25 正常命中的内容"
+    bm25_chunk.chat_id = 123
+    bm25_chunk.start_message_id = 1
+    bm25_chunk.end_message_id = 5
     bm25_chunk.start_time = datetime(2026, 9, 15, 10, 0)
     bm25_chunk.end_time = datetime(2026, 9, 15, 10, 15)
     mock_chunk_repo.bm25_search.return_value = [bm25_chunk]
+    mock_chunk_repo.hydrate_chunks.return_value = {
+        100: "PostgreSQL pg_textsearch BM25 正常命中的内容"
+    }
 
     search_service = HybridSearchService(
         embedding_service=mock_embedding,
@@ -162,7 +217,7 @@ async def test_embedding_failure_graceful_degradation():
     # 验证降级成功：成功拿到了 BM25 返回的候选，业务完全不受影响
     assert len(results) == 1
     assert results[0]["id"] == 100
-    assert "BM25" in results[0]["raw_content"]
+    assert "BM25" in results[0]["content"]
     # 验证 vector_search 在 embedding 失败时被跳过
     mock_chunk_repo.vector_search.assert_not_called()
     mock_chunk_repo.bm25_search.assert_called_once()
@@ -438,10 +493,11 @@ async def test_hybrid_search_timing_logs(caplog):
     mock_session = AsyncMock()
     mock_chunk_repo = AsyncMock()
 
-    chunk1 = MagicMock(id=1, raw_content="向量召回结果", start_time=datetime(2026, 9, 15, 10, 0), end_time=datetime(2026, 9, 15, 10, 5))
-    chunk2 = MagicMock(id=2, raw_content="文本召回结果", start_time=datetime(2026, 9, 15, 11, 0), end_time=datetime(2026, 9, 15, 11, 5))
+    chunk1 = MagicMock(id=1, chat_id=12345, start_message_id=1, end_message_id=5, start_time=datetime(2026, 9, 15, 10, 0), end_time=datetime(2026, 9, 15, 10, 5))
+    chunk2 = MagicMock(id=2, chat_id=12345, start_message_id=6, end_message_id=10, start_time=datetime(2026, 9, 15, 11, 0), end_time=datetime(2026, 9, 15, 11, 5))
     mock_chunk_repo.vector_search.return_value = [chunk1]
     mock_chunk_repo.bm25_search.return_value = [chunk2]
+    mock_chunk_repo.hydrate_chunks.return_value = {1: "向量召回结果", 2: "文本召回结果"}
 
     mock_embedding = AsyncMock()
     mock_embedding.get_query_embedding.return_value = [0.1] * 1024

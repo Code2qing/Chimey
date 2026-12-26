@@ -101,9 +101,11 @@ async def test_chunker_long_text_truncation():
     created = await worker.process_chat_chunks(chat_id)
     assert created == 1
 
-    # 验证写入的 DialogueChunk.raw_content 包含截断标记，search_text 不含元数据/截断噪声
+    # 验证写入的 DialogueChunk 不再存 raw_content，search_text 遵循 500 字截断且无元数据/截断噪声
     added_chunk = mock_session.add.call_args[0][0]
-    assert "...[已截断]" in added_chunk.raw_content
+    assert not hasattr(added_chunk, "raw_content")
+    assert added_chunk.start_message_id == 1000
+    assert added_chunk.end_message_id == 1024
     assert added_chunk.search_text
     assert "已截断" not in added_chunk.search_text
     assert "message_id" not in added_chunk.search_text
@@ -156,8 +158,6 @@ async def test_chunker_global_single_message_max_length_override():
 
     assert created == 1
     added_chunk = mock_session.add.call_args[0][0]
-    assert "...[已截断]" in added_chunk.raw_content
-    assert "超限尾部经费" not in added_chunk.raw_content
     assert "预算" in added_chunk.search_text
     assert "经费" not in added_chunk.search_text
 
@@ -225,11 +225,11 @@ async def test_chunker_message_id_and_reply_to_in_raw_content():
     assert created == 1
 
     added_chunk = mock_session.add.call_args[0][0]
-    raw_content = added_chunk.raw_content
-    # 验证 m1 包含 [message_id: 5001]，无 reply_to
-    assert "[message_id: 5001] [2026-09-18 18:00:00] Alice: 今天吃什么？" in raw_content
-    # 验证 m2 包含 [message_id: 5002] [reply_to: 5001]
-    assert "[message_id: 5002] [reply_to: 5001] [2026-09-18 18:01:00] Bob: 吃火锅吧！" in raw_content
+    assert added_chunk.start_message_id == 5001
+    assert added_chunk.end_message_id == 5025
+    assert "火锅" in added_chunk.search_text
+    assert "alice" in added_chunk.search_text
+    assert "bob" in added_chunk.search_text
 
 
 @pytest.mark.asyncio

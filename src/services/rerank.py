@@ -187,6 +187,13 @@ async def _post_rerank_with_compat(
     return resp
 
 
+def _extract_candidate_document(candidate: dict[str, Any]) -> str:
+    """兼容提取候选分块文本（优先读取 content，兼容历史测试中的 raw_content）。"""
+    if "content" in candidate:
+        return str(candidate["content"])
+    return str(candidate.get("raw_content", ""))
+
+
 async def execute_rerank_request(
     api_base: str | None,
     api_key: str | None,
@@ -202,7 +209,7 @@ async def execute_rerank_request(
     clean_model = (model or "").strip()
     if not clean_key or not clean_base or not clean_model:
         return candidates[:top_n]
-    documents = [c["raw_content"] for c in candidates]
+    documents = [_extract_candidate_document(c) for c in candidates]
     endpoint, payload, is_cf = build_rerank_request(clean_base, clean_model, query, documents, top_n)
     headers = {"Authorization": f"Bearer {clean_key}", "Content-Type": "application/json"}
     client = get_shared_http_client()
@@ -232,21 +239,21 @@ async def test_rerank_connection(
     is_en = normalize_locale(locale) == LOCALE_EN
     if is_en:
         samples = [
-            {"id": 1, "raw_content": "Everyone agreed to meet at 7 PM downstairs for hotpot tonight."},
-            {"id": 2, "raw_content": "PostgreSQL 18 index upgrade and backup scripts were pushed to the repo."},
+            {"id": 1, "content": "Everyone agreed to meet at 7 PM downstairs for hotpot tonight."},
+            {"id": 2, "content": "PostgreSQL 18 index upgrade and backup scripts were pushed to the repo."},
         ]
         query = "What are we eating tonight?"
     else:
         samples = [
-            {"id": 1, "raw_content": "今晚大家约好七点在公司楼下吃重庆老火锅。"},
-            {"id": 2, "raw_content": "PostgreSQL 18 索引升级与备份脚本已经提交到仓库。"},
+            {"id": 1, "content": "今晚大家约好七点在公司楼下吃重庆老火锅。"},
+            {"id": 2, "content": "PostgreSQL 18 索引升级与备份脚本已经提交到仓库。"},
         ]
         query = "晚上吃什么？"
     endpoint, payload, is_cf = build_rerank_request(
         clean_base,
         clean_model,
         query=query,
-        documents=[s["raw_content"] for s in samples],
+        documents=[s["content"] for s in samples],
         top_n=2,
     )
     headers = {"Authorization": f"Bearer {clean_key}", "Content-Type": "application/json"}

@@ -186,7 +186,7 @@
   "gcfg.spec.stream_pending_sweep_seconds.label": "Pending 巡检间隔",
   "gcfg.spec.stream_pending_sweep_seconds.hint": "请输入 IngestionWorker 定期重捞 pending 的间隔秒数（1 ~ 86400，默认 60）",
   "gcfg.spec.chunker_single_message_max_length.label": "切片单条最大字数",
-  "gcfg.spec.chunker_single_message_max_length.hint": "请输入会话分块中单条消息写入 raw_content 与 search_text 时的截断上限字数（50 ~ 10000 整数，默认 500）",
+  "gcfg.spec.chunker_single_message_max_length.hint": "请输入会话分块中单条消息写入 search_text 及动态拼装分块正文时的截断上限字数（50 ~ 10000 整数，默认 500）",
 
   "ret.wiz.embed_title": "🧭 <b>Embedding 厂商接入向导</b>",
   "ret.wiz.embed_desc": "当前数据库向量列维度：<code>{dim} 维</code>。\n请选择你要接入的厂商（自动预填接口地址与推荐模型；Cloudflare 只需填写 Account ID 与 Token）：",

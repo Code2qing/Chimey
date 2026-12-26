@@ -78,7 +78,12 @@ class MessageChunkingMixin:
         if start_time is not None:
             conditions.append(Message.created_at >= start_time)
 
-        stmt = select(Message).where(*conditions).order_by(Message.created_at.asc()).limit(limit)
+        stmt = (
+            select(Message)
+            .where(*conditions)
+            .order_by(Message.created_at.asc(), Message.message_id.asc())
+            .limit(limit)
+        )
         res = await session.execute(stmt)
         return list(res.scalars().all())
 

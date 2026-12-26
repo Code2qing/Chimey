@@ -89,7 +89,6 @@ async def test_search_chat_history_with_entity_resolution():
         start_time="2026-01-01T00:00:00+08:00",
         end_time="2026-01-01T23:59:59+08:00",
         user_ids=[987654321],
-        speaker_name=None,
         keywords=None,
         limit=50,
         order="asc",

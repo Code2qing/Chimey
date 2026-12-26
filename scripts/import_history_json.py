@@ -5,8 +5,7 @@
        uv run python scripts/import_history_json.py result.json
     2. 只入库不分块（快速落库原始消息）：
        uv run python scripts/import_history_json.py result.json --no-chunk
-    3. 只分块不入库（跳过入库，直接对已有未分块消息或直接从 JSON 生成长期分块）：
-       uv run python scripts/import_history_json.py result.json --only-chunk
+    3. 只分块不入库（跳过入库，直接对数据库中已有的未分块消息生成长期分块）：
        uv run python scripts/import_history_json.py --only-chunk --chat-id -1001234567890
 
 暂停与断点续传特性：
@@ -38,6 +37,7 @@ from src.db.repositories import (
 from src.db.session import async_session_factory, probe_db_embedding_dimensions
 from src.services.embedding import EmbeddingService
 from src.services.global_config import get_global_config, global_config_store
+from src.utils.formatting import format_chunk_messages
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
 from src.utils.tokenizer import tokenize_messages_for_search
 
@@ -245,16 +245,18 @@ def parse_telegram_message(
 
     full_name = item.get("from") or "Unknown"
 
-    # 解析时间戳（优先使用精确的绝对 date_unixtime）
+    # 解析时间戳（优先使用精确的绝对 date_unixtime；缺失合法时间戳时跳过，防止制造跨度异常分块）
     if "date_unixtime" in item:
         try:
             created_at = datetime.fromtimestamp(int(item["date_unixtime"]), tz=UTC)
         except Exception:
+            if "date" not in item:
+                return None, None
             created_at = parse_iso_with_chat_timezone(item["date"], timezone_str)
     elif "date" in item:
         created_at = parse_iso_with_chat_timezone(item["date"], timezone_str)
     else:
-        created_at = datetime.now(UTC)
+        return None, None
 
     # 提取正文
     text_content = extract_rich_text(item.get("text", ""))
@@ -379,40 +381,25 @@ async def run_chunking_from_db(
             break
 
         max_msg_len = get_global_config().chunker_single_message_max_length
-        content_lines: list[str] = []
-        msg_db_ids: list[int] = []
-        for m in messages:
-            msg_db_ids.append(m.id)
-            txt = m.text or ""
-            if max_msg_len > 0 and len(txt) > max_msg_len:
-                txt = txt[:max_msg_len] + "...[已截断]"
-            t_str = format_datetime_for_chat(m.created_at, timezone_str)
-            reply_prefix = (
-                f" [reply_to: {m.reply_to_message_id}]"
-                if m.reply_to_message_id
-                else ""
-            )
-            content_lines.append(
-                f"[message_id: {m.message_id}]{reply_prefix} [{t_str}] {m.full_name}: {txt}"
-            )
-
-        raw_content = "\n".join(content_lines)
+        msg_db_ids = [m.id for m in messages]
         search_text = tokenize_messages_for_search(messages, max_message_length=max_msg_len)
-        embedding_vec = (
-            await embedding_service.get_embedding(raw_content)
-            if embedding_service is not None
-            else None
-        )
+        embedding_vec = None
+        if embedding_service is not None:
+            chunk_text = format_chunk_messages(
+                messages, timezone_str, max_single_message_length=max_msg_len
+            )
+            embedding_vec = await embedding_service.get_embedding(chunk_text)
         participant_user_ids = list({m.user_id for m in messages})
+        start_message_id = min(m.message_id for m in messages)
+        end_message_id = max(m.message_id for m in messages)
 
         async with async_session_factory() as session:
             await chunk_repo.create_chunk(
                 session=session,
                 chat_id=chat_id,
-                raw_content=raw_content,
                 search_text=search_text,
-                start_message_id=messages[0].message_id,
-                end_message_id=messages[-1].message_id,
+                start_message_id=start_message_id,
+                end_message_id=end_message_id,
                 start_time=messages[0].created_at,
                 end_time=messages[-1].created_at,
                 embedding=embedding_vec,
@@ -433,117 +420,62 @@ async def run_chunking_from_db(
     return chunks_count
 
 
-async def run_chunking_from_json(
+def build_json_user_summaries(
     all_raw_messages: list[dict[str, Any]],
     chat_id: int,
-    batch_chunk_size: int = 25,
     timezone_str: str = "Asia/Shanghai",
-    max_chunks: int | None = None,
-    start_index: int = 0,
-    start_time: datetime | None = None,
-    with_embedding: bool = False,
-) -> int:
-    """直接从 JSON 数据中提取切片（默认纯文本分块，可选 --with-embedding 同步生成向量）"""
-    embedding_service = EmbeddingService() if with_embedding else None
+) -> list[dict[str, Any]]:
+    """预先扫描 JSON，按时间戳为每个 user_id 汇总最新昵称与全部历史别名。
 
-    parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    避免按旧到新分批传 update_current=False 时，新用户在首批被锁死为最早年份的旧昵称。
+    """
+    per_user: dict[int, dict[str, Any]] = {}
     for item in all_raw_messages:
-        u, m = parse_telegram_message(item, chat_id, timezone_str)
-        if u and m:
-            if start_time is not None and m["created_at"] < start_time:
-                continue
-            parsed_items.append((u, m))
+        user_rec, msg_rec = parse_telegram_message(item, chat_id, timezone_str)
+        if not user_rec or not msg_rec:
+            continue
+        uid = int(user_rec["user_id"])
+        fn = user_rec["full_name"]
+        ts = msg_rec["created_at"]
+        entry = per_user.get(uid)
+        if entry is None:
+            per_user[uid] = {
+                "user_id": uid,
+                "full_name": fn,
+                "username": None,
+                "latest_ts": ts,
+                "historical_names": [fn] if fn else [],
+                "historical_usernames": [],
+            }
+            continue
+        if fn and fn not in entry["historical_names"]:
+            entry["historical_names"].append(fn)
+        if ts >= entry["latest_ts"]:
+            entry["latest_ts"] = ts
+            entry["full_name"] = fn
 
-    if not parsed_items:
-        time_hint = f"（起始时间: {format_datetime_for_chat(start_time, timezone_str)} 之后）" if start_time else ""
-        print(f"💡 JSON 文件中未筛选到有效的待切片消息{time_hint}。")
-        return 0
+    return [
+        {
+            "user_id": info["user_id"],
+            "full_name": info["full_name"],
+            "username": info["username"],
+            "historical_names": info["historical_names"],
+            "historical_usernames": info["historical_usernames"],
+        }
+        for info in per_user.values()
+    ]
 
-    total_msgs = len(parsed_items)
-    target_total = total_msgs
-    if max_chunks is not None:
-        target_total = min(total_msgs, start_index + max_chunks * batch_chunk_size)
 
-    time_hint = f" (筛选时间 >= {format_datetime_for_chat(start_time, timezone_str)})" if start_time else ""
-    print(f"\n🧠 开始直接从 JSON 数据执行会话切片与向量化{time_hint} (从第 {start_index} 条消息开始，共 {target_total} 条)...")
-    progress = ProgressBar(
-        total=target_total,
-        prefix="[只分块] JSON 直接分块与向量化",
-        unit="msg",
-        initial=start_index,
-    )
-
-    chunks_count = 0
-    last_processed_idx = start_index
-    interrupted = False
-
-    for i in range(start_index, total_msgs, batch_chunk_size):
-        if interrupt_handler.stop_requested:
-            interrupted = True
-            break
-
-        if max_chunks is not None and chunks_count >= max_chunks:
-            print(f"⏸️ 已达到指定的最大分块数量限制 ({max_chunks} 块)，停止后续切片。")
-            break
-
-        chunk_slice = parsed_items[i : i + batch_chunk_size]
-        users_in_chunk = [u for u, _ in chunk_slice]
-        msgs_in_chunk = [m for _, m in chunk_slice]
-
-        max_msg_len = get_global_config().chunker_single_message_max_length
-        content_lines: list[str] = []
-        for m in msgs_in_chunk:
-            txt = m["text"] or ""
-            if max_msg_len > 0 and len(txt) > max_msg_len:
-                txt = txt[:max_msg_len] + "...[已截断]"
-            t_str = format_datetime_for_chat(m["created_at"], timezone_str)
-            reply_prefix = (
-                f" [reply_to: {m['reply_to_message_id']}]"
-                if m.get("reply_to_message_id")
-                else ""
-            )
-            content_lines.append(
-                f"[message_id: {m['message_id']}]{reply_prefix} [{t_str}] {m['full_name']}: {txt}"
-            )
-
-        raw_content = "\n".join(content_lines)
-        search_text = tokenize_messages_for_search(msgs_in_chunk, max_message_length=max_msg_len)
-        embedding_vec = (
-            await embedding_service.get_embedding(raw_content)
-            if embedding_service is not None
-            else None
-        )
-        participant_user_ids = list({m["user_id"] for m in msgs_in_chunk})
-
+async def _sync_json_user_summaries(
+    user_summaries: list[dict[str, Any]],
+    batch_size: int,
+) -> None:
+    """分批幂等同步 JSON 中所有用户的最新昵称与历史别名（不覆写线上已有用户的现名）。"""
+    for i in range(0, len(user_summaries), batch_size):
+        batch = user_summaries[i : i + batch_size]
         async with async_session_factory() as session:
-            await user_repo.upsert_users_batch(session, users_in_chunk)
-            await chunk_repo.create_chunk(
-                session=session,
-                chat_id=chat_id,
-                raw_content=raw_content,
-                search_text=search_text,
-                start_message_id=msgs_in_chunk[0]["message_id"],
-                end_message_id=msgs_in_chunk[-1]["message_id"],
-                start_time=msgs_in_chunk[0]["created_at"],
-                end_time=msgs_in_chunk[-1]["created_at"],
-                embedding=embedding_vec,
-                participant_user_ids=participant_user_ids,
-            )
+            await user_repo.upsert_users_batch(session, batch, update_current=False)
             await session.commit()
-
-        chunks_count += 1
-        last_processed_idx = i + len(chunk_slice)
-        progress.update(len(chunk_slice))
-
-    if interrupted:
-        save_checkpoint(chat_id, {"stage": "chunk_json", "last_index": last_processed_idx})
-        print(f"\n⏸️  [暂停成功] JSON 切片已挂起！进度已记录至第 {last_processed_idx}/{total_msgs} 条消息。")
-        print("💡 下次运行将自动从断点处继续切片。")
-    else:
-        clear_checkpoint(chat_id)
-        progress.finish(f"| 成功生成 {chunks_count} 个长期会话分块（零原始消息落库）")
-
-    return chunks_count
 
 
 async def import_json_history(
@@ -635,13 +567,25 @@ async def import_json_history(
 
     # 4. 执行阶段 [1/2] 原始消息入库
     start_index = 0
-    if checkpoint and checkpoint.get("stage") == "ingest":
-        start_index = checkpoint.get("last_index", 0)
+    skip_ingest_from_checkpoint = False
+    if checkpoint:
+        if checkpoint.get("stage") == "ingest_done":
+            skip_ingest_from_checkpoint = True
+        elif checkpoint.get("stage") == "ingest":
+            start_index = checkpoint.get("last_index", 0)
 
-    if enable_ingest:
+    if enable_ingest and skip_ingest_from_checkpoint:
+        print("⏩ 检测到断点 stage=ingest_done，跳过已完成的原始消息入库阶段，直接进入分块阶段。")
+
+    if enable_ingest and not skip_ingest_from_checkpoint:
         if not all_raw_messages:
             print("❌ 错误: 没有可入库的消息数据，请检查 JSON 文件。")
             sys.exit(1)
+
+        # 先按全量 JSON 汇总每个用户的最新昵称与历史别名再落库，防止新用户被锁死在最旧昵称
+        user_summaries = build_json_user_summaries(all_raw_messages, chat_id, tz)
+        if user_summaries:
+            await _sync_json_user_summaries(user_summaries, batch_size)
 
         if start_index > 0:
             print(f"⏩ 自动跳过前 {start_index} 条已入库消息，从第 {start_index + 1} 条继续...")
@@ -653,10 +597,10 @@ async def import_json_history(
             initial=start_index,
         )
 
-        user_batch: list[dict[str, Any]] = []
         msg_batch: list[dict[str, Any]] = []
         valid_msg_count = 0
         current_idx = start_index
+        committed_idx = start_index
         interrupted = False
 
         for idx in range(start_index, total_raw_count):
@@ -667,7 +611,6 @@ async def import_json_history(
             item = all_raw_messages[idx]
             user_record, msg_record = parse_telegram_message(item, chat_id, tz)
             if user_record and msg_record:
-                user_batch.append(user_record)
                 msg_batch.append(msg_record)
                 valid_msg_count += 1
 
@@ -675,34 +618,29 @@ async def import_json_history(
 
             if len(msg_batch) >= batch_size:
                 async with async_session_factory() as session:
-                    await user_repo.upsert_users_batch(session, user_batch)
                     await message_repo.bulk_insert_idempotent(session, msg_batch)
                     await session.commit()
-                user_batch.clear()
                 msg_batch.clear()
-                # 记录安全保存的游标
-                save_checkpoint(chat_id, {"stage": "ingest", "last_index": current_idx})
+                committed_idx = current_idx
+                save_checkpoint(chat_id, {"stage": "ingest", "last_index": committed_idx})
 
             progress.update(1)
 
-        # 提交最后一批
-        if msg_batch and not interrupt_handler.stop_requested:
+        # 无论正常结束还是收到中断信号，均先安全提交当前残余批次再落断点，避免丢失已读消息
+        if msg_batch:
             async with async_session_factory() as session:
-                await user_repo.upsert_users_batch(session, user_batch)
                 await message_repo.bulk_insert_idempotent(session, msg_batch)
                 await session.commit()
-            user_batch.clear()
             msg_batch.clear()
-            current_idx = total_raw_count
+            committed_idx = current_idx
 
         if interrupted:
-            save_checkpoint(chat_id, {"stage": "ingest", "last_index": current_idx})
-            print(f"\n⏸️  [暂停成功] 消息入库已保存断点！已完成 {current_idx}/{total_raw_count} 条。")
+            save_checkpoint(chat_id, {"stage": "ingest", "last_index": committed_idx})
+            print(f"\n⏸️  [暂停成功] 消息入库已保存断点！已完成 {committed_idx}/{total_raw_count} 条。")
             print("💡 下次执行将自动从此处继续落库。")
             return
         else:
             progress.finish(f"| 本批次有效聊天记录: {valid_msg_count} 条")
-            # 阶段 1 完成后更新断点
             save_checkpoint(chat_id, {"stage": "ingest_done", "last_index": total_raw_count})
 
     # 5. 执行切片与向量化
@@ -717,7 +655,6 @@ async def import_json_history(
             )
 
         if unchunked_in_db > 0:
-            # 模式 A: 数据库已有未分块消息（自带天然断点续传）
             await run_chunking_from_db(
                 chat_id=chat_id,
                 batch_chunk_size=chunk_size,
@@ -726,24 +663,11 @@ async def import_json_history(
                 start_time=start_time,
                 with_embedding=with_embedding,
             )
-        elif all_raw_messages:
-            # 模式 B: 数据库中没有原始消息，但传入了 JSON，直接从 JSON 生成分块到 dialogue_chunks
-            json_start_idx = 0
-            if checkpoint and checkpoint.get("stage") == "chunk_json":
-                json_start_idx = checkpoint.get("last_index", 0)
-
-            await run_chunking_from_json(
-                all_raw_messages=all_raw_messages,
-                chat_id=chat_id,
-                batch_chunk_size=chunk_size,
-                timezone_str=tz,
-                max_chunks=max_chunks,
-                start_index=json_start_idx,
-                start_time=start_time,
-                with_embedding=with_embedding,
-            )
         else:
-            print(f"💡 数据库群组 {chat_id} 没有未分块消息，且未提供 JSON 文件，无需切片。")
+            print(
+                f"💡 数据库群组 {chat_id} 没有未分块的历史消息。"
+                "（dialogue_chunks 正文现已按需回查 messages 表，请先去掉 --only-chunk 完成原始消息入库后再分块。）"
+            )
 
     # 如果所有流程完整完成，清除断点文件
     if not interrupt_handler.stop_requested:

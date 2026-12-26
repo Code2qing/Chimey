@@ -241,9 +241,18 @@ async def test_count_messages_or_events_execution():
     sample_res = MagicMock()
     sample_res.fetchall.return_value = [sample1, sample2, sample3]
 
+    from src.db.models import User
+
+    alice_user = User(
+        user_id=101,
+        current_full_name="Alice",
+        current_username="alice",
+        historical_names=["Alice"],
+        historical_usernames=["alice"],
+    )
     mock_session.execute.side_effect = [
         MagicMock(
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[alice_user])))
         ),  # resolve_user_by_name
         count_res,
         sample_res,

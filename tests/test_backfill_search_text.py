@@ -47,14 +47,30 @@ async def test_backfill_rebuild_index_recovers_missing_index_when_zero_targets()
 
 
 @pytest.mark.asyncio
-async def test_backfill_dry_run_handles_empty_raw_content_and_stops_after_first_batch():
+async def test_backfill_dry_run_handles_empty_chunk_messages_and_stops_after_first_batch():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
     mock_session = AsyncMock()
-    row_empty = MagicMock(id=1, raw_content="")
-    row_ok = MagicMock(id=2, raw_content="[message_id: 2] [2026-09-18 10:00:00] Alice: 预算表")
+    row_empty = SimpleNamespace(id=1, chat_id=-1001, start_message_id=1, end_message_id=5)
+    row_ok = SimpleNamespace(id=2, chat_id=-1001, start_message_id=6, end_message_id=10)
+    msg_row = SimpleNamespace(
+        chunk_id=2,
+        message_id=6,
+        reply_to_message_id=None,
+        user_id=101,
+        full_name="Alice",
+        username="alice",
+        current_full_name="Alice",
+        current_username="alice",
+        text="预算表",
+        created_at=datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+    )
 
     mock_session.execute.side_effect = [
         MagicMock(scalar=MagicMock(return_value=5000)),
         MagicMock(fetchall=MagicMock(return_value=[row_empty, row_ok])),
+        MagicMock(fetchall=MagicMock(return_value=[msg_row])),
     ]
 
     with patch.object(
@@ -64,19 +80,47 @@ async def test_backfill_dry_run_handles_empty_raw_content_and_stops_after_first_
     ):
         stats = await backfill_mod.backfill_search_text(dry_run=True, batch_size=2)
 
-    assert stats == {"scanned": 2, "updated": 2}
+    assert stats == {"scanned": 2, "updated": 0}
     mock_session.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_backfill_updates_batches_and_rebuilds_index_on_success():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
     mock_session = AsyncMock()
-    row1 = MagicMock(id=10, raw_content="[message_id: 1] [2026-09-18 10:00:00] Alice: 预算表")
-    row2 = MagicMock(id=20, raw_content="[message_id: 2] [2026-09-18 10:01:00] Bob: Docker 吃面")
+    row1 = SimpleNamespace(id=10, chat_id=-1001, start_message_id=1, end_message_id=2)
+    row2 = SimpleNamespace(id=20, chat_id=-1001, start_message_id=3, end_message_id=4)
+    msg1 = SimpleNamespace(
+        chunk_id=10,
+        message_id=1,
+        reply_to_message_id=None,
+        user_id=101,
+        full_name="Alice",
+        username="alice",
+        current_full_name="Alice",
+        current_username="alice",
+        text="预算表",
+        created_at=datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+    )
+    msg2 = SimpleNamespace(
+        chunk_id=20,
+        message_id=3,
+        reply_to_message_id=None,
+        user_id=102,
+        full_name="Bob",
+        username="bob",
+        current_full_name="Bob",
+        current_username="bob",
+        text="Docker 吃面",
+        created_at=datetime(2026, 9, 18, 10, 1, tzinfo=UTC),
+    )
 
     mock_session.execute.side_effect = [
         MagicMock(scalar=MagicMock(return_value=2)),
         MagicMock(fetchall=MagicMock(return_value=[row1, row2])),
+        MagicMock(fetchall=MagicMock(return_value=[msg1, msg2])),
         MagicMock(),  # bulk UPDATE
         MagicMock(fetchall=MagicMock(return_value=[])),
     ]
@@ -100,7 +144,7 @@ async def test_backfill_updates_batches_and_rebuilds_index_on_success():
     rebuild_mock.assert_awaited_once()
     mock_session.commit.assert_awaited_once()
 
-    update_call = mock_session.execute.call_args_list[2]
+    update_call = mock_session.execute.call_args_list[3]
     assert "unnest(CAST(:ids AS bigint[]), CAST(:texts AS text[]))" in str(update_call[0][0])
     params = update_call[0][1]
     assert params["ids"] == [10, 20]
@@ -110,12 +154,28 @@ async def test_backfill_updates_batches_and_rebuilds_index_on_success():
 
 @pytest.mark.asyncio
 async def test_backfill_error_does_not_mask_original_exception_with_rebuild():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
     mock_session = AsyncMock()
-    row1 = MagicMock(id=10, raw_content="[message_id: 1] [2026-09-18 10:00:00] Alice: 预算表")
+    row1 = SimpleNamespace(id=10, chat_id=-1001, start_message_id=1, end_message_id=2)
+    msg1 = SimpleNamespace(
+        chunk_id=10,
+        message_id=1,
+        reply_to_message_id=None,
+        user_id=101,
+        full_name="Alice",
+        username="alice",
+        current_full_name="Alice",
+        current_username="alice",
+        text="预算表",
+        created_at=datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+    )
 
     mock_session.execute.side_effect = [
         MagicMock(scalar=MagicMock(return_value=1)),
         MagicMock(fetchall=MagicMock(return_value=[row1])),
+        MagicMock(fetchall=MagicMock(return_value=[msg1])),
         RuntimeError("connection lost"),
     ]
 

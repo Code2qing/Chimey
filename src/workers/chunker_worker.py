@@ -39,8 +39,8 @@ class ChunkerWorker:
     双触发窗口机制：
     1. 静默期触发：最新未分块消息距离当前 > 5 分钟且未分块消息 >= 8 条
     2. 容量上限触发：未分块消息达到 25 条时立即打包
-    始终生成 raw_content + jieba 预分词 search_text（embedding=None），零 API 开销、
-    BM25 全文记忆 100% 实时覆盖；开启 Embedding 后由 EmbeddingWorker 后台异步补齐向量。
+    仅写入消息边界与 jieba 预分词 search_text（embedding=None），正文按需从 messages + users 实时回查；
+    零 API 开销、BM25 全文记忆 100% 实时覆盖；开启 Embedding 后由 EmbeddingWorker 后台异步补齐向量。
     """
 
     def __init__(
@@ -85,31 +85,6 @@ class ChunkerWorker:
             return f"silence ({int(time_diff_seconds)}s, {count} msgs)"
         return None
 
-    @staticmethod
-    def _format_chunk_content(
-        messages: list,
-        timezone_str: str,
-        max_single_message_length: int | None = None,
-    ) -> str:
-        """按规范化格式拼接消息为分块文本并按全局配置截断超长单条。"""
-        max_len = (
-            get_global_config().chunker_single_message_max_length
-            if max_single_message_length is None
-            else max_single_message_length
-        )
-        content_lines: list[str] = []
-        for m in messages:
-            text_content = m.text or ""
-            if max_len > 0 and len(text_content) > max_len:
-                text_content = text_content[:max_len] + "...[已截断]"
-            time_str = format_datetime_for_chat(m.created_at, timezone_str)
-            speaker = m.full_name or m.username or "Unknown"
-            reply_prefix = f" [reply_to: {m.reply_to_message_id}]" if m.reply_to_message_id else ""
-            content_lines.append(
-                f"[message_id: {m.message_id}]{reply_prefix} [{time_str}] {speaker}: {text_content}"
-            )
-        return "\n".join(content_lines)
-
     async def _fetch_chunk_candidates(self, chat_id: int) -> tuple[list, str, str] | None:
         """短只读会话：检查触发条件并拉取待分块消息与群时区。"""
         async with self.session_factory() as session:
@@ -141,20 +116,20 @@ class ChunkerWorker:
         self,
         chat_id: int,
         messages: list,
-        raw_content: str,
         search_text: str,
     ) -> None:
-        """短原子写事务：写入纯文本分块（embedding=None）并批量标记消息已分块。"""
+        """短原子写事务：写入分块索引元数据（embedding=None）并批量标记消息已分块。"""
         msg_ids = [m.id for m in messages]
         participant_user_ids = list({m.user_id for m in messages})
+        start_message_id = min(m.message_id for m in messages)
+        end_message_id = max(m.message_id for m in messages)
         async with self.session_factory.begin() as session:
             await self.chunk_repo.create_chunk(
                 session=session,
                 chat_id=chat_id,
-                raw_content=raw_content,
                 search_text=search_text,
-                start_message_id=messages[0].message_id,
-                end_message_id=messages[-1].message_id,
+                start_message_id=start_message_id,
+                end_message_id=end_message_id,
                 start_time=messages[0].created_at,
                 end_time=messages[-1].created_at,
                 embedding=None,
@@ -163,17 +138,14 @@ class ChunkerWorker:
             await self.message_repo.mark_messages_chunked(session, msg_ids)
 
     async def process_chat_chunks(self, chat_id: int) -> int:
-        """检查特定群组是否满足切片触发条件并生成纯文本分块。"""
+        """检查特定群组是否满足切片触发条件并生成分块（仅落索引与边界，正文按需回查）。"""
         candidates = await self._fetch_chunk_candidates(chat_id)
         if not candidates:
             return 0
         messages, timezone_str, trigger_reason = candidates
         max_msg_len = get_global_config().chunker_single_message_max_length
-        raw_content = self._format_chunk_content(
-            messages, timezone_str, max_single_message_length=max_msg_len
-        )
         search_text = tokenize_messages_for_search(messages, max_message_length=max_msg_len)
-        await self._persist_chunk(chat_id, messages, raw_content, search_text)
+        await self._persist_chunk(chat_id, messages, search_text)
 
         start_str = format_datetime_for_chat(messages[0].created_at, timezone_str)
         end_str = format_datetime_for_chat(messages[-1].created_at, timezone_str)

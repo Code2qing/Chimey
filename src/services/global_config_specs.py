@@ -514,7 +514,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         unit="字",
         min_val=50,
         max_val=10000,
-        hint="请输入会话分块中单条消息写入 raw_content 与 search_text 时的截断上限字数（50 ~ 10000 整数，默认 500）",
+        hint="请输入会话分块中单条消息写入 search_text 及动态拼装分块正文时的截断上限字数（50 ~ 10000 整数，默认 500）",
     ),
 )
 

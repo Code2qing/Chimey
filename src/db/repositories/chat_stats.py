@@ -3,7 +3,7 @@
 设计要点：
 - `pg_class.reltuples` + `pg_stats` (`most_common_vals` / `most_common_freqs`) 可在 <2ms 内
   批量估算大群的消息数与分块数，彻底避免百万级表的 `COUNT(*)` 全索引/全表扫描；
-- `LATERAL` 子查询分别利用 `(chat_id, created_at, full_name)` 与 `(chat_id, start_time, end_time)`
+- `LATERAL` 子查询分别利用 `(chat_id, created_at, message_id)` 与 `(chat_id, start_time, end_time)`
   复合索引做单点探测，毫秒级获取各群最新消息时间与是否存在长期分块。
 """
 
