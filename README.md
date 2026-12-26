@@ -22,9 +22,9 @@
 
 **Chimey** is an AI groupmate built specifically for Telegram groups and supergroups, engineered to solve the classic pain points of chat bots: amnesia, hallucinated quotes, spammy interruptions, and painful configuration.
 
-- Group members can mention `@bot`, run `/ask`, reply directly to any bot message, or send/quote images for grounded Q&A, clickable message deep links, and expressive voice replies.
-- Group admins can switch preset personas (and their bound voices) directly inside any group via `/persona`.
-- Super Admins manage everything live in a **full Telegram inline DM console** — LLM providers & pricing, vector/BM25 retrieval, TTS voices, Credits rate limits, proactive engagement, multi-bot ownership, MCP OAuth 2.1 clients, and bilingual UI (`English` / `简体中文`) with zero restarts.
+- Group members can mention `@bot`, run `/ask`, reply directly to any bot message, or send/quote images for grounded Q&A, clickable message deep links, and expressive voice replies, and manage their own per-group memories and privacy toggles privately via `/memory`.
+- Group admins can switch preset personas (and their bound voices) directly inside any group via `/persona`, and maintain shared group knowledge via `/groupmemory`.
+- Super Admins manage everything live in a **full Telegram inline DM console** — LLM providers & pricing, vector/BM25 retrieval, user & group memory, TTS voices, Credits rate limits, proactive engagement, multi-bot ownership, MCP OAuth 2.1 clients, and bilingual UI (`English` / `简体中文`) with zero restarts.
 
 ---
 
@@ -201,16 +201,17 @@ uv run python -m src.main
 | **Frequent Renames** | Changing display names or `@username` breaks attribution | **Immutable `user_id` + Alias Pool**: Tracks historical aliases in `users` and filters chunks via `participant_user_ids` GIN indexes. |
 | **Timezone Drift** | Mixing UTC and local dates shifts daily counts | **Timezone Guard**: All queries convert cleanly via per-group IANA timezones and display local timestamps consistently. |
 
-### 2. Multimodal, Multilingual, MCP-Ready & Production-Hardened
+### 2. Multimodal, User Memory, Multilingual, MCP-Ready & Production-Hardened
 
+- **🪪 Group-Isolated User Memory & Group Shared Knowledge**: Strictly scoped per `(chat_id, user_id)` with zero cross-group profiling and zero vector-embedding dependency (works out of the box with Embedding off). Supports 3 per-group modes: `off`, `interactive` (default; zero background LLM cost, combining explicit commands and opportunistic implicit capture across both working memory and retrieved historical messages with `user_id + source_message_id` authorship checks, temporal guards, and secret/injection filters), and `auto_background` (opt-in incremental batch extraction via `UserMemoryWorker` with a dedicated `memory` LLM slot excluded from daily Q&A quotas). Members self-manage personal memories & privacy opt-outs in DM via `/memory`; group admins curate up to 5 normalized, row-locked shared facts per group via `/groupmemory` (300 chars each, admin write-only). Hot user memories and group facts are dynamically injected into both regular Q&A and proactive engagement without breaking Prompt Cache prefixes.
 - **🌐 Native Bilingual i18n (`English` + `简体中文`)**: Full localization across Telegram group replies, bot command menus, Super Admin inline console, MCP OAuth web UI & OTP messages, built-in `templates/*.json`, and `deploy.sh`. Supports global default language + per-group overrides, while the AI automatically replies in the language the group is speaking.
-- **🔌 Built-in MCP Server & OAuth 2.1**: Exposes 5 read-only group memory tools (`list_chats`, `search_chat_history`, `get_message_context`, `count_messages_or_events`, `search_episodic_memory`) over Streamable HTTP for Claude, Cursor, Gemini CLI, and other MCP clients, secured by either static Bearer Token or single-owner Telegram OTP OAuth 2.1 with console revocation.
+- **🔌 Built-in MCP Server & OAuth 2.1**: Exposes 7 read-only group & user memory tools (`list_chats`, `search_chat_history`, `get_message_context`, `count_messages_or_events`, `search_episodic_memory`, `get_user_memory`, `get_group_memory`) over Streamable HTTP for Claude, Cursor, Gemini CLI, and other MCP clients, secured by either static Bearer Token or single-owner Telegram OTP OAuth 2.1 with console revocation.
 - **👁️ Multimodal Vision**: Supports both **Direct** (native multimodal main model) and **Adapter** (dedicated vision transcription model) modes, with automatic image resizing, JPEG compression, and timeout guards.
 - **🔊 Expressive Voice Replies (TTS)**: Extensible TTS architecture (Fish Audio S3 Pro & OpenAI-compatible `/audio/speech`); cleanly separates visible Markdown text from spoken `<tts>` scripts, supporting natural-language emotion cues, auto short-text & explicit voice thresholds, single-bubble voice + caption delivery, and live console voice previews.
 - **📣 Dual-Track Proactive Engagement**: Asynchronous `ProactiveStreamEvaluator` decouples Stage 0+1 scanning from ingestion, combining **bilingual utility regex + optional Jev `/v1/systemone` semantic gate (compatible with official Jev or [`sidecars/vega`](sidecars/vega/README.md)) + hot-velocity banter radar**, followed by anti-sniping delay checks and a fast scorer LLM. Includes quiet hours and adaptive bilingual negative-feedback cooldowns.
 - **🌐 Live Web Search**: Built-in `web_search` tool with **Tavily** and keyless **DuckDuckGo** fallback inside an untrusted sandbox block.
 - **🎭 Persona Library & Group Admin Control**: Maintain global persona presets with optional bound voices, sync dynamically across groups or lock custom per-group prompts, and let group admins switch presets via `/persona`.
-- **⚙️ Live Global Config & Credits Flow Control**: Keep `.env` minimal while hot-updating 7 categories of runtime config in DM. Track per-model 3-tier pricing (Input / Cached Input / Output) and TTS byte pricing, guarded by per-group concurrency semaphores, daily Credits & question caps, sliding-window user rate limits, and configurable max ReAct rounds.
+- **⚙️ Live Global Config & Credits Flow Control**: Keep `.env` minimal while hot-updating 8 categories of runtime config in DM. Track per-model 3-tier pricing (Input / Cached Input / Output) and TTS byte pricing, guarded by per-group concurrency semaphores, daily Credits & question caps, sliding-window user rate limits, and configurable max ReAct rounds.
 - **🤖 Multi-Bot & Optional Userbot Sidecar**: Declare multiple bot tokens in `.env` with automatic atomic Redis owner election per group (overridable in console), plus optional **Telethon Userbot** passive listening.
 - **🛡️ Security & Reliability**: Fernet (AES-128-CBC + HMAC) encrypted secrets at rest, automatic secret message deletion in admin DM, Telegram 429 flood-retry middleware, Prompt Cache-friendly static system prefixes, and prompt-injection context isolation.
 
@@ -227,6 +228,8 @@ uv run python -m src.main
 | **Image Q&A (Vision)** | Send an image captioned `@bot explain this`<br>or reply to an image with `@bot how to fix?` | Routes through Direct multimodal or Adapter vision model with auto-resize. |
 | **Voice Replies (TTS)** | Short casual replies (auto) or<br>`@bot read this aloud warmly` (explicit) | Sends voice bubble + clean text when group TTS is enabled. |
 | **Switch Group Persona** | `/persona` | Anyone can view; group owners and admins with "Change Group Info" can switch presets. |
+| **Personal Memory & Privacy** | `/memory`<br>or *"Remember I prefer dark roast"* / *"Forget that"* | `/memory` opens a private DM panel (via deep link from groups) to browse, delete, clear, or toggle personal memory & auto-capture per group; explicit save/delete also works naturally in chat. |
+| **Group Shared Knowledge** | `/groupmemory` (list / `add` / `del`) | Anyone can list group facts; group owners, admins with "Change Group Info", and Super Admins can add/delete up to 5 facts per group (300 chars max, normalized dedup). |
 | **Anti-Spam & Silence** | Empty `@bot` / `/ask`<br>Reply *"shut up / be quiet / 闭嘴"* | Empty pings short-circuit at 0 tokens (30s cooldown); negative feedback pauses proactive replies for 4h (auto-disables after 3 strikes in 7 days). |
 
 ### 2. Super Admin DM Commands
@@ -247,14 +250,15 @@ Send `/start` in Super Admin DM to access:
 - **📋 Groups** (filterable by All / 🟢 Active / 🔴 Inactive):
   - **🟢 Status / 💬 Proxy Chat**: Toggle activation or jump into proxy Q&A.
   - **🎭 Persona**: Bind a global preset, set a custom prompt, or reset to default.
-  - **🧠 LLM Slots**: Per-group overrides for Main, Vision, and Scorer models + Reasoning Effort.
+  - **🧠 LLM Slots**: Per-group overrides for Main, Vision, Scorer, and Memory extraction models + Reasoning Effort.
+  - **🪪 User & Group Memory**: Switch memory mode (`off` / `interactive` / `auto_background`), tune per-user item cap (`5–100`, default `30`) & daily background extraction batch cap, inspect group memory stats, curate shared group facts, or clear inferred items.
   - **📣 Proactive**: Enable/disable, track mode (`all` / `utility_only` / `banter_only`), cooldowns, delays, velocity thresholds, quiet hours, and live stats.
   - **🚦 Rate Limits**: Concurrency cap, daily Credits & question caps (reset at 00:00 group time; `0` disables Q&A while still recording), user sliding window, and per-group max tool rounds.
   - **🔊 Voice (TTS)**: Per-group TTS switch, voice override, and auto/explicit char thresholds.
   - **⚙️ Basic Settings**: Group timezone, **group language override** (Global / 简体中文 / English), ingestion source (`bot` / `userbot`), and owner bot assignment.
 - **💬 Proxy Chat**, **🤖 Bots**, **🎭 Personas**, **🔐 MCP Auth**, **🌐 Language Toggle**
 - **⚙️ Global Config** (persisted to DB and hot-reloaded instantly):
-  - **🌐 Models & Providers**, **🧠 Retrieval & Vectors**, **🔊 Voice & TTS**, **🌐 Web Search**, **📣 Proactive Engine**, **🧩 General & Q&A** (including `default_language`), **🔧 Pipeline Ops**.
+  - **🌐 Models & Providers**, **🧠 Retrieval & Vectors**, **🪪 User Memory**, **🔊 Voice & TTS**, **🌐 Web Search**, **📣 Proactive Engine**, **🧩 General & Q&A** (including `default_language`), **🔧 Pipeline Ops**.
 
 ---
 
@@ -262,7 +266,7 @@ Send `/start` in Super Admin DM to access:
 
 Chimey embeds a stateless **Streamable HTTP MCP Server** (disabled by default) so external AI clients (Claude.ai, Claude Desktop, Cursor, ChatGPT, Gemini CLI, etc.) can query your Telegram group history safely in read-only mode.
 
-- **5 Read-Only Tools**: `list_chats` (fast `pg_stats`/`reltuples` row estimates + latest timestamps), `search_chat_history`, `get_message_context`, `count_messages_or_events`, and `search_episodic_memory`, plus an unauthenticated `GET /healthz` probe.
+- **7 Read-Only Tools**: `list_chats` (fast `pg_stats`/`reltuples` row estimates + latest timestamps), `search_chat_history`, `get_message_context`, `count_messages_or_events`, `search_episodic_memory`, `get_user_memory` (strictly per-group presence-checked & privacy-aware), and `get_group_memory`, plus an unauthenticated `GET /healthz` probe.
 - **Standards-Compliant Metadata**: Exposes RFC 9728 `/.well-known/oauth-protected-resource/mcp` (`resource_name: "Chimey"`) and MCP `serverInfo` (`title`, `description`, package `version`).
 - **Two Auth Modes**:
 
@@ -329,13 +333,14 @@ MCP_PUBLIC_URL=https://mcp.example.com
              ├─ 2. Rate limits & Credits guard    │  ├─ Group snapshot & caches     [ dialogue_chunks ]
              ├─ 3. Global config + Persona        │  ├─ Bilingual regex + velocity   (BM25 + HNSW vector)
              ├─ 4. Vision (Direct / Adapter)      │  └─ Optional Jev System-One             ▲
-             ├─ 5. Working memory + Reply CTE     ├─ Stage 2: Anti-sniping delay            │
-             ├─ 6. Bounded ReAct tool loop        ├─ Stage 3: Fast Scorer LLM               │
-             │  ├─ Time-anchored SQL history      └─ Stage 4: Reply & provenance ───────────┘
-             │  ├─ Hybrid Vector + BM25 + Rerank ◄────────────────────┘
-             │  └─ Web Search (Tavily / DDG)
-             ├─ 7. Deep-link resolution (msg:ID -> t.me/...) + Credits settlement
-             └─ 8. Safe Telegram HTML delivery / <tts> single-bubble voice delivery
+             ├─ 5. Working memory + Reply CTE + Hot User/Group Memory
+             ├─ 6. Bounded ReAct tool loop        ├─ Stage 2: Anti-sniping delay            │
+             │  ├─ Time-anchored SQL history      ├─ Stage 3: Fast Scorer LLM               │
+             │  ├─ Hybrid Vector + BM25 + Rerank ◄┴─ Stage 4: Personalized reply ───────────┘
+             │  ├─ User Memory (read/save/delete)                                           ▼
+             │  └─ Web Search (Tavily / DDG)                                     [ UserMemoryWorker ]
+             ├─ 7. Deep-link resolution (msg:ID -> t.me/...) + Credits           (optional bg extract
+             └─ 8. Safe Telegram HTML / <tts> single-bubble voice                 + TTL expiry cleanup)
 ```
 
 ### 🛠 Tech Stack
@@ -402,7 +407,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ## 🧪 Development & Testing
 
-Chimey includes **600+ automated unit and integration tests** covering rate limiting & Credits, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
+Chimey includes **620+ automated unit and integration tests** covering rate limiting & Credits, user & group memory, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
 
 ```bash
 # Run full test suite
