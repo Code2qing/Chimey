@@ -17,6 +17,7 @@ from src.services.embedding import (
 from src.services.embedding import embedding_service as default_embedding_service
 from src.services.global_config import get_global_config
 from src.services.llm.errors import LLMAuthError, LLMRateLimitError
+from src.workers.lifecycle import StoppableWorkerMixin
 
 logger = logging.getLogger("chimey.embedder")
 
@@ -27,7 +28,7 @@ MIN_BACKOFF_SECONDS = 30.0
 MAX_BACKOFF_SECONDS = 300.0
 
 
-class EmbeddingWorker:
+class EmbeddingWorker(StoppableWorkerMixin):
     """后台异步向量化 Worker（与纯文本 ChunkerWorker 彻底解耦）。
 
     工作机制：
@@ -54,7 +55,7 @@ class EmbeddingWorker:
         self.batch_size = max(1, batch_size)
         self.max_batches_per_tick = max(1, max_batches_per_tick)
         self._recent_days_override = recent_days
-        self.running = True
+        self._init_lifecycle()
         self._warned_unconfigured = False
         self._backoff_until: float = 0.0
         self._consecutive_failures: int = 0
@@ -211,14 +212,13 @@ class EmbeddingWorker:
             self.poll_interval,
             self.batch_size,
         )
-        while self.running:
-            try:
-                await self.run_once()
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.error("❌ [EmbeddingWorker Error]: %s", exc, exc_info=True)
-            await asyncio.sleep(self.poll_interval)
-
-    def stop(self) -> None:
-        self.running = False
+        try:
+            while self.running:
+                try:
+                    await self.run_once()
+                except Exception as exc:
+                    logger.error("❌ [EmbeddingWorker Error]: %s", exc, exc_info=True)
+                if await self._wait_or_stop(self.poll_interval):
+                    break
+        except asyncio.CancelledError:
+            pass

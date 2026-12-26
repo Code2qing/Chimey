@@ -51,6 +51,7 @@ from src.services.tts.types import ResolvedTTSConfig
 from src.services.user_memory.service import user_memory_service
 from src.utils import format_duration
 from src.utils.timezone import format_datetime_for_chat
+from src.workers.lifecycle import StoppableWorkerMixin
 from src.workers.proactive_prompts import (
     PreparedChatConfig,
     ProactiveGenerationPrompts,
@@ -93,7 +94,7 @@ def _build_proactive_media_meta(
     return meta
 
 
-class ProactiveWorker:
+class ProactiveWorker(StoppableWorkerMixin):
     """AI 自助加入群聊讨论后台守护进程 (Stage 2 迟滞复检 + Stage 3 LLM决策 + Stage 4 执行与闭环)"""
 
     def __init__(
@@ -125,7 +126,7 @@ class ProactiveWorker:
             state_manager=self.state,
             radar=self.radar,
         )
-        self.running = True
+        self._init_lifecycle()
 
     def _resolve_sender_bot(self, task: dict[str, Any], chat_bot_id: int | None = None) -> Bot | None:
         """根据最新群组归属（优先）与任务快照解析负责发信的 Bot 实例。"""
@@ -601,6 +602,8 @@ class ProactiveWorker:
             return 0
         handled_count = 0
         for task in tasks:
+            if not self.running:
+                break
             logger.info("处理主动交互任务: %s", task.get("task_id"))
             try:
                 if await self.process_task(task):
@@ -612,35 +615,39 @@ class ProactiveWorker:
     async def _run_delayed_loop(self) -> None:
         """Stage 2~4 延迟任务轮询循环。"""
         logger.info("ProactiveWorker 延迟任务循环已启动，轮询间隔 %.1fs", self.poll_interval)
-        while self.running:
-            try:
-                await self.run_once()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error("ProactiveWorker 延迟轮询异常: %s", e)
-            await asyncio.sleep(self.poll_interval)
+        try:
+            while self.running:
+                try:
+                    await self.run_once()
+                except Exception as e:
+                    logger.error("ProactiveWorker 延迟轮询异常: %s", e)
+                if await self._wait_or_stop(self.poll_interval):
+                    break
+        except asyncio.CancelledError:
+            pass
 
     async def _run_stream_loop(self) -> None:
         """Stage 0+1 独立消费组消息评估循环（建组与 PEL 重捞均在重试保护内）。"""
         group_ready = False
-        while self.running:
-            try:
-                if not group_ready:
-                    await self.stream_evaluator.setup_group()
-                    recovered = await self.stream_evaluator.drain_pending()
-                    group_ready = True
-                    logger.info(
-                        "ProactiveWorker Stream 消费循环已启动 (group=%s, pending_recovered=%d)",
-                        self.stream_evaluator.group_name,
-                        recovered,
-                    )
-                await self.stream_evaluator.consume_once()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error("ProactiveWorker Stream 评估异常: %s", e)
-                await asyncio.sleep(1.0)
+        try:
+            while self.running:
+                try:
+                    if not group_ready:
+                        await self.stream_evaluator.setup_group()
+                        recovered = await self.stream_evaluator.drain_pending()
+                        group_ready = True
+                        logger.info(
+                            "ProactiveWorker Stream 消费循环已启动 (group=%s, pending_recovered=%d)",
+                            self.stream_evaluator.group_name,
+                            recovered,
+                        )
+                    await self.stream_evaluator.consume_once()
+                except Exception as e:
+                    logger.error("ProactiveWorker Stream 评估异常: %s", e)
+                    if await self._wait_or_stop(1.0):
+                        break
+        except asyncio.CancelledError:
+            pass
 
     async def start(self) -> None:
         """并发运行 Stage 0+1 流式评估与 Stage 2~4 延迟决策循环。"""
@@ -650,5 +657,5 @@ class ProactiveWorker:
         )
 
     def stop(self) -> None:
-        self.running = False
+        super().stop()
         self.stream_evaluator.stop()

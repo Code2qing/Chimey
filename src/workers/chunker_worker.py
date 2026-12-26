@@ -23,6 +23,7 @@ from src.services.global_config import get_global_config
 from src.services.global_config_specs import DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
 from src.utils.timezone import format_datetime_for_chat
 from src.utils.tokenizer import tokenize_messages_for_search
+from src.workers.lifecycle import StoppableWorkerMixin
 
 logger = logging.getLogger("chimey.chunker")
 
@@ -33,7 +34,7 @@ CAPACITY_TRIGGER_COUNT = 25    # 容量上限强制分块
 STATS_LOOKAHEAD_LIMIT = max(30, CAPACITY_TRIGGER_COUNT)  # 有界倒序探测上限，避免数百万积压全群 COUNT(*)
 
 
-class ChunkerWorker:
+class ChunkerWorker(StoppableWorkerMixin):
     """纯规则全量会话分块 Worker（与 Embedding 向量化彻底解耦）
 
     双触发窗口机制：
@@ -56,7 +57,7 @@ class ChunkerWorker:
         self.message_repo = message_repo
         self.chunk_repo = chunk_repo
         self.chat_repo = chat_repo
-        self.running = True
+        self._init_lifecycle()
 
     async def run_once(self) -> int:
         """执行一次全量群组纯文本分块扫描与处理，返回成功生成的分块数量。"""
@@ -65,6 +66,8 @@ class ChunkerWorker:
 
         chunks_created = 0
         for chat_id in chat_ids:
+            if not self.running:
+                break
             created = await self.process_chat_chunks(chat_id)
             chunks_created += created
         return chunks_created
@@ -161,14 +164,13 @@ class ChunkerWorker:
     async def run(self) -> None:
         """常驻后台分块服务循环。"""
         logger.info("ChunkerWorker background loop started (polling every %.1fs)", self.poll_interval)
-        while self.running:
-            try:
-                await self.run_once()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error("❌ [ChunkerWorker Error]: %s", e, exc_info=True)
-            await asyncio.sleep(self.poll_interval)
-
-    def stop(self) -> None:
-        self.running = False
+        try:
+            while self.running:
+                try:
+                    await self.run_once()
+                except Exception as e:
+                    logger.error("❌ [ChunkerWorker Error]: %s", e, exc_info=True)
+                if await self._wait_or_stop(self.poll_interval):
+                    break
+        except asyncio.CancelledError:
+            pass
