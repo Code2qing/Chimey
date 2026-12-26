@@ -33,7 +33,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 
 # ==========================================
-# 阶段 2：Runtime（纯净运行阶段，零额外 apt 包）
+# 阶段 2：Runtime（纯净运行阶段，零额外 apt 包；卡片字体已随仓库内置于 src/assets/fonts/）
 # ==========================================
 FROM python:3.12-slim AS runtime
 

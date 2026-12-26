@@ -8,6 +8,7 @@ from src.bot.handlers.admin import admin_router
 from src.bot.handlers.chat import chat_router
 from src.bot.handlers.group_memory import group_memory_router
 from src.bot.handlers.persona import persona_router
+from src.bot.handlers.report import report_router
 from src.bot.handlers.user_memory import user_memory_router
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
 from src.bot.middlewares.logging import UpdateLoggingMiddleware, setup_event_logger
@@ -63,6 +64,7 @@ def create_dispatcher(
     dp.include_router(persona_router)
     dp.include_router(user_memory_router)
     dp.include_router(group_memory_router)
+    dp.include_router(report_router)
     dp.include_router(chat_router)
 
     return dp

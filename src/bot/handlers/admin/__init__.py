@@ -37,5 +37,6 @@ from src.bot.handlers.admin import (  # noqa: E402,F401,I001
     retrieval_wizard,
     mcp_oauth,
     user_memory,
+    reports,
     proxy,
 )

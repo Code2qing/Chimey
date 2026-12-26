@@ -204,6 +204,7 @@ uv run python -m src.main
 ### 2. Multimodal, User Memory, Multilingual, MCP-Ready & Production-Hardened
 
 - **🪪 Group-Isolated User Memory & Group Shared Knowledge**: Strictly scoped per `(chat_id, user_id)` with zero cross-group profiling and zero vector-embedding dependency (works out of the box with Embedding off). Supports 4 per-group modes: `off` (default), `explicit_only` (Manual Only; saves only when members say "remember..."), `interactive` (Smart Chat, recommended; zero background LLM cost, combining explicit commands and opportunistic implicit capture across working memory and retrieved historical messages with `user_id + source_message_id` authorship checks, temporal guards, and secret/injection filters), and `auto_background` (Background Scan; opt-in incremental batch extraction via `UserMemoryWorker` with a dedicated `memory` LLM slot that defaults to Scorer → Main and is excluded from daily Q&A quotas). Members self-manage personal memories & privacy opt-outs in DM via `/memory`; group admins curate up to 5 normalized, row-locked shared facts per group via `/groupmemory` (300 chars each, admin write-only). Hot user memories and group facts are dynamically injected into both regular Q&A and proactive engagement without breaking Prompt Cache prefixes.
+- **📊 Zero-Cost Scheduled Group Report Cards (Daily / Weekly / Monthly)**: Pure PostgreSQL aggregation + local `jieba` hot-keyword extraction + Pillow mobile-portrait Bento PNG rendering across 3 curated themes (warm paper Daily, indigo Weekly, obsidian-gold Monthly) with **zero LLM or external API cost**. Bundles a subsetted `SIL OFL 1.1` Noto Sans SC Regular/Bold font for pixel-identical rendering across macOS, Linux, Windows, and Docker. `ReportWorker` delivers silently at `00:00` in each group's local timezone (daily / Mondays / 1st of month) with Redis lock + DB cursor dedup, quiet-day skip thresholds, clickable hottest-thread deep links in captions, on-demand `/report`, and one-click Super Admin DM previews.
 - **🌐 Native Bilingual i18n (`English` + `简体中文`)**: Full localization across Telegram group replies, bot command menus, Super Admin inline console, MCP OAuth web UI & OTP messages, built-in `templates/*.json`, and `deploy.sh`. Supports global default language + per-group overrides, while the AI automatically replies in the language the group is speaking.
 - **🔌 Built-in MCP Server & OAuth 2.1**: Exposes 7 read-only group & user memory tools (`list_chats`, `search_chat_history`, `get_message_context`, `count_messages_or_events`, `search_episodic_memory`, `get_user_memory`, `get_group_memory`) over Streamable HTTP for Claude, Cursor, Gemini CLI, and other MCP clients, secured by either static Bearer Token or single-owner Telegram OTP OAuth 2.1 with console revocation.
 - **👁️ Multimodal Vision**: Supports both **Direct** (native multimodal main model) and **Adapter** (dedicated vision transcription model) modes, with automatic image resizing, JPEG compression, and timeout guards.
@@ -230,6 +231,7 @@ uv run python -m src.main
 | **Switch Group Persona** | `/persona` | Anyone can view; group owners and admins with "Change Group Info" can switch presets. |
 | **Personal Memory & Privacy** | `/memory`<br>or *"Remember I prefer dark roast"* / *"Forget that"* | `/memory` opens a private DM panel (via deep link from groups) to browse, delete, clear, or toggle personal memory & auto-capture per group; explicit save/delete also works naturally in chat. |
 | **Group Shared Knowledge** | `/groupmemory` (list / `add` / `del`) | Anyone can list group facts; group owners, admins with "Change Group Info", and Super Admins can add/delete up to 5 facts per group (300 chars max, normalized dedup). |
+| **Zero-Cost Report Cards** | `/report` (`daily` / `today` / `weekly` / `monthly`) | Generates a mobile-portrait Bento analytics card locally (KPI deltas, activity bar chart, Top 5 speakers, hot keywords, community badges & hottest-thread deep link) with a 30s per-group cooldown. |
 | **Anti-Spam & Silence** | Empty `@bot` / `/ask`<br>Reply *"shut up / be quiet / 闭嘴"* | Empty pings short-circuit at 0 tokens (30s cooldown); negative feedback pauses proactive replies for 4h (auto-disables after 3 strikes in 7 days). |
 
 ### 2. Super Admin DM Commands
@@ -255,6 +257,7 @@ Send `/start` in Super Admin DM to access:
   - **📣 Proactive**: Enable/disable, track mode (`all` / `utility_only` / `banter_only`), cooldowns, delays, velocity thresholds, quiet hours, and live stats.
   - **🚦 Rate Limits**: Concurrency cap, daily Credits & question caps (reset at 00:00 group time; `0` disables Q&A while still recording), user sliding window, and per-group max tool rounds.
   - **🔊 Voice (TTS)**: Per-group TTS switch, voice override, and auto/explicit char thresholds.
+  - **📊 Report Cards**: Per-group switches for midnight silent Daily / Weekly / Monthly cards, quiet-day minimum message threshold (default `10`), and instant DM preview buttons.
   - **⚙️ Basic Settings**: Group timezone, **group language override** (Global / 简体中文 / English), ingestion source (`bot` / `userbot`), and owner bot assignment.
 - **💬 Proxy Chat**, **🤖 Bots**, **🎭 Personas**, **🔐 MCP Auth**, **🌐 Language Toggle**
 - **⚙️ Global Config** (persisted to DB and hot-reloaded instantly):
@@ -407,7 +410,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ## 🧪 Development & Testing
 
-Chimey includes **620+ automated unit and integration tests** covering rate limiting & Credits, user & group memory, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
+Chimey includes **650+ automated unit and integration tests** covering rate limiting & Credits, user & group memory, zero-cost report cards, vision, TTS parsing & delivery, timezone guards, ReAct tool execution, personas, proactive engagement, MCP OAuth 2.1, and i18n:
 
 ```bash
 # Run full test suite

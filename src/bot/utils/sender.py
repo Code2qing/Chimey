@@ -267,6 +267,12 @@ def markdown_to_telegram_html(text: str) -> str:
 # safe_send_message 单段发送的硬上限：初次发送 + reply/排版两个维度各摘一次；
 # 降级守卫本身已保证收敛，此上限仅作兜底，防止未知报错形态让重试失控
 _MAX_SEND_ATTEMPTS = 3
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
+def html_to_plain_text(html_text: str) -> str:
+    """将 Telegram HTML 文本剥离标签并反转义为可读纯文本，供 parse_mode=None 降级发送使用。"""
+    return html.unescape(_HTML_TAG_STRIP_RE.sub("", html_text))
 
 
 def _is_reply_target_missing(err_str: str) -> bool:
@@ -280,11 +286,14 @@ async def safe_send_message(
     text: str,
     reply_to_message_id: int | None = None,
     parse_mode: str | None = "HTML",
+    *,
+    is_html: bool = False,
+    disable_notification: bool = False,
 ) -> list[Message]:
     """安全发送消息：
 
     1. 自动处理超过 4096 字符长文本分段；
-    2. 默认采用 Telegram 兼容的 HTML 排版输出 Markdown 内容；
+    2. 默认将 Markdown 转换为 Telegram 规范 HTML；若调用方已传入受控 HTML，请传 ``is_html=True`` 避免二次转义；
     3. 若遇任何排版解析异常，自动无缝降级为纯文本重发，保障 100% 成功送达；
     4. 被回复的原消息已被删除时，自动去掉 reply 关系重发，避免整条回复丢失。
     """
@@ -294,20 +303,25 @@ async def safe_send_message(
     for idx, chunk in enumerate(chunks):
         reply_id = reply_to_message_id if idx == 0 else None
 
-        # 若指定了 HTML 格式，先将 Markdown 转换为 Telegram 规范的 HTML
-        formatted_text = markdown_to_telegram_html(chunk) if parse_mode == "HTML" else chunk
+        if parse_mode == "HTML":
+            formatted_text = chunk if is_html else markdown_to_telegram_html(chunk)
+        else:
+            formatted_text = chunk
 
         # 降级阶梯：每次失败只摘掉一个维度（reply 关系 / 排版格式），摘无可摘则抛错；
         # 两维度各摘一次必然收敛，另有 _MAX_SEND_ATTEMPTS 硬上限兜底，不嵌套重试
         text_to_send, pm, rid = formatted_text, parse_mode, reply_id
         for attempt in range(_MAX_SEND_ATTEMPTS):
+            send_kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "text": text_to_send,
+                "reply_to_message_id": rid,
+                "parse_mode": pm,
+            }
+            if disable_notification:
+                send_kwargs["disable_notification"] = True
             try:
-                msg = await bot.send_message(
-                    chat_id=chat_id,
-                    text=text_to_send,
-                    reply_to_message_id=rid,
-                    parse_mode=pm,
-                )
+                msg = await bot.send_message(**send_kwargs)
                 break
             except TelegramBadRequest as e:
                 if attempt == _MAX_SEND_ATTEMPTS - 1:
@@ -317,9 +331,10 @@ async def safe_send_message(
                     # 被回复的原消息已被删除：只去掉 reply 关系，格式不变
                     rid = None
                     logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Reply target missing, retry without reply_to.")
-                elif pm is not None and any(kw in err_str for kw in ("parse", "entity", "tag", "end of", "matched")):
+                elif pm is not None and any(kw in err_str for kw in ("parse", "entity", "tag", "end of", "matched", "inline url")):
                     # 排版/标签解析报错（如实体未闭合、标签不规范等）：只降级为纯文本，reply 关系不变
-                    text_to_send, pm = chunk, None
+                    text_to_send = html_to_plain_text(chunk) if is_html else chunk
+                    pm = None
                     logger.warning(f"[safe_send_message] TelegramBadRequest: {e}. Downgraded to plain text.")
                 else:
                     raise

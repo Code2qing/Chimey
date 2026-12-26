@@ -238,7 +238,7 @@ async def _reply_prompt_updated(
         t("adm.prompt.updated_msg", locale, chat_id=chat_id),
         is_html=True,
     )
-    chat, menu_text, llm_model, tts_enabled = await _get_chat_menu_bundle(
+    chat, menu_text, llm_model, tts_enabled, report_cfg = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client, locale=locale
     )
     if chat:
@@ -247,7 +247,11 @@ async def _reply_prompt_updated(
             reply_chat_id,
             menu_text,
             reply_markup=_build_chat_menu_keyboard(
-                chat, llm_model=llm_model, tts_enabled=tts_enabled, locale=locale
+                chat,
+                llm_model=llm_model,
+                tts_enabled=tts_enabled,
+                report_cfg=report_cfg,
+                locale=locale,
             ),
             is_html=True,
         )

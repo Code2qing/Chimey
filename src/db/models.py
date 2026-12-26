@@ -28,6 +28,7 @@ from src.db.mcp_oauth_models import (  # noqa: F401
     MCPOAuthPendingAuth,
     MCPOAuthToken,
 )
+from src.db.report_models import ChatReportConfig  # noqa: F401
 from src.db.search_constants import (
     BIGM_MESSAGES_INDEX_NAME,
     BIGM_USERS_INDEX_NAME,
