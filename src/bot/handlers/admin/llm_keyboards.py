@@ -5,7 +5,7 @@ import html
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
-from src.i18n import LOCALE_EN, t
+from src.i18n import t
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
 from src.services.global_config import get_global_config
 from src.services.llm import DEFAULT_LLM_PROTOCOL, get_llm_protocol_label
@@ -52,7 +52,8 @@ def _render_llmhub_text(
     llm_timeout_val = gcfg.llm_timeout if llm_timeout is None else llm_timeout
     unsupported = t("adm.llm.unsupported_off", locale)
 
-    base_text = t(
+    mem_tag = _format_model_tag(memory_m, t("adm.llm.follow_scorer", locale), locale=locale)
+    return t(
         "adm.llm.hub.body",
         locale,
         main_m=_format_model_tag(main_m, locale=locale),
@@ -68,12 +69,10 @@ def _render_llmhub_text(
         v_dim=gcfg.vision_max_dimension,
         v_q=gcfg.vision_jpeg_quality,
         v_to=f"{gcfg.vision_timeout:g}",
+        memory_m=mem_tag,
         prov_cnt=len(providers),
         model_cnt=total_models,
     )
-    mem_tag = _format_model_tag(memory_m, t("adm.llm.follow_scorer", locale), locale=locale)
-    sep = ": " if locale == LOCALE_EN else "："
-    return f"{base_text}\n- {html.escape(t('adm.llm.slot.memory', locale))}{sep}{mem_tag}"
 
 
 def _build_llmhub_keyboard(
@@ -319,17 +318,6 @@ def _render_chat_llm_binding_text(
     eff_main = html.escape((chat_cfg.main_reasoning_effort if chat_cfg else None) or default_off)
     eff_scorer = html.escape((chat_cfg.scorer_reasoning_effort if chat_cfg else None) or default_off)
 
-    base_body = t(
-        "adm.llm.chat.body",
-        locale,
-        title=html.escape(chat_title or t("common.unknown_group", locale)),
-        chat_id=chat_id,
-        main=main_str,
-        eff_main=eff_main,
-        scorer=scorer_str,
-        eff_scorer=eff_scorer,
-        vision=vision_str,
-    )
     memory_str = (
         t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_memory, locale=locale))
         if c_memory
@@ -339,8 +327,18 @@ def _render_chat_llm_binding_text(
             tag=_format_model_tag(g_memory, t("adm.llm.follow_scorer", locale), locale=locale),
         )
     )
-    sep = ": " if locale == LOCALE_EN else "："
-    return f"{base_body}\n- <b>{html.escape(t('adm.llm.slot.memory', locale))}</b>{sep}{memory_str}"
+    return t(
+        "adm.llm.chat.body",
+        locale,
+        title=html.escape(chat_title or t("common.unknown_group", locale)),
+        chat_id=chat_id,
+        main=main_str,
+        eff_main=eff_main,
+        scorer=scorer_str,
+        eff_scorer=eff_scorer,
+        vision=vision_str,
+        memory=memory_str,
+    )
 
 
 def _build_chat_llm_binding_keyboard(

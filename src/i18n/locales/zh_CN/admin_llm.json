@@ -35,7 +35,7 @@
   "adm.llm.unsupported_off": "不支持/关闭",
   "adm.llm.default_off": "默认/关闭",
 
-  "adm.llm.hub.body": "🌐 <b>模型与供应商管理</b>\n\n📌 <b>全局默认角色绑定</b>：\n- 主问答模型：{main_m}\n- 主模型思考档位：<code>{main_eff}</code>\n- 插话判断模型：{scorer_m}\n- 判断思考档位：<code>{scorer_eff}</code>\n- 对话调用超时：<code>{timeout}s</code>\n- 看图模型：{vision_m}\n- 看图缩放参数：边长 <code>{v_dim}px</code> ｜ JPEG <code>{v_q}</code> ｜ 超时 <code>{v_to}s</code>\n\n🏢 <b>已注册供应商</b>：<code>{prov_cnt}</code> 个 ｜ <b>模型总数</b>：<code>{model_cnt}</code> 个",
+  "adm.llm.hub.body": "🌐 <b>模型与供应商管理</b>\n\n📌 <b>全局默认角色绑定</b>：\n- 主问答模型：{main_m}\n- 主模型思考档位：<code>{main_eff}</code>\n- 插话判断模型：{scorer_m}\n- 判断思考档位：<code>{scorer_eff}</code>\n- 对话调用超时：<code>{timeout}s</code>\n- 看图模型：{vision_m}\n- 看图缩放参数：边长 <code>{v_dim}px</code> ｜ JPEG <code>{v_q}</code> ｜ 超时 <code>{v_to}s</code>\n- 记忆提炼模型（仅后台扫描）：{memory_m}\n\n🏢 <b>已注册供应商</b>：<code>{prov_cnt}</code> 个 ｜ <b>模型总数</b>：<code>{model_cnt}</code> 个",
   "adm.llm.btn.global_main": "🎯 全局主模型",
   "adm.llm.btn.main_eff": "🧠 主模型思考档位",
   "adm.llm.btn.global_scorer": "⚡ 全局插话判断模型",
@@ -88,7 +88,7 @@
 
   "adm.llm.chat.custom_prefix": "🎯 本群指定 {tag}",
   "adm.llm.chat.global_prefix": "🌐 跟随全局 ({tag})",
-  "adm.llm.chat.body": "🤖 <b>按群 LLM 角色配置</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>主问答模型</b>：{main}\n- <b>主模型思考档位</b>：<code>{eff_main}</code>\n- <b>插话判断模型</b>：{scorer}\n- <b>判断思考档位</b>：<code>{eff_scorer}</code>\n- <b>看图模型</b>：{vision}\n\n💡 点击下方按钮可直接从已注册的模型池中点选切换。",
+  "adm.llm.chat.body": "🤖 <b>按群 LLM 角色配置</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>主问答模型</b>：{main}\n- <b>主模型思考档位</b>：<code>{eff_main}</code>\n- <b>插话判断模型</b>：{scorer}\n- <b>判断思考档位</b>：<code>{eff_scorer}</code>\n- <b>看图模型</b>：{vision}\n- <b>记忆提炼模型</b>（仅后台扫描）：{memory}\n\n💡 点击下方按钮可直接从已注册的模型池中点选切换。",
   "adm.llm.chat.btn.pick_main": "🤖 选择主模型",
   "adm.llm.chat.btn.pick_scorer": "⚡ 选择插话判断模型",
   "adm.llm.chat.btn.pick_vision": "👁️ 选择看图模型",
