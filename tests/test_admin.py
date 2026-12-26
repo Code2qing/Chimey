@@ -242,6 +242,7 @@ async def test_cb_chat_menu_renders_summary(monkeypatch, fake_redis):
         "adm:promenu:-100456",
         "adm:flowmenu:-100456",
         "adm:ttsmenu:-100456",
+        "adm:umem:-100456",
         "adm:basic:-100456",
         "adm:groups",
     ]

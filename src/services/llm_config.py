@@ -20,6 +20,7 @@ from src.services.llm import (
 )
 from src.services.llm_types import (
     ResolvedLLMConfig,
+    ResolvedMemoryModelConfig,
     ResolvedScorerConfig,
     ResolvedVisionConfig,
     normalize_model_name,
@@ -198,6 +199,36 @@ def _resolve_scorer_slot(
     )
 
 
+def _resolve_memory_slot(
+    chat_row: ChatLLMConfig | None,
+    global_row: ChatLLMConfig | None,
+    *,
+    locale: str | None = None,
+) -> ResolvedMemoryModelConfig | None:
+    """解析后台记忆提炼模型配置：按群记忆模型 ➔ 全局记忆模型 ➔ None（交由 effective_memory 回退）。"""
+    chat_mem = getattr(chat_row, "memory_model", None) if chat_row else None
+    global_mem = getattr(global_row, "memory_model", None) if global_row else None
+    if chat_mem is not None:
+        m_obj = chat_mem
+        is_custom = True
+    elif global_mem is not None:
+        m_obj = global_mem
+        is_custom = False
+    else:
+        return None
+    clean_m, api_key, api_base, protocol, m_pricing = _extract_model_credentials(
+        m_obj, t("adm.llm.slot_label.memory", locale), locale=locale
+    )
+    return ResolvedMemoryModelConfig(
+        model=clean_m,
+        api_key=api_key,
+        api_base=api_base,
+        protocol=protocol,
+        is_custom=is_custom,
+        pricing=m_pricing,
+    )
+
+
 async def _fetch_chat_and_global_rows(
     session: AsyncSession, chat_id: int, repo: object
 ) -> tuple[ChatLLMConfig | None, ChatLLMConfig | None]:
@@ -273,6 +304,11 @@ async def resolve_chat_llm_config(
         chat_row,
         global_row,
         main_cfg=resolved,
+        locale=locale,
+    )
+    resolved.memory = _resolve_memory_slot(
+        chat_row,
+        global_row,
         locale=locale,
     )
     return resolved

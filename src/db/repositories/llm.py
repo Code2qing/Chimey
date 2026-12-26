@@ -21,6 +21,7 @@ def _binding_load_options():
         selectinload(ChatLLMConfig.main_model).selectinload(LLMModel.provider),
         selectinload(ChatLLMConfig.scorer_model).selectinload(LLMModel.provider),
         selectinload(ChatLLMConfig.vision_model).selectinload(LLMModel.provider),
+        selectinload(ChatLLMConfig.memory_model).selectinload(LLMModel.provider),
     )
 
 
@@ -203,6 +204,7 @@ class LLMRepository:
             "scorer_model_id",
             "scorer_reasoning_effort",
             "vision_model_id",
+            "memory_model_id",
         }
         filtered = {k: v for k, v in kwargs.items() if k in allowed}
         stmt = (

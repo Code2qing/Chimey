@@ -58,6 +58,23 @@ class ResolvedScorerConfig:
 
 
 @dataclass(slots=True)
+class ResolvedMemoryModelConfig:
+    """解析后的用户记忆提炼模型配置（可选独立槽位，缺省回退打分模型 → 主模型）。"""
+
+    model: str
+    api_key: str = ""
+    api_base: str | None = None
+    protocol: str = DEFAULT_LLM_PROTOCOL
+    reasoning_effort: str | None = None
+    is_custom: bool = False
+    pricing: ModelPricing = field(default_factory=ModelPricing)
+
+    def __post_init__(self) -> None:
+        self.protocol = normalize_llm_protocol(self.protocol)
+        self.model = _require_model_key(self.model, "记忆提炼")
+
+
+@dataclass(slots=True)
 class ResolvedLLMConfig:
     """解析后的群组完整 LLM 运行时配置。"""
 
@@ -71,6 +88,7 @@ class ResolvedLLMConfig:
     pricing: ModelPricing = field(default_factory=ModelPricing)
     vision: ResolvedVisionConfig | None = None
     scorer: ResolvedScorerConfig | None = None
+    memory: ResolvedMemoryModelConfig | None = None
 
     def __post_init__(self) -> None:
         self.protocol = normalize_llm_protocol(self.protocol)
@@ -89,4 +107,20 @@ class ResolvedLLMConfig:
             reasoning_effort=self.reasoning_effort,
             is_custom=False,
             pricing=self.pricing,
+        )
+
+    @property
+    def effective_memory(self) -> ResolvedMemoryModelConfig:
+        """获取生效的后台记忆提炼模型配置；未指定时依次回退打分模型 → 主模型。"""
+        if self.memory is not None:
+            return self.memory
+        scorer_cfg = self.effective_scorer
+        return ResolvedMemoryModelConfig(
+            model=scorer_cfg.model,
+            api_key=scorer_cfg.api_key,
+            api_base=scorer_cfg.api_base,
+            protocol=scorer_cfg.protocol,
+            reasoning_effort=scorer_cfg.reasoning_effort,
+            is_custom=False,
+            pricing=scorer_cfg.pricing,
         )

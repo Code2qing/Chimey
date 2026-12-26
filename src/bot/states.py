@@ -45,3 +45,11 @@ class AdminRetrievalWizardState(StatesGroup):
     """管理员 Embedding / Rerank 厂商快速接入向导的 FSM 输入状态"""
 
     waiting_credentials = State()
+
+
+class AdminUserMemoryInputState(StatesGroup):
+    """管理员用户与群记忆配置的 FSM 文本输入状态"""
+
+    waiting_max_items = State()
+    waiting_daily_limit = State()
+    waiting_group_memory_add = State()

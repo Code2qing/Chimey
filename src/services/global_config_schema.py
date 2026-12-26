@@ -107,6 +107,11 @@ class GlobalConfigSnapshot:
     redis_stream_retention_days: int = 3
     stream_pending_sweep_seconds: float = 60.0
     chunker_single_message_max_length: int = DEFAULT_CHUNKER_SINGLE_MESSAGE_MAX_LENGTH
+    # 用户记忆
+    user_memory_status_ttl_days: int = 30
+    user_memory_min_confidence: float = 0.75
+    user_memory_extract_batch_max_chars: int = 2500
+    user_memory_worker_interval_seconds: float = 60.0
 
 
 def _check_numeric_bounds(

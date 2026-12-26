@@ -1,4 +1,4 @@
-"""MCP 只读群聊检索工具注册（严格 5 个只读工具，不包含 web_search，不做跨群检索）。"""
+"""MCP 只读群聊检索工具注册（7 个只读工具，不包含 web_search 与任何写工具，不做跨群检索）。"""
 
 from __future__ import annotations
 
@@ -14,11 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.repositories import (
     ChatRepository,
+    GroupMemoryRepository,
     MessageRepository,
+    UserMemoryRepository,
     UserRepository,
 )
 from src.db.repositories import chat_repo as default_chat_repo
+from src.db.repositories import group_memory_repo as default_group_memory_repo
 from src.db.repositories import message_repo as default_message_repo
+from src.db.repositories import user_memory_repo as default_user_memory_repo
 from src.db.repositories import user_repo as default_user_repo
 from src.db.session import SessionFactory, async_session_factory
 from src.services.search import HybridSearchService
@@ -29,6 +33,8 @@ from src.services.tools.history import (
     exec_search_chat_history,
 )
 from src.services.tools.memory import exec_search_episodic_memory_uow
+from src.services.user_memory.constants import mode_is_enabled
+from src.services.user_memory.service import UserMemoryService
 from src.utils.timezone import (
     format_datetime_for_chat,
     get_safe_zone_info,
@@ -57,6 +63,8 @@ class MCPToolContext:
     message_repo: MessageRepository = default_message_repo
     user_repo: UserRepository = default_user_repo
     search_service: HybridSearchService = default_search_service
+    user_memory_repo: UserMemoryRepository = default_user_memory_repo
+    group_memory_repo: GroupMemoryRepository = default_group_memory_repo
 
 
 def _ensure_chat_allowed(ctx: MCPToolContext, chat_id: int) -> None:
@@ -371,10 +379,88 @@ def _register_search_episodic_memory(server: MCPServer, ctx: MCPToolContext) -> 
         }
 
 
+def _register_get_user_memory(server: MCPServer, ctx: MCPToolContext) -> None:
+    @server.tool(
+        name="get_user_memory",
+        description=(
+            "Read stored per-user profile facts, preferences, and active status memories in a specific group. "
+            "Respects per-user privacy opt-out settings. Provide user_id or speaker_name."
+        ),
+        annotations=_READ_ONLY_ANNOTATIONS,
+    )
+    async def get_user_memory(
+        chat_id: Annotated[int, Field(description="Target group chat_id", ge=_INT64_MIN, le=_INT64_MAX)],
+        user_id: Annotated[
+            int | None,
+            Field(description="Optional immutable Telegram user_id", ge=_INT64_MIN, le=_INT64_MAX),
+        ] = None,
+        speaker_name: Annotated[
+            str | None,
+            Field(description="Optional speaker display name or username (used when user_id is omitted)"),
+        ] = None,
+    ) -> dict[str, Any]:
+        if user_id is None and not (speaker_name and speaker_name.strip()):
+            raise ToolError("Provide either user_id or speaker_name.")
+        _ensure_chat_allowed(ctx, chat_id)
+        svc = UserMemoryService(
+            um_repo=ctx.user_memory_repo,
+            gm_repo=ctx.group_memory_repo,
+            m_repo=ctx.message_repo,
+            u_repo=ctx.user_repo,
+        )
+        async with ctx.session_factory() as session:
+            resolved_id, title, timezone_str = await _resolve_chat_in_session(ctx, session, chat_id)
+            chat_obj = await ctx.chat_repo.get_chat(session, resolved_id)
+            raw_mode = getattr(chat_obj, "user_memory_mode", None) if chat_obj is not None else None
+            if isinstance(raw_mode, str) and not mode_is_enabled(raw_mode):
+                return {
+                    "chat_id": resolved_id,
+                    "chat_title": title,
+                    "timezone": timezone_str,
+                    "users": [],
+                    "note": "User memory is disabled for this group.",
+                }
+            result = await svc.get_user_memories_for_read(
+                session, chat_id=resolved_id, user_id=user_id, speaker_name=speaker_name
+            )
+        return {"chat_id": resolved_id, "chat_title": title, "timezone": timezone_str, **result}
+
+
+def _register_get_group_memory(server: MCPServer, ctx: MCPToolContext) -> None:
+    @server.tool(
+        name="get_group_memory",
+        description="Read shared group-level lore, rules, and project context entries maintained for a specific group.",
+        annotations=_READ_ONLY_ANNOTATIONS,
+    )
+    async def get_group_memory(
+        chat_id: Annotated[int, Field(description="Target group chat_id", ge=_INT64_MIN, le=_INT64_MAX)],
+        limit: Annotated[
+            int, Field(description="Maximum entries to return (1–50, default 30)", ge=1, le=50)
+        ] = 30,
+    ) -> dict[str, Any]:
+        _ensure_chat_allowed(ctx, chat_id)
+        async with ctx.session_factory() as session:
+            resolved_id, title, timezone_str = await _resolve_chat_in_session(ctx, session, chat_id)
+            rows = await ctx.group_memory_repo.list_active(session, resolved_id, limit=limit)
+        items = [
+            {"memory_id": int(r.id), "category": r.category, "content": r.content}
+            for r in rows
+        ]
+        return {
+            "chat_id": resolved_id,
+            "chat_title": title,
+            "timezone": timezone_str,
+            "total": len(items),
+            "memories": items,
+        }
+
+
 def register_chat_tools(server: MCPServer, ctx: MCPToolContext) -> None:
-    """向 MCPServer 注册全部 5 个只读群聊查询工具。"""
+    """向 MCPServer 注册全部 7 个只读群聊与记忆查询工具。"""
     _register_list_chats(server, ctx)
     _register_search_chat_history(server, ctx)
     _register_get_message_context(server, ctx)
     _register_count_messages_or_events(server, ctx)
     _register_search_episodic_memory(server, ctx)
+    _register_get_user_memory(server, ctx)
+    _register_get_group_memory(server, ctx)

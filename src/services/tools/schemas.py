@@ -1,6 +1,11 @@
 from typing import Any
 
 from src.services.global_config import get_global_config
+from src.services.tools.user_memory import (
+    DELETE_USER_MEMORY_TOOL_SCHEMA,
+    GET_USER_MEMORY_TOOL_SCHEMA,
+    SAVE_USER_MEMORY_TOOL_SCHEMA,
+)
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -208,7 +213,12 @@ WEB_SEARCH_TOOL_SCHEMA: dict[str, Any] = {
 }
 
 
-def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, Any]]:
+def get_tools_schema(
+    enable_web_search: bool | None = None,
+    *,
+    enable_user_memory_read: bool = False,
+    enable_user_memory_write: bool = False,
+) -> list[dict[str, Any]]:
     """根据配置或入参动态获取工具清单"""
     is_search_enabled = (
         get_global_config().web_search_enabled
@@ -218,4 +228,9 @@ def get_tools_schema(enable_web_search: bool | None = None) -> list[dict[str, An
     tools = list(TOOLS_SCHEMA)
     if is_search_enabled:
         tools.append(WEB_SEARCH_TOOL_SCHEMA)
+    if enable_user_memory_read:
+        tools.append(GET_USER_MEMORY_TOOL_SCHEMA)
+    if enable_user_memory_write:
+        tools.append(SAVE_USER_MEMORY_TOOL_SCHEMA)
+        tools.append(DELETE_USER_MEMORY_TOOL_SCHEMA)
     return tools

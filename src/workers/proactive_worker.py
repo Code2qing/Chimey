@@ -48,6 +48,7 @@ from src.services.proactive.scorer import proactive_scorer
 from src.services.proactive.state import ProactiveStateManager
 from src.services.tts.config import resolve_chat_tts_config
 from src.services.tts.types import ResolvedTTSConfig
+from src.services.user_memory.service import user_memory_service
 from src.utils import format_duration
 from src.utils.timezone import format_datetime_for_chat
 from src.workers.proactive_prompts import (
@@ -236,6 +237,16 @@ class ProactiveWorker:
                 raw_lang = getattr(chat_rec, "language", None)
                 cfg.language = raw_lang.strip() if isinstance(raw_lang, str) and raw_lang.strip() else None
                 tts_cfg = await resolve_chat_tts_config(session, parsed.chat_id, chat_record=chat_rec)
+                cfg.user_memory_block, cfg.group_memory_block = (
+                    await user_memory_service.load_proactive_memory_blocks_in_session(
+                        session,
+                        chat_record=chat_rec,
+                        chat_id=parsed.chat_id,
+                        target_user_id=parsed.user_id,
+                        target_speaker=parsed.speaker,
+                        timezone_str=cfg.timezone_str,
+                    )
+                )
                 return recent_context, llm_cfg, tts_cfg
         if stale_reason is not None:
             await invalidate_chat_proactive_config(self.redis_client, parsed.chat_id)
@@ -357,6 +368,10 @@ class ProactiveWorker:
             if cfg.agent_max_iterations is not None:
                 chat_kwargs["max_iterations"] = cfg.agent_max_iterations
             chat_kwargs["chat_language"] = resolve_chat_locale(cfg.language)
+            if cfg.group_memory_block:
+                chat_kwargs["group_memory_block"] = cfg.group_memory_block
+            if cfg.user_memory_block:
+                chat_kwargs["user_memory_block"] = cfg.user_memory_block
             reply_content = await agent_service.chat(**chat_kwargs)
         except Exception as exc:
             await self._handle_generation_error(exc, parsed, decision_type)

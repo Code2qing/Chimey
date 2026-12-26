@@ -8,7 +8,9 @@ from src.db.repositories import (
 from src.db.repositories import (
     user_repo as default_user_repo,
 )
+from src.db.repositories.chunk_hydration import fetch_messages_for_chunks, hydrate_chunks_content
 from src.db.session import SessionFactory
+from src.services.global_config import get_global_config
 from src.services.search import HybridSearchService
 from src.services.search import hybrid_search_service as default_search_service
 from src.utils.timezone import format_datetime_for_chat, parse_iso_with_chat_timezone
@@ -112,8 +114,11 @@ async def exec_search_episodic_memory_uow(
     timezone_str: str = "Asia/Shanghai",
     search_service: HybridSearchService = default_search_service,
     user_repo: UserRepository = default_user_repo,
+    *,
+    include_user_id: bool = False,
+    observed_ids_sink: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """三段式长期记忆检索：Embedding HTTP -> 短只读 DB 会话 -> Rerank HTTP"""
+    """三段式长期记忆检索：Embedding HTTP -> 短只读 DB 会话 -> Rerank HTTP（按需补齐 user_id 与真实消息 ID）"""
     if not query.strip():
         return []
     st_dt = parse_iso_with_chat_timezone(start_time, timezone_str) if start_time else None
@@ -152,4 +157,33 @@ async def exec_search_episodic_memory_uow(
         candidates=candidates,
         final_limit=actual_limit,
     )
+    if (include_user_id or observed_ids_sink is not None) and chunks:
+        chunks_with_ranges = [
+            c
+            for c in chunks
+            if c.get("start_message_id") is not None and c.get("end_message_id") is not None
+        ]
+        if chunks_with_ranges:
+            async with session_factory() as session:
+                if observed_ids_sink is not None:
+                    msgs_by_chunk = await fetch_messages_for_chunks(
+                        session, chunks_with_ranges, include_users=False
+                    )
+                    for msg_list in msgs_by_chunk.values():
+                        for m in msg_list:
+                            mid = m.get("message_id")
+                            if isinstance(mid, int):
+                                observed_ids_sink.add(mid)
+                if include_user_id:
+                    uid_content = await hydrate_chunks_content(
+                        session,
+                        chunks_with_ranges,
+                        timezone_str=timezone_str,
+                        max_single_message_length=get_global_config().chunker_single_message_max_length,
+                        include_user_id=True,
+                    )
+                    chunks = [
+                        {**c, "content": uid_content[c["id"]]} if c.get("id") in uid_content else c
+                        for c in chunks
+                    ]
     return _format_episodic_chunks(chunks, timezone_str)

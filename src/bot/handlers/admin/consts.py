@@ -77,6 +77,7 @@ LLM_SLOT_LABELS: dict[str, str] = {
     "main": "主问答模型",
     "scorer": "插话判断模型",
     "vision": "看图模型",
+    "memory": "记忆提炼模型",
 }
 
 # 供应商与模型管理面板的文本输入提示：键名 -> (显示名, 输入提示)

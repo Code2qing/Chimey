@@ -67,6 +67,8 @@ class PreparedChatConfig:
     chat_bot_id: int | None
     agent_max_iterations: int | None = None
     language: str | None = None
+    user_memory_block: str | None = None
+    group_memory_block: str | None = None
 
 
 def parse_task_meta(task: dict[str, Any]) -> ProactiveTaskMeta:

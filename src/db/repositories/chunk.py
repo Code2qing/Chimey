@@ -294,3 +294,27 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
         stmt = select(func.count(DialogueChunk.id)).where(DialogueChunk.chat_id == chat_id)
         res = await session.execute(stmt)
         return res.scalar() or 0
+
+    async def get_chunks_after_id(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        after_chunk_id: int,
+        *,
+        limit: int = 3,
+    ) -> list[DialogueChunk]:
+        """按分块 ID 升序拉取某群尚未做后台记忆提炼的新增分块。"""
+        stmt = (
+            select(DialogueChunk)
+            .where(DialogueChunk.chat_id == chat_id, DialogueChunk.id > after_chunk_id)
+            .order_by(DialogueChunk.id.asc())
+            .limit(max(1, int(limit)))
+        )
+        return list((await session.execute(stmt)).scalars().all())
+
+    async def get_latest_chunk_id(self, session: AsyncSession, chat_id: int) -> int:
+        """获取某群当前最大的分块 ID（无分块时返回 0），用于首次初始化后台提炼游标防历史雪崩。"""
+        stmt = select(func.coalesce(func.max(DialogueChunk.id), 0)).where(
+            DialogueChunk.chat_id == chat_id
+        )
+        return int((await session.execute(stmt)).scalar() or 0)

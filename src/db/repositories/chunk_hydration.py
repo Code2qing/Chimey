@@ -29,6 +29,8 @@ _HYDRATE_WITH_USERS_SQL = text(
         m.message_id,
         m.reply_to_message_id,
         m.user_id,
+        m.is_bot,
+        m.is_self,
         m.full_name,
         m.username,
         u.current_full_name,
@@ -46,6 +48,8 @@ _HYDRATE_WITH_USERS_SQL = text(
             msg.message_id,
             msg.reply_to_message_id,
             msg.user_id,
+            msg.is_bot,
+            msg.is_self,
             msg.full_name,
             msg.username,
             msg.text,
@@ -157,6 +161,8 @@ async def _fetch_messages_by_ranges(
                 "message_id": row.message_id,
                 "reply_to_message_id": row.reply_to_message_id,
                 "user_id": row.user_id,
+                "is_bot": bool(getattr(row, "is_bot", False)),
+                "is_self": bool(getattr(row, "is_self", False)),
                 "full_name": row.full_name,
                 "username": row.username,
                 "current_full_name": getattr(row, "current_full_name", None)
@@ -209,6 +215,7 @@ async def hydrate_chunks_content(
     timezone_str: str | None = None,
     max_single_message_length: int = DEFAULT_SINGLE_MESSAGE_MAX_LENGTH,
     max_messages_per_chunk: int = MAX_MESSAGES_PER_CHUNK,
+    include_user_id: bool = False,
 ) -> dict[int, str]:
     """批量回查 messages + users 并按统一规范拼装各分块的可读对话文本。"""
     ranges = _dedup_chunk_ranges(chunks)
@@ -244,6 +251,7 @@ async def hydrate_chunks_content(
             msgs,
             timezone_str=resolved_tz,
             max_single_message_length=max_single_message_length,
+            include_user_id=include_user_id,
         )
         if content:
             hydrated[cid] = content

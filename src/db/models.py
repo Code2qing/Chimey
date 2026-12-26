@@ -35,6 +35,12 @@ from src.db.search_constants import (
     BM25_TEXT_CONFIG,
 )
 from src.db.tts_models import ChatTTSConfig, TTSProvider, TTSVoice  # noqa: F401
+from src.db.user_memory_models import (  # noqa: F401
+    ChatMemoryCursor,
+    GroupMemory,
+    UserMemory,
+    UserMemorySetting,
+)
 
 
 class User(Base):
@@ -154,6 +160,16 @@ class Chat(Base):
     proactive_negative_feedback_count: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False
     )
+    # 用户语义记忆配置（默认关闭，按群开启 explicit_only / interactive / auto_background）
+    user_memory_mode: Mapped[str] = mapped_column(
+        String(20), default="off", server_default="off", nullable=False
+    )
+    user_memory_max_items: Mapped[int] = mapped_column(
+        Integer, default=30, server_default="30", nullable=False
+    )
+    user_memory_daily_extract_limit: Mapped[int] = mapped_column(
+        Integer, default=20, server_default="20", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -193,6 +209,18 @@ class Chat(Base):
         CheckConstraint(
             "proactive_banter_delay_seconds >= 0",
             name="ck_chats_proactive_banter_delay_non_neg",
+        ),
+        CheckConstraint(
+            "user_memory_mode IN ('off', 'explicit_only', 'interactive', 'auto_background')",
+            name="ck_chats_user_memory_mode",
+        ),
+        CheckConstraint(
+            "user_memory_max_items >= 5 AND user_memory_max_items <= 60",
+            name="ck_chats_user_memory_max_items_range",
+        ),
+        CheckConstraint(
+            "user_memory_daily_extract_limit >= 0",
+            name="ck_chats_user_memory_daily_extract_non_neg",
         ),
     )
 
@@ -277,6 +305,9 @@ class ChatLLMConfig(Base):
     vision_model_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
     )
+    memory_model_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("llm_models.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -285,6 +316,7 @@ class ChatLLMConfig(Base):
     main_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[main_model_id])
     scorer_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[scorer_model_id])
     vision_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[vision_model_id])
+    memory_model: Mapped["LLMModel | None"] = relationship(foreign_keys=[memory_model_id])
 
 
 class LLMUsageLog(Base):

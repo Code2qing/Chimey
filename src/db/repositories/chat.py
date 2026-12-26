@@ -446,3 +446,32 @@ class ChatRepository(BaseRepository[Chat]):
         )
         res = await session.execute(stmt)
         return list(res.scalars().all())
+
+    async def update_user_memory_config(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        *,
+        title: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """更新单群用户记忆模式、每人条数上限或每日后台提炼批次上限。"""
+        allowed = {
+            "user_memory_mode",
+            "user_memory_max_items",
+            "user_memory_daily_extract_limit",
+        }
+        filtered = {k: v for k, v in kwargs.items() if k in allowed}
+        if not filtered:
+            return
+        await self.upsert_chat(session, chat_id=chat_id, title=title, **filtered)
+
+    async def list_auto_background_memory_chats(self, session: AsyncSession) -> list[Chat]:
+        """查询所有已激活且开启 auto_background 后台记忆提炼的群组。"""
+        stmt = (
+            select(Chat)
+            .where(Chat.is_active.is_(True), Chat.user_memory_mode == "auto_background")
+            .order_by(Chat.chat_id.asc())
+        )
+        res = await session.execute(stmt)
+        return list(res.scalars().all())

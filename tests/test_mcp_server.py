@@ -289,6 +289,8 @@ def test_mcp_exposes_strictly_five_readonly_tools_without_web_search():
             "get_message_context",
             "count_messages_or_events",
             "search_episodic_memory",
+            "get_user_memory",
+            "get_group_memory",
         }
         assert "web_search" not in names
 

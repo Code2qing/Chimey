@@ -55,6 +55,8 @@ from src.services.agent import agent_service
 from src.services.agent_types import extract_partial_usage_records
 from src.services.global_config import get_global_config
 from src.services.llm import LLMAuthError
+from src.services.user_memory.constants import mode_is_enabled
+from src.services.user_memory.service import TurnMemoryContext
 
 logger = logging.getLogger("chimey.chat")
 
@@ -264,6 +266,26 @@ async def _run_agent_chat_turn(
             chat_kwargs["max_iterations"] = ctx.max_iterations
         if ctx.locale:
             chat_kwargs["chat_language"] = ctx.locale
+        sender_uid = getattr(sender, "id", None) if sender else None
+        valid_sender_uid = (
+            sender_uid if isinstance(sender_uid, int) and not isinstance(sender_uid, bool) else None
+        )
+        if ctx.group_memory_block:
+            chat_kwargs["group_memory_block"] = ctx.group_memory_block
+        if ctx.user_memory_block:
+            chat_kwargs["user_memory_block"] = ctx.user_memory_block
+        if mode_is_enabled(ctx.user_memory_mode):
+            if valid_sender_uid is not None:
+                chat_kwargs["sender_user_id"] = valid_sender_uid
+            chat_kwargs["turn_memory_context"] = TurnMemoryContext(
+                chat_id=message.chat.id,
+                chat_memory_mode=ctx.user_memory_mode,
+                max_items=ctx.user_memory_max_items,
+                sender_user_id=valid_sender_uid,
+                current_message_id=message.message_id,
+                current_message_time=getattr(message, "date", None),
+                allow_write=True,
+            )
         return await agent_service.chat(**chat_kwargs)
     except Exception as exc:
         await _handle_agent_turn_exception(
@@ -336,6 +358,24 @@ async def _invoke_and_reply_agent(
 ) -> None:
     """短读加载上下文后启动 typing 并完成 Agent 调用、记账与回复发送。"""
     quoted_message_id = quoted_message_info["message_id"] if quoted_message_info else None
+    sender = message.from_user
+    s_uid = getattr(sender, "id", None) if sender else None
+    sender_info = (
+        (s_uid, sender.full_name or sender.username or "Unknown")
+        if isinstance(s_uid, int) and not isinstance(s_uid, bool)
+        else None
+    )
+    r_user = getattr(getattr(message, "reply_to_message", None), "from_user", None)
+    q_uid = getattr(r_user, "id", None) if r_user else None
+    q_is_bot = bool(getattr(r_user, "is_bot", False)) if r_user else False
+    quoted_info = (
+        (q_uid, str(quoted_message_info.get("speaker") or "Member"))
+        if quoted_message_info
+        and isinstance(q_uid, int)
+        and not isinstance(q_uid, bool)
+        and not q_is_bot
+        else None
+    )
     ctx, err_text = await load_chat_agent_context(
         session_factory,
         c_repo,
@@ -344,6 +384,8 @@ async def _invoke_and_reply_agent(
         quoted_message_id,
         bot_info.id,
         client_language_code=extract_telegram_language_code(message),
+        sender_info=sender_info,
+        quoted_info=quoted_info,
     )
     if ctx is None:
         if err_text:

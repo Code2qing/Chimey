@@ -3,6 +3,11 @@
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from src.services.user_memory.config_specs import (
+    build_user_memory_category,
+    build_user_memory_specs,
+)
+
 ValueType = Literal[
     "str", "optional_str", "multiline_str", "url", "optional_url",
     "optional_regex", "int", "optional_int", "float", "bool", "choice",
@@ -111,6 +116,7 @@ GLOBAL_CONFIG_CATEGORIES: dict[str, ConfigCategoryMeta] = {
         short_label="🔧 流水线运维",
         description="进阶运维参数（一般保持默认即可）",
     ),
+    "user_memory": build_user_memory_category(ConfigCategoryMeta),
 }
 
 _SPEC_LIST: tuple[ConfigSpec, ...] = (
@@ -516,6 +522,7 @@ _SPEC_LIST: tuple[ConfigSpec, ...] = (
         max_val=10000,
         hint="请输入会话分块中单条消息写入 search_text 及动态拼装分块正文时的截断上限字数（50 ~ 10000 整数，默认 500）",
     ),
+    *build_user_memory_specs(ConfigSpec),
 )
 
 GLOBAL_CONFIG_SPECS: dict[str, ConfigSpec] = {spec.key: spec for spec in _SPEC_LIST}
