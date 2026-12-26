@@ -121,7 +121,9 @@ async def test_chunk_repository_participant_filtering():
         participant_user_id=987654321,
     )
 
-    mock_session.execute.assert_called_once()
-    stmt = mock_session.execute.call_args[0][0]
+    assert mock_session.execute.await_count == 2
+    set_sql = str(mock_session.execute.call_args_list[0][0][0])
+    assert "SET LOCAL hnsw.iterative_scan = relaxed_order" in set_sql
+    stmt = mock_session.execute.call_args_list[1][0][0]
     # compiled query contains participant_user_ids
     assert "participant_user_ids" in str(stmt)

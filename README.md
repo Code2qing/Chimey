@@ -135,7 +135,7 @@ Requires **PostgreSQL 17+ (18 recommended)** with these extensions and **Redis 7
 
 | Extension | Source / License | Purpose | Notes |
 | :--- | :--- | :--- | :--- |
-| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL License) | HNSW semantic vector search on `dialogue_chunks` | ≥ 0.7 (HNSW) |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL License) | HNSW semantic vector search on `dialogue_chunks` | ≥ 0.8 (HNSW + `hnsw.iterative_scan`) |
 | **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch) (PostgreSQL License) | BM25 full-text ranking on `dialogue_chunks` | **Must set `shared_preload_libraries = 'pg_textsearch'` in `postgresql.conf` and restart** |
 | **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm) (PostgreSQL License) | Case-insensitive & 1–2 char CJK substring acceleration on `messages` | `v1.2+` for PG 18 |
 | **`btree_gin`** | PostgreSQL built-in `contrib` | Composite GIN index combining `chat_id` and `pg_bigm` | Bundled with PG |

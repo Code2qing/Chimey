@@ -65,7 +65,7 @@ async def test_search_first_stage_and_rerank():
     hydrate_res = MagicMock()
     hydrate_res.fetchall.return_value = hydrate_rows
 
-    mock_session.execute.side_effect = [vec_res, bm25_res, hydrate_res]
+    mock_session.execute.side_effect = [MagicMock(), vec_res, bm25_res, hydrate_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)
@@ -144,7 +144,7 @@ async def test_search_rerank_degradation():
     hydrate_res = MagicMock()
     hydrate_res.fetchall.return_value = [hydrate_row]
 
-    mock_session.execute.side_effect = [vec_res, bm25_res, hydrate_res]
+    mock_session.execute.side_effect = [MagicMock(), vec_res, bm25_res, hydrate_res]
 
     mock_embedding = AsyncMock()
     mock_embedding.get_embedding = AsyncMock(return_value=[0.1] * 1024)

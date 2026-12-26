@@ -141,7 +141,7 @@ docker compose -f docker-compose.example.yml up -d
 
 | 扩展名 | 来源 / 协议 | 用途 | 备注 |
 | :--- | :--- | :--- | :--- |
-| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.7（支持 HNSW） |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.8（支持 HNSW 与 `hnsw.iterative_scan`） |
 | **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch)（PostgreSQL License） | `dialogue_chunks` BM25 全文相关性排序（配合本地 `jieba` 分词） | **必须在 `postgresql.conf` 配置 `shared_preload_libraries = 'pg_textsearch'` 并重启生效**；需 PG 17/18/19 |
 | **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm)（PostgreSQL License） | `messages` 表 `(chat_id, lower(text))` 1~2 字中文与大小写不敏感子串加速 | 需 `v1.2` 及以上以支持 PG 18 |
 | **`btree_gin`** | PostgreSQL 内置 `contrib` | 支持标量 `chat_id` 与 `pg_bigm` 联合建立复合 GIN 索引 | 标准 PG 发行版自带 |

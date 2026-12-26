@@ -72,6 +72,9 @@ def _extract_safe_int_scalar(result: Any) -> int:
     return int(val or 0)
 
 
+_SET_HNSW_ITERATIVE_SCAN_SQL = text("SET LOCAL hnsw.iterative_scan = relaxed_order;")
+
+
 class DialogueChunkRepository(BaseRepository[DialogueChunk]):
     """长期会话分块仓储"""
 
@@ -158,6 +161,8 @@ class DialogueChunkRepository(BaseRepository[DialogueChunk]):
             stmt = stmt.where(DialogueChunk.start_time <= end_time)
 
         stmt = stmt.order_by(DialogueChunk.embedding.cosine_distance(query_vector)).limit(limit)
+        # 启用 pgvector 0.8+ 迭代扫描，避免多群共享 HNSW 索引时按 chat_id/发言人/时间后过滤导致召回掉零
+        await session.execute(_SET_HNSW_ITERATIVE_SCAN_SQL)
         res = await session.execute(stmt)
         return list(res.fetchall())
 
