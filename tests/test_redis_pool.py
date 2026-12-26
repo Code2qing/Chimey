@@ -79,9 +79,17 @@ def _detach_global_routers():
     from src.bot.handlers.chat import chat_router
     from src.bot.handlers.group_memory import group_memory_router
     from src.bot.handlers.persona import persona_router
+    from src.bot.handlers.report import report_router
     from src.bot.handlers.user_memory import user_memory_router
 
-    routers = (admin_router, persona_router, user_memory_router, group_memory_router, chat_router)
+    routers = (
+        admin_router,
+        persona_router,
+        user_memory_router,
+        group_memory_router,
+        report_router,
+        chat_router,
+    )
 
     def _detach():
         for r in routers:

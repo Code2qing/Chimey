@@ -24,6 +24,7 @@ from src.workers.chunker_worker import ChunkerWorker
 from src.workers.embedding_worker import EmbeddingWorker
 from src.workers.ingestion_worker import StreamIngestionWorker
 from src.workers.proactive_worker import ProactiveWorker
+from src.workers.report_worker import ReportWorker
 from src.workers.user_memory_worker import UserMemoryWorker
 
 if TYPE_CHECKING:
@@ -96,9 +97,21 @@ async def _start_background_services(
         redis_client=redis_client,
     )
     user_memory_worker = UserMemoryWorker(session_factory=async_session_factory)
+    report_worker = ReportWorker(
+        bot_manager=bot_manager,
+        session_factory=async_session_factory,
+        redis_client=redis_client,
+    )
 
     workers.extend(
-        [ingestion_worker, chunker_worker, embedding_worker, proactive_worker, user_memory_worker]
+        [
+            ingestion_worker,
+            chunker_worker,
+            embedding_worker,
+            proactive_worker,
+            user_memory_worker,
+            report_worker,
+        ]
     )
     tasks.extend(
         [
@@ -107,10 +120,11 @@ async def _start_background_services(
             asyncio.create_task(embedding_worker.run()),
             asyncio.create_task(proactive_worker.start()),
             asyncio.create_task(user_memory_worker.run()),
+            asyncio.create_task(report_worker.run()),
         ]
     )
     logger.info(
-        "All background workers started (Ingestion / Chunker / Embedding / Proactive / UserMemory)."
+        "All background workers started (Ingestion / Chunker / Embedding / Proactive / UserMemory / Report)."
     )
 
     userbot_listener = None

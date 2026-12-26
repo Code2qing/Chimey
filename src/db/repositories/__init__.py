@@ -5,6 +5,7 @@ from src.db.repositories.group_memory import GroupMemoryRepository, group_memory
 from src.db.repositories.llm import LLMRepository, llm_repo
 from src.db.repositories.message import MessageRepository
 from src.db.repositories.persona import PersonaPresetRepository, persona_repo
+from src.db.repositories.report import ReportRepository, report_repo
 from src.db.repositories.system_config import SystemConfigRepository, system_config_repo
 from src.db.repositories.tts import TTSRepository, tts_repo
 from src.db.repositories.user import UserRepository
@@ -24,6 +25,7 @@ __all__ = [
     "LLMRepository",
     "MessageRepository",
     "PersonaPresetRepository",
+    "ReportRepository",
     "SystemConfigRepository",
     "TTSRepository",
     "UserMemoryRepository",
@@ -34,6 +36,7 @@ __all__ = [
     "llm_repo",
     "message_repo",
     "persona_repo",
+    "report_repo",
     "system_config_repo",
     "tts_repo",
     "user_memory_repo",

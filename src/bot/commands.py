@@ -40,6 +40,7 @@ def build_group_commands(locale: str = LOCALE_ZH_CN) -> list[BotCommand]:
         BotCommand(command="persona", description=t("cmd.group.persona", locale)),
         BotCommand(command="memory", description=t("cmd.group.memory", locale)),
         BotCommand(command="groupmemory", description=t("cmd.group.groupmemory", locale)),
+        BotCommand(command="report", description=t("cmd.group.report", locale)),
     ]
 
 

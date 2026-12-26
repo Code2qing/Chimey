@@ -53,3 +53,9 @@ class AdminUserMemoryInputState(StatesGroup):
     waiting_max_items = State()
     waiting_daily_limit = State()
     waiting_group_memory_add = State()
+
+
+class AdminReportInputState(StatesGroup):
+    """管理员群聊定期报告配置的 FSM 文本输入状态"""
+
+    waiting_min_messages = State()

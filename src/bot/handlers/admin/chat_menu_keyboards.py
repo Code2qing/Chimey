@@ -10,9 +10,10 @@ from src.bot.utils.throttler import (
     DEFAULT_DAILY_LIMIT,
     DEFAULT_MAX_CONCURRENCY,
 )
-from src.db.models import ChatLLMConfig, ChatTTSConfig
+from src.db.models import ChatLLMConfig, ChatReportConfig, ChatTTSConfig
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
+from src.db.repositories.report import report_repo as default_report_repo
 from src.db.repositories.tts import tts_repo as default_tts_repo
 from src.db.session import SessionFactory
 from src.i18n import resolve_admin_locale, t
@@ -29,6 +30,7 @@ from .group_keyboards import (
     _format_chat_lang_display,
     _render_basic_settings_text,
 )
+from .report_keyboards import format_report_summary_short
 from .user_memory_keyboards import get_memory_mode_label
 from .utils import _edit_panel
 
@@ -127,11 +129,11 @@ async def _get_chat_menu_bundle(
     *,
     locale: str | None = None,
 ) -> tuple:
-    """组装群组设置面板所需数据，返回 (chat, 面板文本, 按群主模型名称, tts_enabled)。"""
+    """组装群组设置面板所需数据，返回 (chat, 面板文本, 按群主模型名称, tts_enabled, report_cfg)。"""
     async with session_factory() as session:
         chat = chat or await repo.get_chat(session, chat_id)
         if not chat:
-            return None, None, None, False
+            return None, None, None, False, None
         mem_stats = await repo.get_chat_message_counts(session, chat_id, prefer_estimate=True)
         llm_cfg = await repo.get_llm_config(session, chat_id)
         llm_model = (
@@ -141,6 +143,8 @@ async def _get_chat_menu_bundle(
         )
         raw_tts_cfg = await default_tts_repo.get_chat_config(session, chat_id)
         tts_enabled = bool(isinstance(raw_tts_cfg, ChatTTSConfig) and raw_tts_cfg.enabled)
+        raw_rpt_cfg = await default_report_repo.get_config(session, chat_id)
+        report_cfg = raw_rpt_cfg if isinstance(raw_rpt_cfg, ChatReportConfig) else None
     try:
         from . import keyboards as _kb
 
@@ -158,7 +162,7 @@ async def _get_chat_menu_bundle(
         tts_enabled=tts_enabled,
         locale=locale,
     )
-    return chat, text, llm_model, tts_enabled
+    return chat, text, llm_model, tts_enabled, report_cfg
 
 
 def _build_chat_menu_keyboard(
@@ -166,9 +170,10 @@ def _build_chat_menu_keyboard(
     llm_model: str | None = None,
     tts_enabled: bool = False,
     *,
+    report_cfg: ChatReportConfig | None = None,
     locale: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """构建精简后的群组设置首页键盘（5 行、8 按钮，低频项下沉至二级子面板）。"""
+    """构建精简后的群组设置首页键盘（6 行、11 按钮，低频项下沉至二级子面板）。"""
     cid = chat.chat_id
     active_btn = (
         t("adm.chat.btn.active_on", locale)
@@ -202,6 +207,7 @@ def _build_chat_menu_keyboard(
     mem_short = get_memory_mode_label(
         getattr(chat, "user_memory_mode", None), locale, short=True
     )
+    rpt_short = format_report_summary_short(report_cfg, locale)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -227,7 +233,13 @@ def _build_chat_menu_keyboard(
                 ),
             ],
             [
+                InlineKeyboardButton(
+                    text=t("adm.chat.btn.report", locale, status=rpt_short),
+                    callback_data=f"adm:rpt:{cid}",
+                ),
                 InlineKeyboardButton(text=t("adm.chat.btn.basic", locale), callback_data=f"adm:basic:{cid}"),
+            ],
+            [
                 InlineKeyboardButton(text=t("adm.btn.back_groups", locale), callback_data="adm:groups"),
             ],
         ]
@@ -245,7 +257,7 @@ async def _refresh_chat_menu(
 ) -> bool:
     """操作完成后原地刷新群组设置面板；群组不存在时已弹窗提示并返回 False。"""
     eff_locale = locale or resolve_admin_locale(callback)
-    chat, text, llm_model, tts_enabled = await _get_chat_menu_bundle(
+    chat, text, llm_model, tts_enabled, report_cfg = await _get_chat_menu_bundle(
         session_factory, chat_id, repo, redis_client, locale=eff_locale
     )
     if not chat:
@@ -257,7 +269,11 @@ async def _refresh_chat_menu(
         callback,
         text,
         _build_chat_menu_keyboard(
-            chat, llm_model=llm_model, tts_enabled=tts_enabled, locale=eff_locale
+            chat,
+            llm_model=llm_model,
+            tts_enabled=tts_enabled,
+            report_cfg=report_cfg,
+            locale=eff_locale,
         ),
         is_html=True,
     )

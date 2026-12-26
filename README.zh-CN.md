@@ -227,6 +227,8 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 - **🪪 群内隔离用户语义记忆 & 群公共常识**：严格按 `(chat_id, user_id)` 群内隔离，绝不跨群串联用户画像，且**零向量依赖**（不开 Embedding 也可开箱即用）。按群提供四档模式：`off`（关闭，默认）/ `explicit_only`（仅手动交代，仅群友明确说“记住我…”才记）/ `interactive`（聊天顺手记，推荐；零后台 LLM 开销，单轮对话内同时支持显式指令与隐式捕捉，且覆盖检索工具翻出的历史消息；内置 `user_id + source_message_id` 双因素验真、时间防倒流守护与敏感信息/注入护栏）/ `auto_background`（后台全群扫描，可选后台 `UserMemoryWorker` 增量批量提炼，独立 `memory` LLM 槽位默认跟随插话判断模型 ➔ 主模型且不扣减群问答日额度）。群员通过 `/memory` 跳转私聊内联面板自助查看、删除、清空个人记忆或切换隐私开关；群主/群管通过 `/groupmemory` 维护每群最多 5 条群公共常识（单条 300 字、归一化去重与行锁防竞态，仅管理可写）。热记忆与群常识同时动态注入常规问答与主动搭话，完整保留 Prompt Cache 静态前缀。
 
+- **📊 零成本群聊定时报告卡片（日报 / 周报 / 月报）**：全程纯 PostgreSQL 聚合 + 本地 `jieba` 热词提取 + Pillow 渲染手机端竖版 Bento 高清 PNG 卡片（暖纸日报 / 靛蓝周报 / 暗金月报三套配色），**零 LLM 与外部 API 费用**；随仓库内置精简子集思源黑体（`SIL OFL 1.1`）实现全平台像素级一致。支持按群时区在零点窗口静音推送（每日 00:00 日报 / 周一 00:00 周报 / 月初 00:00 月报），内置 Redis 锁 + DB 游标双重防重与静默跳过门槛，配文附带最热讨论可点击深链，群内亦可随时通过 `/report` 手动生成或由超管在私聊一键预览。
+
 - **🌐 完整中英双语国际化 (i18n)**：Telegram 群聊交互、命令菜单、超管控制台、MCP OAuth 授权页与 OTP 通知、内置 `templates/*.json` 模板以及 `deploy.sh` 均原生支持简体中文与英语；支持全局默认语言与按群独立覆写，AI 回复自动跟随群友实际语言。
 
 - **🔌 内置 MCP Server & OAuth 2.1**：支持以标准 Streamable HTTP 暴露 7 个只读群聊与用户记忆工具（`list_chats` / `search_chat_history` / `get_message_context` / `count_messages_or_events` / `search_episodic_memory` / `get_user_memory` / `get_group_memory`），支持静态 Bearer Token 或单人 Telegram OTP OAuth 2.1 授权并在超管面板集中吊销。
@@ -262,6 +264,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 | **切换本群人设** | `/persona` | 群内所有人可查看当前人设；**群主**与具备「修改群组信息」权限的**群管**可在面板中一键切换预设人设（超管手动自定义人设时自动锁定）。 |
 | **个人记忆与隐私管理** | `/memory`<br>或群内直接说“记住我喜欢深烘咖啡” / “忘掉我刚才说的” | 群内 `/memory` 提供私聊深链，私聊内联面板支持分页查看、逐条删除、一键清空本群个人记忆及切换个人记忆/自动提炼隐私开关。 |
 | **群公共常识管理** | `/groupmemory`（列表 / `add` / `del`） | 群内所有人可查看；群主、具备「修改群组信息」权限的群管及超管可增删，每群上限 5 条（单条最多 300 字、归一化去重）。 |
+| **零成本统计卡片** | `/report`（可选 `daily` / `today` / `weekly` / `monthly`） | 纯本地 SQL + `jieba` + Pillow 即时生成手机端竖版群聊统计卡片（KPI 环比、活跃柱状图、Top 5 排行、热词云、社群称号与最热话题深链），30s 群级冷却防刷屏。 |
 | **防误触与静默机制** | 空 `@机器人` 或空 `/ask`<br>回复机器人“闭嘴 / 别吵 / shut up” | 空提问 0 Token 短路返回用法指引（30s 冷却）；明确负反馈触发 4 小时冷却，7 天累计 3 次自动关闭本群主动搭话。 |
 
 ---
@@ -291,6 +294,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
   - **📣 主动讨论中心**：开关与模式（`全部介入` / `仅实用求助` / `仅闲聊接梗`）、冷却与插话前等待、热度雷达窗口与阈值、免打扰时段（如 `01:00-08:00`）、负反馈计数重置与实时统计。
   - **🚦 问答流控**：群级并发上限、每日 Credits 限额与每日次数上限（按群时区 00:00 重置，设为 `0` 禁用问答仅静默记录）、个人滑动窗口频控、以及**按群自定义 Agent 最大迭代轮数**（1 ~ 20，默认跟随全局 8）。
   - **🔊 群语音回复**：单独开关本群 TTS、指定本群音色（或继承全局默认）及自动/主动朗读字数阈值。
+  - **📊 定时报告卡片**：单独开关本群日报（每日 00:00）、周报（周一 00:00）与月报（月初 00:00）零点静音推送，调整静默跳过门槛（默认 10 条），并支持在私聊一键即时预览任意周期卡片。
   - **⚙️ 基础设置**：群时区预设/自定义 IANA 时区、群语言覆写（跟随全局 / 简体中文 / English）、消息导入源切换（`bot` / `userbot`）、手动指定或恢复自动分配负责 Bot。
 - **💬 代理对话**：分页选择任一群组，在私聊中模拟群聊上下文问答。
 - **🤖 机器人管理**：查看 `.env` 加载的所有在线 Bot 状态及各自管辖群组；增删改 Bot 直接修改 `.env` 中的 `TELEGRAM_BOT_TOKEN(S)` 并重启即可。
@@ -434,6 +438,7 @@ Chimey/
 │   └── build_vega_stage1_dataset.py   # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
 ├── sidecars/vega/                     # 可选本地自建 /v1/systemone Sidecar（基于 vegaml）
 ├── src/
+│   ├── assets/fonts/                  # 内置精简子集思源黑体（Noto Sans SC Regular/Bold，SIL OFL 1.1）
 │   ├── config.py                      # pydantic-settings 启动基础设施配置
 │   ├── main.py                        # 主程序入口（BotManager 多实例与后台 Worker 生命周期守护）
 │   ├── i18n/                          # 轻量内建国际化引擎（zh-CN / en 词条与多级语言解析）
@@ -449,14 +454,15 @@ Chimey/
 │   │   │   ├── persona.py             # 群内 /persona 预设人设查看与群管切换
 │   │   │   ├── user_memory.py         # /memory 私聊个人记忆与隐私自管面板
 │   │   │   ├── group_memory.py        # /groupmemory 群公共常识管理
-│   │   │   └── admin/                 # 超管私聊控制台（全局配置、供应商/模型、用户记忆、TTS、人设、流控、主动、多Bot、MCP、代理问答）
+│   │   │   ├── report.py              # /report 群内零成本统计卡片即时生成命令
+│   │   │   └── admin/                 # 超管私聊控制台（全局配置、供应商/模型、用户记忆、定时报告、TTS、人设、流控、主动、多Bot、MCP、代理问答）
 │   │   ├── middlewares/               # Redis Stream 快轨写入与 Update 追踪日志
 │   │   ├── request_middlewares/       # Telegram 429 Flood Retry 请求中间件
 │   │   └── utils/                     # 群状态与 Bot 竞选、图片处理、流控、HTML 渲染、语音单气泡交付
 │   ├── db/
-│   │   ├── models.py & *_models.py    # SQLAlchemy 声明式实体模型（含 TTS 与用户/群记忆）
+│   │   ├── models.py & *_models.py    # SQLAlchemy 声明式实体模型（含 TTS、用户/群记忆与定时报告配置）
 │   │   ├── session.py & redis.py      # 异步 DB 连接池与 Redis 阻塞连接池
-│   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/user_memory/group_memory/llm/persona/tts/mcp_oauth/system_config）
+│   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/user_memory/group_memory/report/llm/persona/tts/mcp_oauth/system_config）
 │   ├── services/
 │   │   ├── agent.py & agent_prompt.py # Bounded ReAct 智能体核心与 Prompt Cache 友好提示词
 │   │   ├── llm/                       # 原生 httpx 多协议 LLM 客户端（openai_compat / anthropic / gemini）
@@ -465,6 +471,7 @@ Chimey/
 │   │   ├── llm_config.py & billing.py # LLM 角色解析、Fernet 加解密与 Credits 计费结算
 │   │   ├── memory.py & search.py      # 工作记忆、Reply 树、两阶段混合检索与 Rerank
 │   │   ├── user_memory/               # 群内隔离用户语义记忆与群公共常识服务、安全护栏、热注入与后台提炼器
+│   │   ├── report/                    # 零成本群聊日/周/月报周期计算、热词提取、SQL 聚合、Pillow 卡片渲染与统一投递
 │   │   ├── embedding.py & rerank.py   # Embedding 直连维度校验与多厂商容错 Rerank 服务
 │   │   ├── vision.py & persona.py     # 多模态视觉适配与预设人设解析
 │   │   ├── tts/                       # 可扩展 TTS 语音合成服务、情绪标签解析与双阈值判定
@@ -472,8 +479,8 @@ Chimey/
 │   │   └── tools/                     # Agent Tool Schema、沙箱派发、历史检索、用户记忆与 Web Search
 │   ├── userbot/listener.py            # 可选 Telethon MTProto 旁路监听
 │   ├── utils/                         # 加密、时区守卫、耗时统计、Stream 工具
-│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker / UserMemoryWorker 常驻进程
-└── tests/                             # 620+ 自动化单元与集成测试用例
+│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker / UserMemoryWorker / ReportWorker 常驻进程
+└── tests/                             # 650+ 自动化单元与集成测试用例
 ```
 
 </details>
@@ -571,7 +578,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ### 运行测试与代码检查
 
-项目包含 **620+ 自动化单元与集成测试用例**，覆盖流控与 Credits、用户与群记忆、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
+项目包含 **650+ 自动化单元与集成测试用例**，覆盖流控与 Credits、用户与群记忆、零成本群聊报告卡片、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
 
 ```bash
 # 运行全量测试

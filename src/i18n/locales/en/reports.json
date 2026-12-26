@@ -1,0 +1,94 @@
+{
+  "cmd.group.report": "Generate zero-cost group report card (daily/weekly/monthly)",
+
+  "adm.chat.btn.report": "📊 Reports: {status}",
+  "adm.rpt.short.daily": "D",
+  "adm.rpt.short.weekly": "W",
+  "adm.rpt.short.monthly": "M",
+  "adm.rpt.short.off": "Off",
+  "adm.rpt.never_sent": "Never",
+
+  "adm.rpt.panel.body": "📊 <b>Zero-Cost Scheduled Report Cards</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>Schedule Timezone</b>: <code>{tz}</code> (silent delivery at 00:00 local)\n- <b>Daily</b> (00:00 daily): {daily} | Last: <code>{last_daily}</code>\n- <b>Weekly</b> (Mon 00:00): {weekly} | Last: <code>{last_weekly}</code>\n- <b>Monthly</b> (1st 00:00): {monthly} | Last: <code>{last_monthly}</code>\n- <b>Quiet Threshold</b>: skip if fewer than <code>{min_msgs}</code> member messages\n\n💡 Powered purely by local SQL + jieba + Pillow with <b>zero LLM cost</b>. Toggle schedules or preview cards in DM below:",
+
+  "adm.rpt.btn.daily_on": "📅 Daily: 🟢On",
+  "adm.rpt.btn.daily_off": "📅 Daily: 🔴Off",
+  "adm.rpt.btn.weekly_on": "📆 Weekly: 🟢On",
+  "adm.rpt.btn.weekly_off": "📆 Weekly: 🔴Off",
+  "adm.rpt.btn.monthly_on": "🗓 Monthly: 🟢On",
+  "adm.rpt.btn.monthly_off": "🗓 Monthly: 🔴Off",
+  "adm.rpt.btn.min_msgs": "📏 Quiet Threshold: {val}",
+  "adm.rpt.btn.preview_daily": "👁 Preview Daily",
+  "adm.rpt.btn.preview_weekly": "👁 Preview Weekly",
+  "adm.rpt.btn.preview_monthly": "👁 Preview Monthly",
+
+  "adm.rpt.toast.toggled": "{name} schedule turned {state}",
+  "adm.rpt.input.min_msgs": "📏 <b>Set Quiet Skip Threshold</b>\n\nSend an integer between <code>{min_val}</code> and <code>{max_val}</code>. Scheduled midnight deliveries are skipped when member messages fall below this count.\nSend /cancel to abort.",
+  "adm.rpt.err.min_msgs_range": "Threshold must be an integer between {min_val} and {max_val}.",
+  "adm.rpt.toast.min_updated": "Quiet threshold updated to {val} messages",
+  "adm.rpt.toast.preview_empty": "No member messages found for {name} ({date_range})",
+  "adm.rpt.toast.preview_sending": "Rendering report card to your DM…",
+
+  "report.name.daily": "Daily Report",
+  "report.name.today": "Today Live Digest",
+  "report.name.weekly": "Weekly Report",
+  "report.name.monthly": "Monthly Report",
+
+  "report.cmd.usage": "📊 <b>Group Report Card Usage</b>\n- <code>/report</code> or <code>/report daily</code>: Yesterday's daily report\n- <code>/report today</code>: Today's live snapshot\n- <code>/report weekly</code>: Last week's report\n- <code>/report monthly</code>: Last month's report",
+  "report.cmd.cooldown": "⏳ A report card was just generated. Please retry in {seconds}s.",
+  "report.cmd.empty": "📭 No member messages recorded for <b>{report_name}</b> (<code>{date_range}</code>).",
+
+  "report.card.badge.daily": "DAILY DIGEST",
+  "report.card.badge.today": "TODAY LIVE",
+  "report.card.badge.weekly": "WEEKLY DIGEST",
+  "report.card.badge.monthly": "MONTHLY DIGEST",
+  "report.card.delta_new": "NEW",
+
+  "report.card.kpi_messages": "MESSAGES",
+  "report.card.kpi_prev": "Prev {count} msgs",
+  "report.card.kpi_members": "ACTIVE MEMBERS",
+  "report.card.kpi_avg_user": "Avg {avg} / user",
+  "report.card.kpi_peak": "PEAK TIME",
+  "report.card.kpi_peak_msgs": "{count} msgs at peak",
+  "report.card.kpi_reply_rate": "REPLY RATE",
+  "report.card.kpi_media_count": "{count} media items",
+
+  "report.card.sec_activity": "ACTIVITY DISTRIBUTION",
+  "report.card.chart_sub_daily": "Active hours {active} / 24",
+  "report.card.chart_sub_weekly": "Active days {active} / 7",
+  "report.card.chart_sub_monthly": "Active days {active} / {total}",
+
+  "report.card.sec_speakers": "TOP SPEAKERS",
+  "report.card.sec_speakers_sub": "By message count",
+  "report.card.empty_section": "No messages yet",
+
+  "report.card.sec_keywords": "HOT KEYWORDS",
+  "report.card.empty_keywords": "Not enough keywords",
+
+  "report.card.media_mix": "MEDIA MIX",
+  "report.card.media_photo": "Photos",
+  "report.card.media_sticker": "Stickers",
+  "report.card.media_voice": "Voices",
+  "report.card.media_video": "Videos",
+  "report.card.media_doc": "Docs",
+  "report.card.media_text_only": "Text-only conversation",
+
+  "report.card.sec_highlights": "COMMUNITY HIGHLIGHTS",
+  "report.card.badge_night_owl": "Night Owl (00–05)",
+  "report.card.badge_early_bird": "Early Bird (06–09)",
+  "report.card.badge_top_pair": "Top Reply Duo",
+  "report.card.badge_media_sharer": "Media Sharer",
+  "report.card.badge_msgs_unit": "{count} messages",
+  "report.card.badge_replies_unit": "{count} replies",
+  "report.card.badge_media_unit": "{count} media items",
+  "report.card.hot_topic_meta": "Most Replied · {author} · {count} replies",
+
+  "report.card.footer_left": "Chimey · Zero-Cost Local Analytics",
+  "report.card.footer_right": "Period {period_key}",
+
+  "report.caption.body": "📊 <b>{report_name}</b> · {chat_title}\n🗓 <code>{date_range}</code>\n💬 <b>{messages}</b> messages{delta} | 👥 <b>{members}</b> active | 🔥 Peak <code>{peak}</code>",
+  "report.caption.top_speaker": "🏆 Top speaker: <b>{name}</b> ({count})",
+  "report.caption.hot_topic_link": "💬 Hottest thread: {author} ({count} replies) · <a href=\"{href}\">Jump to message</a>",
+
+  "report.fallback.speakers": "🏅 Top Speakers: {ranking}",
+  "report.fallback.keywords": "🏷 Hot Keywords: {words}"
+}

@@ -1,0 +1,94 @@
+{
+  "cmd.group.report": "生成零成本群聊统计卡片 (日/周/月报)",
+
+  "adm.chat.btn.report": "📊 报告：{status}",
+  "adm.rpt.short.daily": "日",
+  "adm.rpt.short.weekly": "周",
+  "adm.rpt.short.monthly": "月",
+  "adm.rpt.short.off": "已关",
+  "adm.rpt.never_sent": "尚未发送",
+
+  "adm.rpt.panel.body": "📊 <b>零成本群聊定时报告卡片</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>触发时区</b>：<code>{tz}</code>（按该时区 00:00 自动静音推送）\n- <b>日报</b>（每日 00:00）：{daily} ｜ 上次：<code>{last_daily}</code>\n- <b>周报</b>（周一 00:00）：{weekly} ｜ 上次：<code>{last_weekly}</code>\n- <b>月报</b>（月初 00:00）：{monthly} ｜ 上次：<code>{last_monthly}</code>\n- <b>静默跳过门槛</b>：少于 <code>{min_msgs}</code> 条人类消息时跳过不刷屏\n\n💡 全程纯本地 SQL + 分词统计与 Pillow 绘图，<b>零 LLM 费用</b>。点击下方按钮开关或私聊即时预览样张：",
+
+  "adm.rpt.btn.daily_on": "📅 日报：🟢开",
+  "adm.rpt.btn.daily_off": "📅 日报：🔴关",
+  "adm.rpt.btn.weekly_on": "📆 周报：🟢开",
+  "adm.rpt.btn.weekly_off": "📆 周报：🔴关",
+  "adm.rpt.btn.monthly_on": "🗓 月报：🟢开",
+  "adm.rpt.btn.monthly_off": "🗓 月报：🔴关",
+  "adm.rpt.btn.min_msgs": "📏 静默门槛：{val} 条",
+  "adm.rpt.btn.preview_daily": "👁 预览日报",
+  "adm.rpt.btn.preview_weekly": "👁 预览周报",
+  "adm.rpt.btn.preview_monthly": "👁 预览月报",
+
+  "adm.rpt.toast.toggled": "{name}定时推送已{state}",
+  "adm.rpt.input.min_msgs": "📏 <b>设置静默跳过门槛</b>\n\n请直接发送一个整数（<code>{min_val}</code> ~ <code>{max_val}</code>）。当统计周期内人类发言数低于该值时，零点定时推送将自动跳过不刷屏。\n发送 /cancel 取消。",
+  "adm.rpt.err.min_msgs_range": "门槛必须是 {min_val} ~ {max_val} 之间的整数。",
+  "adm.rpt.toast.min_updated": "静默跳过门槛已设为 {val} 条",
+  "adm.rpt.toast.preview_empty": "{name}（{date_range}）暂无群友消息，无法预览",
+  "adm.rpt.toast.preview_sending": "正在渲染卡片并发送至私聊…",
+
+  "report.name.daily": "群聊日报",
+  "report.name.today": "今日简报",
+  "report.name.weekly": "群聊周报",
+  "report.name.monthly": "群聊月报",
+
+  "report.cmd.usage": "📊 <b>群聊统计卡片用法</b>\n- <code>/report</code> 或 <code>/report daily</code>：昨日日报\n- <code>/report today</code>：今日实时简报\n- <code>/report weekly</code>：上周周报\n- <code>/report monthly</code>：上月月报",
+  "report.cmd.cooldown": "⏳ 报告卡片刚刚生成过，请 {seconds} 秒后再试。",
+  "report.cmd.empty": "📭 <b>{report_name}</b>（<code>{date_range}</code>）期间暂无群友发言记录。",
+
+  "report.card.badge.daily": "群聊日报",
+  "report.card.badge.today": "今日简报",
+  "report.card.badge.weekly": "群聊周报",
+  "report.card.badge.monthly": "群聊月报",
+  "report.card.delta_new": "NEW",
+
+  "report.card.kpi_messages": "总消息数",
+  "report.card.kpi_prev": "上周期 {count} 条",
+  "report.card.kpi_members": "活跃群友",
+  "report.card.kpi_avg_user": "人均 {avg} 条",
+  "report.card.kpi_peak": "最热时段",
+  "report.card.kpi_peak_msgs": "峰值 {count} 条",
+  "report.card.kpi_reply_rate": "回复互动率",
+  "report.card.kpi_media_count": "富媒体 {count} 条",
+
+  "report.card.sec_activity": "活跃趋势分布",
+  "report.card.chart_sub_daily": "活跃小时 {active} / 24",
+  "report.card.chart_sub_weekly": "活跃天数 {active} / 7",
+  "report.card.chart_sub_monthly": "活跃天数 {active} / {total}",
+
+  "report.card.sec_speakers": "活跃排行 TOP 5",
+  "report.card.sec_speakers_sub": "按发言条数",
+  "report.card.empty_section": "暂无发言记录",
+
+  "report.card.sec_keywords": "高频热词",
+  "report.card.empty_keywords": "暂无高频词汇",
+
+  "report.card.media_mix": "媒体构成",
+  "report.card.media_photo": "图片",
+  "report.card.media_sticker": "贴纸",
+  "report.card.media_voice": "语音",
+  "report.card.media_video": "视频",
+  "report.card.media_doc": "文档",
+  "report.card.media_text_only": "全纯文本交流",
+
+  "report.card.sec_highlights": "社群亮点与称号",
+  "report.card.badge_night_owl": "深夜修仙王 (00–05点)",
+  "report.card.badge_early_bird": "早起打卡王 (06–09点)",
+  "report.card.badge_top_pair": "最佳互动拍档",
+  "report.card.badge_media_sharer": "素材分享达人",
+  "report.card.badge_msgs_unit": "{count} 条消息",
+  "report.card.badge_replies_unit": "互回 {count} 次",
+  "report.card.badge_media_unit": "分享 {count} 条媒体",
+  "report.card.hot_topic_meta": "最热被回复消息 · {author} · 收获 {count} 条回复",
+
+  "report.card.footer_left": "Chimey · 零成本本地统计引擎",
+  "report.card.footer_right": "周期 {period_key}",
+
+  "report.caption.body": "📊 <b>{report_name}</b> · {chat_title}\n🗓 <code>{date_range}</code>\n💬 <b>{messages}</b> 条消息{delta} ｜ 👥 <b>{members}</b> 人活跃 ｜ 🔥 峰值 <code>{peak}</code>",
+  "report.caption.top_speaker": "🏆 榜首：<b>{name}</b>（{count} 条）",
+  "report.caption.hot_topic_link": "💬 最热讨论：{author}（{count} 回复）· <a href=\"{href}\">跳转原消息</a>",
+
+  "report.fallback.speakers": "🏅 活跃排行：{ranking}",
+  "report.fallback.keywords": "🏷 高频热词：{words}"
+}
