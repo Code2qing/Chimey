@@ -197,6 +197,7 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         stmt = (
             select(
                 Message.message_id,
+                Message.user_id,
                 Message.full_name,
                 Message.username,
                 User.current_full_name,
@@ -219,6 +220,7 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         messages = [
             {
                 "message_id": r.message_id,
+                "user_id": getattr(r, "user_id", None),
                 "speaker": format_speaker_label(
                     r.full_name,
                     r.username,
@@ -279,6 +281,7 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         sample_stmt = (
             select(
                 Message.message_id,
+                Message.user_id,
                 Message.full_name,
                 Message.username,
                 User.current_full_name,
@@ -295,6 +298,7 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         samples = [
             {
                 "message_id": r.message_id,
+                "user_id": getattr(r, "user_id", None),
                 "speaker": format_speaker_label(
                     r.full_name,
                     r.username,
@@ -329,6 +333,31 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         val = res.scalar_one_or_none()
         return bool(val)
 
+    async def get_message_authorship(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        message_id: int,
+    ) -> dict[str, Any] | None:
+        """按 (chat_id, message_id) 轻量查询单条消息的真实作者与时间戳，用于隐式记忆验真。"""
+        stmt = select(
+            Message.message_id,
+            Message.user_id,
+            Message.is_bot,
+            Message.is_self,
+            Message.created_at,
+        ).where(Message.chat_id == chat_id, Message.message_id == message_id)
+        row = (await session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return {
+            "message_id": int(row.message_id),
+            "user_id": int(row.user_id),
+            "is_bot": bool(row.is_bot),
+            "is_self": bool(row.is_self),
+            "created_at": row.created_at,
+        }
+
     @staticmethod
     def _format_context_message(
         m: Message,
@@ -340,6 +369,7 @@ class MessageRepository(BaseRepository[Message], MessageChunkingMixin):
         """格式化单条上下文消息字典"""
         return {
             "message_id": m.message_id,
+            "user_id": getattr(m, "user_id", None),
             "speaker": format_speaker_label(
                 m.full_name, m.username, current_full_name, current_username
             ),

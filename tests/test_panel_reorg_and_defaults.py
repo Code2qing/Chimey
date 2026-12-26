@@ -396,6 +396,7 @@ async def test_superadmin_panel_reorganization_hierarchy_and_navigation():
         "adm:ttshub",
         "adm:gc:c:web_search",
         "adm:gc:c:proactive",
+        "adm:gc:c:user_memory",
         "adm:gc:c:general",
         "adm:gc:c:pipeline",
         "adm:root",

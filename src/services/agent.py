@@ -20,6 +20,9 @@ from src.services.llm_types import ResolvedLLMConfig, normalize_model_name
 from src.services.tools import dispatch_tool_call, get_tools_schema
 from src.services.tts.script import build_tts_prompt_section
 from src.services.tts.types import ResolvedTTSConfig
+from src.services.user_memory.constants import mode_is_enabled
+from src.services.user_memory.guard import escape_prompt_delimiters
+from src.services.user_memory.service import TurnMemoryContext
 from src.services.vision import resolve_effective_vision_mode, vision_service
 from src.utils import format_duration
 
@@ -121,6 +124,9 @@ class AgentService:
         tts_config: ResolvedTTSConfig | None = None,
         scene_instruction: str | None = None,
         chat_language: str | None = None,
+        sender_user_id: int | None = None,
+        user_memory_block: str | None = None,
+        group_memory_block: str | None = None,
     ) -> tuple[list[dict[str, Any]], LLMCallUsage | None]:
         tts_section = build_tts_prompt_section(tts_config) if tts_config is not None else None
         runtime_time_msg, current_time_str = build_runtime_time_message(timezone_str)
@@ -140,15 +146,22 @@ class AgentService:
             sender_name=sender_name,
             current_message_id=current_message_id,
             quoted_message_info=quoted_message_info,
+            sender_user_id=sender_user_id,
         )
         user_message, vision_usage = await self.prepare_user_message(
             formatted_query=formatted_query,
             image_data_url=image_data_url,
             llm_config=llm_config,
         )
+        memory_msgs: list[dict[str, str]] = []
+        if group_memory_block:
+            memory_msgs.append({"role": "user", "content": group_memory_block})
+        if user_memory_block:
+            memory_msgs.append({"role": "user", "content": user_memory_block})
         return [
             {"role": "system", "content": system_prompt},
             *wrap_recent_context(recent_context),
+            *memory_msgs,
             runtime_time_msg,
             user_message,
         ], vision_usage
@@ -187,6 +200,7 @@ class AgentService:
         chat_id: int,
         tool_call: Any,
         timezone_str: str,
+        turn_memory_ctx: TurnMemoryContext | None = None,
     ) -> tuple[dict[str, Any], float]:
         func_name = tool_call.function.name
         args = cls._parse_tool_args(tool_call.function.arguments)
@@ -198,13 +212,18 @@ class AgentService:
         )
         t_start = time.perf_counter()
         try:
-            tool_result = await dispatch_tool_call(
-                session_factory=session_factory,
-                chat_id=chat_id,
-                func_name=func_name,
-                args=args,
-                timezone_str=timezone_str,
-            )
+            dispatch_kwargs: dict[str, Any] = {
+                "session_factory": session_factory,
+                "chat_id": chat_id,
+                "func_name": func_name,
+                "args": args,
+                "timezone_str": timezone_str,
+            }
+            if turn_memory_ctx is not None:
+                dispatch_kwargs["turn_memory_ctx"] = turn_memory_ctx
+            tool_result = await dispatch_tool_call(**dispatch_kwargs)
+            if turn_memory_ctx is not None:
+                turn_memory_ctx.observe_tool_result(func_name, tool_result)
             t_elapsed = time.perf_counter() - t_start
             logger.info(
                 "🛠️ [Tool Executed] Chat: %s | Tool: %s | Time: %s",
@@ -239,18 +258,24 @@ class AgentService:
         timezone_str: str,
         messages: list[dict[str, Any]],
         tools_invoked: list[str],
+        turn_memory_ctx: TurnMemoryContext | None = None,
     ) -> float:
-        """顺序执行本轮产出的工具调用，每次 DB 工具仅持独立短只读会话。"""
+        """顺序执行本轮产出的工具调用，每次 DB 工具仅持独立短只读/短写会话。"""
         batch_time = 0.0
         for tool_call in tool_calls:
             func_name = tool_call.function.name
             tools_invoked.append(func_name)
             tool_result, t_elapsed = await cls._run_tool_call(
-                session_factory, chat_id, tool_call, timezone_str
+                session_factory, chat_id, tool_call, timezone_str, turn_memory_ctx=turn_memory_ctx
             )
             batch_time += t_elapsed
-            tag = "untrusted_web_search_results" if func_name == "web_search" else "untrusted_chat_history"
-            result_str = json.dumps(tool_result, ensure_ascii=False)
+            if func_name == "web_search":
+                tag = "untrusted_web_search_results"
+            elif func_name in ("get_user_memory", "save_user_memory", "delete_user_memory"):
+                tag = "untrusted_user_memory"
+            else:
+                tag = "untrusted_chat_history"
+            result_str = escape_prompt_delimiters(json.dumps(tool_result, ensure_ascii=False))
             messages.append(
                 {
                     "role": "tool",
@@ -289,6 +314,7 @@ class AgentService:
         llm_config: ResolvedLLMConfig,
         tracker: _UsageAccumulator,
         max_iterations: int | None = None,
+        turn_memory_ctx: TurnMemoryContext | None = None,
     ) -> tuple[int, float, float, list[str], Any | None]:
         """执行 Bounded ReAct 多轮循环，直到模型停止调用工具或触达最大轮数上限。"""
         effective_max = self._resolve_effective_max_iterations(max_iterations)
@@ -305,7 +331,13 @@ class AgentService:
             if not response_msg.tool_calls:
                 return rounds_executed, total_llm_time, total_tool_time, tools_invoked, response
             total_tool_time += await self._execute_tool_batch(
-                factory, chat_id, response_msg.tool_calls, timezone_str, messages, tools_invoked
+                factory,
+                chat_id,
+                response_msg.tool_calls,
+                timezone_str,
+                messages,
+                tools_invoked,
+                turn_memory_ctx=turn_memory_ctx,
             )
         return rounds_executed, total_llm_time, total_tool_time, tools_invoked, None
 
@@ -321,10 +353,18 @@ class AgentService:
         start_time: float,
         max_iterations: int | None = None,
         chat_language: str | None = None,
+        turn_memory_ctx: TurnMemoryContext | None = None,
     ) -> AgentChatResponse:
         """执行 ReAct 循环并汇总最终响应（含触达最大轮数时的收尾总结）。"""
         effective_max = self._resolve_effective_max_iterations(max_iterations)
-        active_tools = get_tools_schema(enable_web_search=self.enable_web_search)
+        mem_read = bool(turn_memory_ctx is not None and mode_is_enabled(turn_memory_ctx.chat_memory_mode))
+        mem_write = bool(mem_read and turn_memory_ctx is not None and turn_memory_ctx.allow_write)
+        schema_kwargs: dict[str, Any] = {"enable_web_search": self.enable_web_search}
+        if mem_read:
+            schema_kwargs["enable_user_memory_read"] = True
+        if mem_write:
+            schema_kwargs["enable_user_memory_write"] = True
+        active_tools = get_tools_schema(**schema_kwargs)
         rounds_executed, llm_t, tool_t, tools_invoked, done_resp = await self._run_react_loop(
             factory,
             chat_id,
@@ -334,6 +374,7 @@ class AgentService:
             llm_config,
             tracker,
             max_iterations=effective_max,
+            turn_memory_ctx=turn_memory_ctx,
         )
         if done_resp is not None:
             return tracker.finalize_response(
@@ -396,9 +437,15 @@ class AgentService:
         scene_instruction: str | None = None,
         max_iterations: int | None = None,
         chat_language: str | None = None,
+        sender_user_id: int | None = None,
+        user_memory_block: str | None = None,
+        group_memory_block: str | None = None,
+        turn_memory_context: TurnMemoryContext | None = None,
     ) -> AgentChatResponse:
         """Bounded ReAct 智能体问答主入口。"""
         factory = session_factory or async_session_factory
+        if turn_memory_context is not None:
+            turn_memory_context.observe_working_memory(recent_context)
         messages, vision_usage = await self._build_initial_messages(
             chat_id,
             chat_title,
@@ -415,6 +462,9 @@ class AgentService:
             tts_config=tts_config,
             scene_instruction=scene_instruction,
             chat_language=chat_language,
+            sender_user_id=sender_user_id,
+            user_memory_block=user_memory_block,
+            group_memory_block=group_memory_block,
         )
         tracker = _UsageAccumulator()
         if vision_usage is not None:
@@ -431,6 +481,7 @@ class AgentService:
                 time.perf_counter(),
                 max_iterations=max_iterations,
                 chat_language=chat_language,
+                turn_memory_ctx=turn_memory_context,
             )
         except Exception as exc:
             tracker.attach_partial_usage(exc)

@@ -5,7 +5,7 @@ import html
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
-from src.i18n import t
+from src.i18n import LOCALE_EN, t
 from src.services.billing import GLOBAL_CONFIG_CHAT_ID, format_limit_amount
 from src.services.global_config import get_global_config
 from src.services.llm import DEFAULT_LLM_PROTOCOL, get_llm_protocol_label
@@ -43,6 +43,7 @@ def _render_llmhub_text(
     scorer_m = global_cfg.scorer_model if global_cfg else None
     eff_scorer_m = scorer_m or main_m
     vision_m = global_cfg.vision_model if global_cfg else None
+    memory_m = getattr(global_cfg, "memory_model", None) if global_cfg else None
     off_str = t("common.status.off", locale)
     main_eff = (global_cfg.main_reasoning_effort if global_cfg else None) or off_str
     scorer_eff = (global_cfg.scorer_reasoning_effort if global_cfg else None) or off_str
@@ -51,7 +52,7 @@ def _render_llmhub_text(
     llm_timeout_val = gcfg.llm_timeout if llm_timeout is None else llm_timeout
     unsupported = t("adm.llm.unsupported_off", locale)
 
-    return t(
+    base_text = t(
         "adm.llm.hub.body",
         locale,
         main_m=_format_model_tag(main_m, locale=locale),
@@ -70,6 +71,9 @@ def _render_llmhub_text(
         prov_cnt=len(providers),
         model_cnt=total_models,
     )
+    mem_tag = _format_model_tag(memory_m, t("adm.llm.follow_scorer", locale), locale=locale)
+    sep = ": " if locale == LOCALE_EN else "："
+    return f"{base_text}\n- {html.escape(t('adm.llm.slot.memory', locale))}{sep}{mem_tag}"
 
 
 def _build_llmhub_keyboard(
@@ -96,6 +100,7 @@ def _build_llmhub_keyboard(
             InlineKeyboardButton(text=t("adm.llm.btn.vision_cfg", locale), callback_data="adm:gc:c:vision"),
         ],
         [
+            InlineKeyboardButton(text=t("adm.llm.btn.global_memory", locale), callback_data=f"adm:llmslot:{cid}:memory"),
             InlineKeyboardButton(
                 text=t("adm.llm.btn.timeout", locale, timeout=f"{llm_timeout_val:g}"),
                 callback_data="adm:gc:e:llm_timeout",
@@ -284,6 +289,8 @@ def _render_chat_llm_binding_text(
     g_scorer = global_cfg.scorer_model if global_cfg else None
     c_vision = chat_cfg.vision_model if chat_cfg else None
     g_vision = global_cfg.vision_model if global_cfg else None
+    c_memory = getattr(chat_cfg, "memory_model", None) if chat_cfg else None
+    g_memory = getattr(global_cfg, "memory_model", None) if global_cfg else None
 
     main_str = (
         t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_main, locale=locale))
@@ -312,7 +319,7 @@ def _render_chat_llm_binding_text(
     eff_main = html.escape((chat_cfg.main_reasoning_effort if chat_cfg else None) or default_off)
     eff_scorer = html.escape((chat_cfg.scorer_reasoning_effort if chat_cfg else None) or default_off)
 
-    return t(
+    base_body = t(
         "adm.llm.chat.body",
         locale,
         title=html.escape(chat_title or t("common.unknown_group", locale)),
@@ -323,6 +330,17 @@ def _render_chat_llm_binding_text(
         eff_scorer=eff_scorer,
         vision=vision_str,
     )
+    memory_str = (
+        t("adm.llm.chat.custom_prefix", locale, tag=_format_model_tag(c_memory, locale=locale))
+        if c_memory
+        else t(
+            "adm.llm.chat.global_prefix",
+            locale,
+            tag=_format_model_tag(g_memory, t("adm.llm.follow_scorer", locale), locale=locale),
+        )
+    )
+    sep = ": " if locale == LOCALE_EN else "："
+    return f"{base_body}\n- <b>{html.escape(t('adm.llm.slot.memory', locale))}</b>{sep}{memory_str}"
 
 
 def _build_chat_llm_binding_keyboard(
@@ -341,6 +359,7 @@ def _build_chat_llm_binding_keyboard(
             ],
             [
                 InlineKeyboardButton(text=t("adm.llm.chat.btn.pick_vision", locale), callback_data=f"adm:llmslot:{chat_id}:vision"),
+                InlineKeyboardButton(text=t("adm.llm.chat.btn.pick_memory", locale), callback_data=f"adm:llmslot:{chat_id}:memory"),
             ],
             [
                 InlineKeyboardButton(text=t("adm.llm.chat.btn.reset_all", locale), callback_data=f"adm:llmreset:{chat_id}"),

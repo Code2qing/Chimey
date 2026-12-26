@@ -42,6 +42,13 @@ from src.services.persona import resolve_effective_system_prompt
 from src.services.proactive.state import ProactiveStateManager
 from src.services.tts.config import resolve_chat_tts_config
 from src.services.tts.types import ResolvedTTSConfig
+from src.services.user_memory.constants import (
+    DEFAULT_USER_MEMORY_MAX_ITEMS,
+    DEFAULT_USER_MEMORY_MODE,
+    mode_is_enabled,
+    normalize_user_memory_mode,
+)
+from src.services.user_memory.service import user_memory_service
 
 logger = logging.getLogger("chimey.chat")
 
@@ -71,6 +78,10 @@ class ChatAgentContext:
     tts_cfg: ResolvedTTSConfig | None = None
     max_iterations: int | None = None
     locale: str = LOCALE_ZH_CN
+    user_memory_mode: str = DEFAULT_USER_MEMORY_MODE
+    user_memory_max_items: int = DEFAULT_USER_MEMORY_MAX_ITEMS
+    user_memory_block: str | None = None
+    group_memory_block: str | None = None
 
 
 def _is_msg_like(obj: Any) -> bool:
@@ -316,8 +327,10 @@ async def load_chat_agent_context(
     bot_id: int,
     *,
     client_language_code: str | None = None,
+    sender_info: tuple[int, str] | None = None,
+    quoted_info: tuple[int, str] | None = None,
 ) -> tuple[ChatAgentContext | None, str | None]:
-    """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆。"""
+    """短只读事务：读取群配置、解析按群 LLM 配置并装配工作记忆与用户/群热记忆。"""
     async with session_factory() as session:
         chat_record = await c_repo.get_chat(session, chat_id)
         timezone_str = chat_record.timezone if chat_record else "Asia/Shanghai"
@@ -334,6 +347,14 @@ async def load_chat_agent_context(
         max_iterations = normalize_chat_max_iterations(
             getattr(chat_record, "agent_max_iterations", None) if chat_record else None
         )
+        raw_mem_mode = getattr(chat_record, "user_memory_mode", None) if chat_record else None
+        user_memory_mode = normalize_user_memory_mode(raw_mem_mode if isinstance(raw_mem_mode, str) else None)
+        raw_mem_max = getattr(chat_record, "user_memory_max_items", None) if chat_record else None
+        user_memory_max_items = (
+            raw_mem_max
+            if isinstance(raw_mem_max, int) and not isinstance(raw_mem_max, bool) and raw_mem_max > 0
+            else DEFAULT_USER_MEMORY_MAX_ITEMS
+        )
         try:
             llm_cfg = await resolve_chat_llm_config(session, chat_id, c_repo, locale=locale)
         except LLMNotConfiguredError:
@@ -349,6 +370,23 @@ async def load_chat_agent_context(
             timezone_str=timezone_str,
             bot_id=bot_id,
         )
+        user_memory_block: str | None = None
+        group_memory_block: str | None = None
+        if mode_is_enabled(user_memory_mode) or sender_info is not None:
+            try:
+                user_memory_block, group_memory_block = (
+                    await user_memory_service.build_hot_memory_context(
+                        session,
+                        chat_id=chat_id,
+                        chat_memory_mode=user_memory_mode,
+                        timezone_str=timezone_str,
+                        sender=sender_info,
+                        quoted=quoted_info,
+                        recent_context=recent_context,
+                    )
+                )
+            except Exception as exc:
+                logger.debug("加载群 %s 热用户/群记忆降级跳过: %s", chat_id, exc)
     return ChatAgentContext(
         timezone_str=timezone_str,
         custom_system_prompt=custom_system_prompt,
@@ -358,6 +396,10 @@ async def load_chat_agent_context(
         tts_cfg=tts_cfg,
         max_iterations=max_iterations,
         locale=locale,
+        user_memory_mode=user_memory_mode,
+        user_memory_max_items=user_memory_max_items,
+        user_memory_block=user_memory_block,
+        group_memory_block=group_memory_block,
     ), None
 
 

@@ -1,0 +1,39 @@
+"""用户语义记忆与群公共常识服务包（保持轻量导出，避免包初始化触发循环导入）。"""
+
+from src.services.user_memory.constants import (
+    DEFAULT_GROUP_MEMORY_CATEGORY,
+    DEFAULT_USER_MEMORY_DAILY_EXTRACT_LIMIT,
+    DEFAULT_USER_MEMORY_MAX_ITEMS,
+    DEFAULT_USER_MEMORY_MODE,
+    GROUP_MEMORY_CATEGORIES,
+    MEMORY_MODE_AUTO_BACKGROUND,
+    MEMORY_MODE_EXPLICIT_ONLY,
+    MEMORY_MODE_INTERACTIVE,
+    MEMORY_MODE_OFF,
+    SOURCE_EXPLICIT,
+    SOURCE_INFERRED,
+    USER_MEMORY_CATEGORIES,
+    USER_MEMORY_MODES,
+    mode_allows_implicit_capture,
+    mode_is_enabled,
+    normalize_user_memory_mode,
+)
+
+__all__ = [
+    "DEFAULT_GROUP_MEMORY_CATEGORY",
+    "DEFAULT_USER_MEMORY_DAILY_EXTRACT_LIMIT",
+    "DEFAULT_USER_MEMORY_MAX_ITEMS",
+    "DEFAULT_USER_MEMORY_MODE",
+    "GROUP_MEMORY_CATEGORIES",
+    "MEMORY_MODE_AUTO_BACKGROUND",
+    "MEMORY_MODE_EXPLICIT_ONLY",
+    "MEMORY_MODE_INTERACTIVE",
+    "MEMORY_MODE_OFF",
+    "SOURCE_EXPLICIT",
+    "SOURCE_INFERRED",
+    "USER_MEMORY_CATEGORIES",
+    "USER_MEMORY_MODES",
+    "mode_allows_implicit_capture",
+    "mode_is_enabled",
+    "normalize_user_memory_mode",
+]

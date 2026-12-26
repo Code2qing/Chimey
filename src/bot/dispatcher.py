@@ -6,7 +6,9 @@ from aiogram.fsm.storage.redis import RedisStorage
 
 from src.bot.handlers.admin import admin_router
 from src.bot.handlers.chat import chat_router
+from src.bot.handlers.group_memory import group_memory_router
 from src.bot.handlers.persona import persona_router
+from src.bot.handlers.user_memory import user_memory_router
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
 from src.bot.middlewares.logging import UpdateLoggingMiddleware, setup_event_logger
 from src.config import settings
@@ -59,6 +61,8 @@ def create_dispatcher(
     # 2. 装配业务路由器（并发锁与限流已下沉至 Agent 问答专属 Guard 守卫，零误伤普通闲聊）
     dp.include_router(admin_router)
     dp.include_router(persona_router)
+    dp.include_router(user_memory_router)
+    dp.include_router(group_memory_router)
     dp.include_router(chat_router)
 
     return dp

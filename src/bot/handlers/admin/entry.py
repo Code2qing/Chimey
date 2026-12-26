@@ -13,6 +13,10 @@ from aiogram.types import Message
 
 from src.bot.filters.admin import SuperAdminFilter
 from src.bot.handlers.admin import admin_router
+from src.bot.handlers.user_memory import (
+    open_user_memory_dm_panel,
+    parse_memory_deeplink_chat_id,
+)
 from src.bot.manager import bot_manager
 from src.bot.states import AdminProxyChatState
 from src.bot.utils.chat_status import (
@@ -40,11 +44,21 @@ from .utils import _send_panel_message
 async def cmd_admin_start(
     message: Message,
     state: FSMContext,
+    command: CommandObject | None = None,
     session_factory: SessionFactory | None = None,
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
     # 打开控制台即视为离开其他流程，清理可能残留的文本输入/代理会话状态
     await state.clear()
+    raw_args = command.args if command is not None else (
+        (message.text or "").split(None, 1)[1] if len((message.text or "").split(None, 1)) > 1 else None
+    )
+    mem_chat_id = parse_memory_deeplink_chat_id(raw_args)
+    if mem_chat_id is not None and session_factory is not None:
+        await open_user_memory_dm_panel(
+            message, mem_chat_id, session_factory, chat_repo=chat_repo
+        )
+        return
     total_chats, active_chats, active_bots, has_main_model = await _load_root_overview(
         session_factory, chat_repo=chat_repo
     )
@@ -66,7 +80,18 @@ async def cmd_admin_start(
 
 
 @admin_router.message(Command("start"), F.chat.type == "private")
-async def cmd_user_start(message: Message) -> None:
+async def cmd_user_start(
+    message: Message,
+    command: CommandObject | None = None,
+    session_factory: SessionFactory | None = None,
+) -> None:
+    raw_args = command.args if command is not None else (
+        (message.text or "").split(None, 1)[1] if len((message.text or "").split(None, 1)) > 1 else None
+    )
+    mem_chat_id = parse_memory_deeplink_chat_id(raw_args)
+    if mem_chat_id is not None and session_factory is not None:
+        await open_user_memory_dm_panel(message, mem_chat_id, session_factory)
+        return
     bot = message.bot
     locale = resolve_user_locale(message)
     text = t("start.user.welcome", locale)

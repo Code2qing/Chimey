@@ -29,6 +29,7 @@ from .group_keyboards import (
     _format_chat_lang_display,
     _render_basic_settings_text,
 )
+from .user_memory_keyboards import get_memory_mode_label
 from .utils import _edit_panel
 
 
@@ -198,6 +199,9 @@ def _build_chat_menu_keyboard(
     else:
         pro_btn_text = t("adm.chat.btn.pro_off", locale)
 
+    mem_short = get_memory_mode_label(
+        getattr(chat, "user_memory_mode", None), locale, short=True
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -217,9 +221,15 @@ def _build_chat_menu_keyboard(
                     text=t("adm.chat.btn.tts_on", locale) if tts_enabled else t("adm.chat.btn.tts_off", locale),
                     callback_data=f"adm:ttsmenu:{cid}",
                 ),
-                InlineKeyboardButton(text=t("adm.chat.btn.basic", locale), callback_data=f"adm:basic:{cid}"),
+                InlineKeyboardButton(
+                    text=t("adm.chat.btn.umem", locale, mode=mem_short),
+                    callback_data=f"adm:umem:{cid}",
+                ),
             ],
-            [InlineKeyboardButton(text=t("adm.btn.back_groups", locale), callback_data="adm:groups")],
+            [
+                InlineKeyboardButton(text=t("adm.chat.btn.basic", locale), callback_data=f"adm:basic:{cid}"),
+                InlineKeyboardButton(text=t("adm.btn.back_groups", locale), callback_data="adm:groups"),
+            ],
         ]
     )
 

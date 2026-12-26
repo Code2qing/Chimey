@@ -44,6 +44,8 @@ def _format_working_memory_items(
         )
         is_external_bot = bool(item.get("is_bot") or item.get("is_bot_reply"))
         text = str(item.get("text") or "")
+        raw_uid = item.get("user_id")
+        user_id = raw_uid if isinstance(raw_uid, int) and not isinstance(raw_uid, bool) else None
 
         if is_self:
             role = "assistant"
@@ -53,17 +55,20 @@ def _format_working_memory_items(
             content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker} [外部Bot]: {text}"
         else:
             role = "user"
-            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}] {speaker}: {text}"
+            uid_prefix = f" [user_id: {user_id}]" if user_id is not None else ""
+            content = f"[message_id: {msg_id}]{reply_prefix} [{timestamp_str}]{uid_prefix} {speaker}: {text}"
 
         context_messages.append({"role": role, "content": content})
         items_by_id[msg_id] = {
             "message_id": msg_id,
             "reply_to_message_id": int(reply_to_id) if reply_to_id is not None else None,
+            "user_id": user_id,
             "speaker": str(speaker or "群友"),
             "text": text,
             "role": role,
             "is_bot": is_self or is_external_bot,
             "is_self": is_self,
+            "created_at": item.get("created_at"),
         }
     return WorkingMemoryMessages(context_messages, items_by_id=items_by_id)
 

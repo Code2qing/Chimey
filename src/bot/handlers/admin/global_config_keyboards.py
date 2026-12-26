@@ -80,6 +80,7 @@ _GCFG_ROOT_LAYOUT: tuple[str, ...] = (
     "tts_hub",
     "web_search",
     "proactive",
+    "user_memory",
     "general",
     "pipeline",
 )
