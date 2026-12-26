@@ -22,9 +22,9 @@
 
 **Chimey（轻铃）** 是一款专为 Telegram 群组 / 超级群打造的 AI 群友，致力于解决传统群聊机器人“失忆、幻觉、刷屏、配置繁琐”等核心痛点。
 
-- 所有群成员可通过 `@机器人`、`/ask`、直接回复机器人消息或发送/引用图片进行深度对话、历史事实溯源与情感语音互动
-- 群管理员可通过 `/persona` 在群内一键切换预设人设及其对应音色
-- 超级管理员则可在私聊的**全图形化内联控制台**中完成模型与供应商、向量检索、语音 TTS、流控与 Credits 配额、主动讨论、多 Bot 分配、MCP OAuth 授权与中英界面语言等全流程在线热更新配置
+- 所有群成员可通过 `@机器人`、`/ask`、直接回复机器人消息或发送/引用图片进行深度对话、历史事实溯源与情感语音互动，并可通过 `/memory` 在私聊面板查看、删除个人记忆或开关隐私授权
+- 群管理员可通过 `/persona` 在群内一键切换预设人设及其对应音色，通过 `/groupmemory` 维护群公共常识
+- 超级管理员则可在私聊的**全图形化内联控制台**中完成模型与供应商、向量检索、用户与群记忆、语音 TTS、流控与 Credits 配额、主动讨论、多 Bot 分配、MCP OAuth 授权与中英界面语言等全流程在线热更新配置
 
 ---
 
@@ -223,11 +223,13 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 | **成员频繁改名/换号** | 改昵称或 `@username` 后历史归因割裂、搜索不到 | **不可变 `user_id` 消歧 + 历史别名池**：维护 `users` 别名表并在分块层建立 `participant_user_ids` GIN 索引硬过滤。 |
 | **多时区时间错位** | 漏传偏移或混淆 UTC 与本地时间，导致日期统计偏移 | **Timezone Guard 防呆守护**：查询强制绑定群时区转 UTC，吐给 LLM 与落库分块的时间戳统一转为群本地时区。 |
 
-### 2. 全模态交互、国际化、MCP 接入与企业级运营能力
+### 2. 全模态交互、用户记忆、国际化、MCP 接入与企业级运营能力
+
+- **🪪 群内隔离用户语义记忆 & 群公共常识**：严格按 `(chat_id, user_id)` 群内隔离，绝不跨群串联用户画像，且**零向量依赖**（不开 Embedding 也可开箱即用）。按群提供三档模式：`off` / `interactive`（默认，零后台 LLM 开销，单轮对话内同时支持显式指令与隐式捕捉，且覆盖检索工具翻出的历史消息；内置 `user_id + source_message_id` 双因素验真、时间防倒流守护与敏感信息/注入护栏）/ `auto_background`（可选后台 `UserMemoryWorker` 增量批量提炼，独立 `memory` LLM 槽位且不扣减群问答日额度）。群员通过 `/memory` 跳转私聊内联面板自助查看、删除、清空个人记忆或切换隐私开关；群主/群管通过 `/groupmemory` 维护每群最多 5 条群公共常识（单条 300 字、归一化去重与行锁防竞态，仅管理可写）。热记忆与群常识同时动态注入常规问答与主动搭话，完整保留 Prompt Cache 静态前缀。
 
 - **🌐 完整中英双语国际化 (i18n)**：Telegram 群聊交互、命令菜单、超管控制台、MCP OAuth 授权页与 OTP 通知、内置 `templates/*.json` 模板以及 `deploy.sh` 均原生支持简体中文与英语；支持全局默认语言与按群独立覆写，AI 回复自动跟随群友实际语言。
 
-- **🔌 内置 MCP Server & OAuth 2.1**：支持以标准 Streamable HTTP 暴露只读群聊记忆工具（`list_chats` / `search_chat_history` / `get_message_context` / `count_messages_or_events` / `search_episodic_memory`），支持静态 Bearer Token 或单人 Telegram OTP OAuth 2.1 授权并在超管面板集中吊销。
+- **🔌 内置 MCP Server & OAuth 2.1**：支持以标准 Streamable HTTP 暴露 7 个只读群聊与用户记忆工具（`list_chats` / `search_chat_history` / `get_message_context` / `count_messages_or_events` / `search_episodic_memory` / `get_user_memory` / `get_group_memory`），支持静态 Bearer Token 或单人 Telegram OTP OAuth 2.1 授权并在超管面板集中吊销。
 
 - **👁️ 全模态视觉理解**：归一化记录图片/文档/语音等富媒体元数据；看图问答支持 **Direct（原生多模态直连）** 与 **Adapter（双模型视觉转写）** 双模式，内置长边智能缩放、JPEG 压缩与超时熔断。
 
@@ -239,7 +241,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 - **🎭 预设人设库与群管自主切换**：超管维护全局预设人设模板，支持多群动态同步或单群自定义锁定；群主及具备「修改群组信息」权限的群管可在群内使用 `/persona` 面板一键切换预设人设。
 
-- **⚙️ 全局配置中心 & Credits 精细流控**：启动 `.env` 极简配置，运行期 7 大类全局参数全部收敛至超管私聊 **「⚙️ 全局配置」** 在线热更新；集中管理多供应商与模型三档单价（Input / Cached Input / Output）及 TTS 字节计价，配合群级并发信号量、每日 Credits / 次数双限额、个人滑窗频控、In-flight 互斥锁与按群自定义 Agent 最大迭代轮数，全面防控成本与滥用。
+- **⚙️ 全局配置中心 & Credits 精细流控**：启动 `.env` 极简配置，运行期 8 大类全局参数全部收敛至超管私聊 **「⚙️ 全局配置」** 在线热更新；集中管理多供应商与模型三档单价（Input / Cached Input / Output）及 TTS 字节计价，配合群级并发信号量、每日 Credits / 次数双限额、个人滑窗频控、In-flight 互斥锁与按群自定义 Agent 最大迭代轮数，全面防控成本与滥用。
 
 - **🤖 纯 `.env` 声明式多 Bot 与旁路监听**：在 `.env` 声明多 Bot Token 重启即生效，同群默认通过 Redis `SETNX` 顶层原子竞选主负责 Bot 避免互踩，支持控制台随时切换归属；Bot API 在 `@BotFather` 开启 Bot-to-Bot Mode 即可接收其他 Bot 消息，也支持可选接入 **Telethon Userbot** 个人号旁路监听。
 
@@ -258,6 +260,8 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 | **看图问答 (Vision)** | 发图配文 `@机器人 解释下这张图`<br>或回复群内图片 `@机器人 怎么修？` | 支持原生多模态直连或独立视觉转写模型，自动压缩缩放防超时。 |
 | **情感语音回复 (TTS)** | 日常简短对话自动触发<br>或主动说 `@机器人 用温柔语气念出来` | 开启本群语音开关后，自动以「单气泡语音条 + 文本」交付，展示正文干净无标签。 |
 | **切换本群人设** | `/persona` | 群内所有人可查看当前人设；**群主**与具备「修改群组信息」权限的**群管**可在面板中一键切换预设人设（超管手动自定义人设时自动锁定）。 |
+| **个人记忆与隐私管理** | `/memory`<br>或群内直接说“记住我喜欢深烘咖啡” / “忘掉我刚才说的” | 群内 `/memory` 提供私聊深链，私聊内联面板支持分页查看、逐条删除、一键清空本群个人记忆及切换个人记忆/自动提炼隐私开关。 |
+| **群公共常识管理** | `/groupmemory`（列表 / `add` / `del`） | 群内所有人可查看；群主、具备「修改群组信息」权限的群管及超管可增删，每群上限 5 条（单条最多 300 字、归一化去重）。 |
 | **防误触与静默机制** | 空 `@机器人` 或空 `/ask`<br>回复机器人“闭嘴 / 别吵 / shut up” | 空提问 0 Token 短路返回用法指引（30s 冷却）；明确负反馈触发 4 小时冷却，7 天累计 3 次自动关闭本群主动搭话。 |
 
 ---
@@ -282,7 +286,8 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 - **📋 群组管理**（支持按 全部 / 🟢已启用 / 🔴已停用 筛选与分页）：
   - **🟢 运行状态 / 💬 代理对话**：一键启停群组，或直达该群私聊代理问答。
   - **🎭 人设配置**：绑定全局预设人设（动态同步）、手动编写群专属人设（锁定防群管覆盖）或恢复默认。
-  - **🧠 按群 LLM 槽位**：为单群覆写主模型、视觉模型、打分模型及思考档位（Reasoning Effort），未配置时自动继承全局默认。
+  - **🧠 按群 LLM 槽位**：为单群覆写主模型、视觉模型、打分模型、记忆提炼模型及思考档位（Reasoning Effort），未配置时自动继承全局默认。
+  - **🪪 用户记忆与群常识**：切换群记忆模式（`off` / `interactive` / `auto_background`）、调整单人记忆上限（5–100，默认 30）与后台每日提炼批次上限、查看本群记忆统计、管理群公共常识或一键清理自动提炼条目。
   - **📣 主动讨论中心**：开关与模式（`全部介入` / `仅实用求助` / `仅闲聊接梗`）、冷却与插话前等待、热度雷达窗口与阈值、免打扰时段（如 `01:00-08:00`）、负反馈计数重置与实时统计。
   - **🚦 问答流控**：群级并发上限、每日 Credits 限额与每日次数上限（按群时区 00:00 重置，设为 `0` 禁用问答仅静默记录）、个人滑动窗口频控、以及**按群自定义 Agent 最大迭代轮数**（1 ~ 20，默认跟随全局 8）。
   - **🔊 群语音回复**：单独开关本群 TTS、指定本群音色（或继承全局默认）及自动/主动朗读字数阈值。
@@ -295,6 +300,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 - **⚙️ 全局配置**（修改落库即时生效，敏感 Key 自动 Fernet 加密并在私聊焚毁原消息）：
   - **🌐 模型与供应商**：集中维护供应商、模型能力标记与三档 Credits 单价、全局角色绑定与视觉压缩参数。
   - **🧠 向量与检索**：Embedding 模型/地址/Key/Query 指令与 Rerank 开关及配置。
+  - **🪪 用户记忆**：全局隐式置信度门槛、短期状态默认 TTL、后台提炼巡检间隔与单批最大分块数。
   - **🔊 语音与 TTS**：TTS 全局开关、供应商（如 Fish Audio OpenAI 兼容接口）与音色管理、一键试听测试、全局默认阈值与合成超时。
   - **🌐 网络搜索**：默认开启（免 Key 自动使用 DuckDuckGo），支持切换引擎策略（`auto` / `tavily` / `duckduckgo`）、配置 Tavily Key、条数与超时。
   - **📣 主动发言引擎**：拒答/失败冷却、实用求助正则、初筛上下文/字数上限及 **Jev 语义初筛**（URL / Key / Model / 阈值）。
@@ -307,7 +313,7 @@ CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 Chimey 内嵌了无状态 **Streamable HTTP MCP Server**（默认关闭），方便 Claude.ai、Claude Desktop、Cursor、ChatGPT、Gemini CLI 等外部 AI 客户端以**只读**方式安全检索你的 Telegram 群聊历史与情景记忆。
 
-- **5 个只读记忆工具**：`list_chats`（基于 `pg_stats`/`reltuples` 毫秒级大群估算与最新时间探测）、`search_chat_history`、`get_message_context`、`count_messages_or_events`、`search_episodic_memory`，另提供免鉴权 `GET /healthz` 探针。
+- **7 个只读记忆工具**：`list_chats`（基于 `pg_stats`/`reltuples` 毫秒级大群估算与最新时间探测）、`search_chat_history`、`get_message_context`、`count_messages_or_events`、`search_episodic_memory`、`get_user_memory`（校验本群发言/记忆归属并遵守隐私开关）与 `get_group_memory`，另提供免鉴权 `GET /healthz` 探针。
 - **标准元数据**：支持 RFC 9728 `/.well-known/oauth-protected-resource/mcp`（`resource_name: "Chimey"`）以及 MCP `serverInfo`（`title`、`description` 与包版本号 `version`）。
 - **两种鉴权模式**：
 
@@ -374,13 +380,14 @@ MCP_PUBLIC_URL=https://mcp.example.com
              ├─ 2. 流控守卫 / Credits 校验          │  ├─ 群快照 & 频控缓存           [ dialogue_chunks 表 ]
              ├─ 3. 全局配置缓存 + 人设注入            │  ├─ 合并正则 + 热度雷达           (纯文本分块 + 向量)
              ├─ 4. 视觉适配 (Direct/Adapter)        │  └─ 可选 Jev System-One                 ▲
-             ├─ 5. 工作记忆 + Reply 树回溯           ├─ Stage 2: 延迟防抢答 & 复检               │
-             ├─ 6. Bounded ReAct 循环              ├─ Stage 3: 强打分模型裁决                  |
-             │  ├─ 结构化时空 SQL 检索               └─ Stage 4: 生成回复 & 溯源打标─────────────┘           
-             │  ├─ 两阶段混合检索 + Rerank ◄───────────────────────┘
-             │  └─ Web Search 外部联网检索
-             ├─ 7. 消息深链解析 (msg:ID -> t.me/...) + Credits 结算
-             └─ 8. HTML 安全排版发送 / <tts> 情感语音单气泡交付
+             ├─ 5. 工作记忆 + Reply 树 + 热用户/群记忆
+             ├─ 6. Bounded ReAct 循环              ├─ Stage 2: 延迟防抢答 & 复检               │
+             │  ├─ 结构化时空 SQL 检索               ├─ Stage 3: 强打分模型裁决                  │
+             │  ├─ 两阶段混合检索 + Rerank ◄─────────┴─ Stage 4: 个性化回复 & 溯源 ──────────┘
+             │  ├─ 用户记忆读写工具（双因素验真）                                             ▼
+             │  └─ Web Search 外部联网检索                                        [ UserMemoryWorker ]
+             ├─ 7. 消息深链解析 (msg:ID -> t.me/...) + Credits                    (可选后台增量提炼
+             └─ 8. HTML 安全排版发送 / <tts> 情感语音单气泡交付                    + 短期状态过期清理)
 ```
 
 ### 🛠 技术选型
@@ -430,7 +437,7 @@ Chimey/
 │   ├── config.py                      # pydantic-settings 启动基础设施配置
 │   ├── main.py                        # 主程序入口（BotManager 多实例与后台 Worker 生命周期守护）
 │   ├── i18n/                          # 轻量内建国际化引擎（zh-CN / en 词条与多级语言解析）
-│   ├── mcp/                           # Streamable HTTP MCP Server、5 个只读工具与 Telegram OTP OAuth 2.1
+│   ├── mcp/                           # Streamable HTTP MCP Server、7 个只读工具与 Telegram OTP OAuth 2.1
 │   ├── bot/
 │   │   ├── manager.py                 # 纯 .env 驱动的多 Bot 实例管理与身份缓存
 │   │   ├── commands.py                # 群组 / 私聊 / 超管多语言快捷命令菜单动态注册
@@ -440,14 +447,16 @@ Chimey/
 │   │   ├── handlers/
 │   │   │   ├── chat.py                # 核心问答、空消息短路、负反馈识别、视觉与语音交付
 │   │   │   ├── persona.py             # 群内 /persona 预设人设查看与群管切换
-│   │   │   └── admin/                 # 超管私聊控制台（全局配置、供应商/模型、TTS、人设、流控、主动、多Bot、MCP、代理问答）
+│   │   │   ├── user_memory.py         # /memory 私聊个人记忆与隐私自管面板
+│   │   │   ├── group_memory.py        # /groupmemory 群公共常识管理
+│   │   │   └── admin/                 # 超管私聊控制台（全局配置、供应商/模型、用户记忆、TTS、人设、流控、主动、多Bot、MCP、代理问答）
 │   │   ├── middlewares/               # Redis Stream 快轨写入与 Update 追踪日志
 │   │   ├── request_middlewares/       # Telegram 429 Flood Retry 请求中间件
 │   │   └── utils/                     # 群状态与 Bot 竞选、图片处理、流控、HTML 渲染、语音单气泡交付
 │   ├── db/
-│   │   ├── models.py & tts_models.py  # SQLAlchemy 声明式实体模型
+│   │   ├── models.py & *_models.py    # SQLAlchemy 声明式实体模型（含 TTS 与用户/群记忆）
 │   │   ├── session.py & redis.py      # 异步 DB 连接池与 Redis 阻塞连接池
-│   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/llm/persona/tts/mcp_oauth/system_config）
+│   │   └── repositories/              # DAL 数据访问仓储（user/chat/message/chunk/user_memory/group_memory/llm/persona/tts/mcp_oauth/system_config）
 │   ├── services/
 │   │   ├── agent.py & agent_prompt.py # Bounded ReAct 智能体核心与 Prompt Cache 友好提示词
 │   │   ├── llm/                       # 原生 httpx 多协议 LLM 客户端（openai_compat / anthropic / gemini）
@@ -455,15 +464,16 @@ Chimey/
 │   │   ├── global_config*.py          # 全局配置中心 Schema 与进程内内存缓存
 │   │   ├── llm_config.py & billing.py # LLM 角色解析、Fernet 加解密与 Credits 计费结算
 │   │   ├── memory.py & search.py      # 工作记忆、Reply 树、两阶段混合检索与 Rerank
+│   │   ├── user_memory/               # 群内隔离用户语义记忆与群公共常识服务、安全护栏、热注入与后台提炼器
 │   │   ├── embedding.py & rerank.py   # Embedding 直连维度校验与多厂商容错 Rerank 服务
 │   │   ├── vision.py & persona.py     # 多模态视觉适配与预设人设解析
 │   │   ├── tts/                       # 可扩展 TTS 语音合成服务、情绪标签解析与双阈值判定
 │   │   ├── proactive/                 # 主动搭话雷达、System-One 客户端、打分器与负反馈状态管理
-│   │   └── tools/                     # Agent Tool Schema、沙箱派发、历史检索与 Web Search
+│   │   └── tools/                     # Agent Tool Schema、沙箱派发、历史检索、用户记忆与 Web Search
 │   ├── userbot/listener.py            # 可选 Telethon MTProto 旁路监听
 │   ├── utils/                         # 加密、时区守卫、耗时统计、Stream 工具
-│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker 常驻进程
-└── tests/                             # 600+ 自动化单元与集成测试用例
+│   └── workers/                       # IngestionWorker / ChunkerWorker / EmbeddingWorker / ProactiveWorker / UserMemoryWorker 常驻进程
+└── tests/                             # 620+ 自动化单元与集成测试用例
 ```
 
 </details>
@@ -561,7 +571,7 @@ uv run python scripts/build_vega_stage1_dataset.py --mode split
 
 ### 运行测试与代码检查
 
-项目包含 **600+ 自动化单元与集成测试用例**，覆盖流控与 Credits、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
+项目包含 **620+ 自动化单元与集成测试用例**，覆盖流控与 Credits、用户与群记忆、视觉适配、TTS 情绪解析与交付、时区守卫、ReAct 工具调度、预设人设、主动搭话、MCP OAuth 与国际化：
 
 ```bash
 # 运行全量测试
@@ -580,6 +590,7 @@ uv run ruff check .
 - [LLM 供应商注册表与 Credits 配额计费规格](docs/specs/2026-11-02-llm-provider-and-credit-quota-spec.md)
 - [多机器人管理规格](docs/specs/2026-11-11-multi-bot-management-spec.md)
 - [可扩展语音生成（TTS）设计计划](docs/plans/2026-12-05-tts-voice-generation-plan.md)
+- [用户语义记忆与群公共常识设计规格](docs/specs/2026-12-27-user-memory-design-spec.md)
 - [Vega System-One Sidecar 部署与调优指南](sidecars/vega/README.md)
 
 ---
