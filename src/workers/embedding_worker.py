@@ -58,6 +58,7 @@ class EmbeddingWorker:
         self._warned_unconfigured = False
         self._backoff_until: float = 0.0
         self._consecutive_failures: int = 0
+        self._scan_cursor: tuple[datetime, int] | None = None
 
     @property
     def recent_days(self) -> int | None:
@@ -108,23 +109,60 @@ class EmbeddingWorker:
             getattr(self.embedding_service, "api_base", None),
         )
 
-    async def _embed_one_batch(self, cutoff: datetime | None) -> int:
+    async def _embed_one_batch(
+        self,
+        cutoff: datetime | None,
+        cursor: tuple[datetime, int] | None = None,
+    ) -> tuple[int, int, tuple[datetime, int] | None]:
+        """执行单批向量补全，返回 (写回条数, 拉取分块数, 下一游标或 None)。"""
+        query_kwargs: dict[str, object] = {"cutoff_time": cutoff, "limit": self.batch_size}
+        if cursor is not None:
+            query_kwargs["before_end_time"] = cursor[0]
+            query_kwargs["before_id"] = cursor[1]
+
         async with self.session_factory() as session:
-            chunks = await self.chunk_repo.get_unembedded_chunks(
-                session, cutoff_time=cutoff, limit=self.batch_size
+            chunks = await self.chunk_repo.get_unembedded_chunks(session, **query_kwargs)
+            if not chunks:
+                return 0, 0, None
+            content_map = await self.chunk_repo.hydrate_chunks(
+                session,
+                chunks,
+                max_single_message_length=get_global_config().chunker_single_message_max_length,
             )
-        if not chunks:
-            return 0
+
+        fetched_count = len(chunks)
+        last_chunk = chunks[-1]
+        last_end_time = getattr(last_chunk, "end_time", None)
+        last_id = getattr(last_chunk, "id", None)
+        tail_cursor = (
+            (last_end_time, int(last_id))
+            if last_end_time is not None and last_id is not None
+            else None
+        )
+
+        hydratable = [(c, content_map[c.id]) for c in chunks if content_map.get(c.id)]
+        missing_ids = [c.id for c in chunks if not content_map.get(c.id)]
+        if missing_ids:
+            logger.warning(
+                "⚠️ [EmbeddingWorker] 以下分块在 messages 表中无对应正文，跳过本轮向量化并推进游标: %s",
+                missing_ids,
+            )
+        if not hydratable:
+            # 整批均为无源消息分块时推进 keyset 游标，防止永久卡死阻塞更早的分块
+            next_cursor = tail_cursor if fetched_count >= self.batch_size else None
+            return 0, fetched_count, next_cursor
 
         t_start = time.perf_counter()
         snap_before = self._snapshot_config()
-        texts = [c.raw_content for c in chunks]
+        texts = [text for _, text in hydratable]
         vectors = await self.embedding_service.get_embeddings(texts)
         # 在途请求期间若管理员关闭开关或切换了模型/地址，放弃回写避免不同向量空间混用
         if not self._is_ready() or self._snapshot_config() != snap_before:
             logger.info("⏸️ [EmbeddingWorker] 请求期间配置已变更或关闭，丢弃过期批次写回。")
-            return 0
-        id_to_vector = {chunk.id: vec for chunk, vec in zip(chunks, vectors, strict=True)}
+            return 0, fetched_count, None
+        id_to_vector = {
+            chunk.id: vec for (chunk, _), vec in zip(hydratable, vectors, strict=True)
+        }
         async with self.session_factory.begin() as session:
             updated = await self.chunk_repo.update_chunk_embeddings(session, id_to_vector)
         elapsed = time.perf_counter() - t_start
@@ -134,7 +172,9 @@ class EmbeddingWorker:
             len(vectors[0]) if vectors else 0,
             elapsed,
         )
-        return updated
+        # 本批存在跳过的空分块时推进游标，避免下批反复捞到同一批空分块
+        next_cursor = tail_cursor if (missing_ids and fetched_count >= self.batch_size) else None
+        return updated, fetched_count, next_cursor
 
     async def run_once(self) -> int:
         """执行一轮受控小批量异步向量补全，返回本次写回的分块数。"""
@@ -149,13 +189,18 @@ class EmbeddingWorker:
             if not self.running or not self._is_ready():
                 break
             try:
-                count = await self._embed_one_batch(cutoff)
+                count, fetched, next_cursor = await self._embed_one_batch(
+                    cutoff, cursor=self._scan_cursor
+                )
             except Exception as exc:
                 self._record_failure_backoff(exc)
                 break
             self._reset_backoff()
+            self._scan_cursor = next_cursor
             total_embedded += count
-            if count < self.batch_size:
+            if fetched < self.batch_size:
+                # 已经扫到窗口尾部，重置游标以便下一轮重新从最新分块开始
+                self._scan_cursor = None
                 break
         return total_embedded
 

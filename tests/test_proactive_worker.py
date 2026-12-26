@@ -7,7 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from src.config import settings
-from src.db.models import Chat, ChatLLMConfig, LLMModel, LLMProvider, Message
+from src.db.models import Chat, ChatLLMConfig, LLMModel, LLMProvider
 from src.services.llm_config import encrypt_api_key
 from src.services.memory import WorkingMemoryMessages
 from src.services.proactive.scorer import ScorerDecision
@@ -156,7 +156,7 @@ async def test_worker_check_already_answered(mock_bot):
 
     # 1. 模拟有其他真人回复该消息 -> 判定已解决 (True)
     mock_res_reply = MagicMock()
-    mock_res_reply.scalars.return_value.first.return_value = Message(id=1, text="用这个方法试试")
+    mock_res_reply.scalar_one_or_none.return_value = 1
     session.execute.return_value = mock_res_reply
 
     already_answered = await worker._check_if_already_answered(
@@ -170,7 +170,7 @@ async def test_worker_check_already_answered(mock_bot):
 
     # 2. 模拟无人回复，但提问者后续发言“已经解决了” -> 判定已解决 (True)
     mock_res_no_reply = MagicMock()
-    mock_res_no_reply.scalars.return_value.first.return_value = None
+    mock_res_no_reply.scalar_one_or_none.return_value = None
 
     mock_res_followup = MagicMock()
     mock_res_followup.all.return_value = [("好了，自己搞定了",)]

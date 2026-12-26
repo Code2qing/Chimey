@@ -3,14 +3,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.db.models import Chat, Message
+from src.db.models import Message
 from src.db.repositories.message import MessageRepository
 from src.utils.timezone import (
     format_datetime_for_chat,
     parse_iso_with_chat_timezone,
 )
-from src.workers.chunker_worker import ChunkerWorker
-from tests.conftest import FakeSessionFactory
 
 
 def test_parse_iso_with_chat_timezone_naive_timestamp():
@@ -81,21 +79,14 @@ async def test_message_repo_search_localized_output():
 
 
 @pytest.mark.asyncio
-async def test_chunker_worker_localizes_raw_content():
-    """测试 ChunkerWorker 打包 raw_content 时依据群设置的时区转换时间戳"""
-    chat_id = -100888
-    mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
-
-    # 模拟群时区为 Asia/Shanghai
-    mock_chat = Chat(chat_id=chat_id, title="Shanghai Group", timezone="Asia/Shanghai")
-    mock_chat_repo = AsyncMock()
-    mock_chat_repo.get_chat.return_value = mock_chat
+async def test_chunk_hydration_localizes_timezone():
+    """测试动态回查拼装分块正文时依据群设置的时区转换时间戳"""
+    from src.utils.formatting import format_chunk_messages
 
     # 构造一条 UTC 12:00 发送的消息
     m1 = Message(
         id=1,
-        chat_id=chat_id,
+        chat_id=-100888,
         message_id=10,
         user_id=101,
         full_name="Alice",
@@ -103,25 +94,8 @@ async def test_chunker_worker_localizes_raw_content():
         created_at=datetime(2026, 9, 18, 12, 0, 0, tzinfo=UTC),
         chunked=False,
     )
-    messages = [m1] * 25  # 25条触发容量上限
 
-    mock_msg_repo = AsyncMock()
-    mock_msg_repo.get_unchunked_stats.return_value = (25, messages[-1].created_at)
-    mock_msg_repo.get_unchunked_batch.return_value = messages
-
-    mock_chunk_repo = AsyncMock()
-    session_factory = FakeSessionFactory(mock_session)
-
-    worker = ChunkerWorker(
-        session_factory=session_factory,
-        chat_repo=mock_chat_repo,
-        message_repo=mock_msg_repo,
-        chunk_repo=mock_chunk_repo,
-    )
-
-    await worker.process_chat_chunks(chat_id)
-
-    mock_chunk_repo.create_chunk.assert_called_once()
-    raw_content = mock_chunk_repo.create_chunk.call_args.kwargs["raw_content"]
-    # 验证 raw_content 中格式化出来的必须是群本地时间 20:00:00，绝非 UTC 12:00:00
-    assert "[2026-09-18 20:00:00]" in raw_content
+    content = format_chunk_messages([m1], timezone_str="Asia/Shanghai")
+    # 验证格式化出来的必须是群本地时间 20:00:00，绝非 UTC 12:00:00
+    assert "[2026-09-18 20:00:00]" in content
+    assert "[message_id: 10] [2026-09-18 20:00:00] Alice: 吃完晚饭去跑步" == content

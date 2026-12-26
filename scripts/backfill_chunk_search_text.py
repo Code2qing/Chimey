@@ -1,14 +1,15 @@
 """dialogue_chunks.search_text 本地 jieba 分词回填脚本
 
-用于为存量会话分块（dialogue_chunks 表）清洗元数据（message_id / reply_to / 时间戳 / 截断后缀）
-并生成基于 jieba 搜索模式的空格分词文本写入 search_text 列，供 pg_textsearch (simple) BM25 索引使用。
+用于按分块消息边界从 messages + users 批量回查原始消息，
+重新生成基于 jieba 搜索模式的空格分词文本写入 dialogue_chunks.search_text 列，
+供 pg_textsearch (simple) BM25 索引使用。
 
 使用方式：
     1. 常规增量回填（仅处理 search_text 为空的分块）：
        uv run python scripts/backfill_chunk_search_text.py
     2. 生产大库推荐（30 万+ 分块，多进程并行分词 + 先删后并行重建 BM25 索引）：
        uv run python scripts/backfill_chunk_search_text.py --rebuild-index --workers 4
-    3. 强制全量重算（修改分词/停用词策略后使用）：
+    3. 强制全量重算（修改分词/停用词/单条截断策略后使用）：
        uv run python scripts/backfill_chunk_search_text.py --force --rebuild-index --workers 4
     4. 演练预览前几条效果（只读首批样本，不写库）：
        uv run python scripts/backfill_chunk_search_text.py --dry-run
@@ -22,6 +23,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -29,9 +31,11 @@ from sqlalchemy import func, select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from src.db.models import DialogueChunk  # noqa: E402
+from src.db.repositories.chunk_hydration import fetch_messages_for_chunks  # noqa: E402
 from src.db.search_constants import BM25_CHUNKS_INDEX_NAME, BM25_TEXT_CONFIG  # noqa: E402
 from src.db.session import async_session_factory, close_db_engine, engine  # noqa: E402
-from src.utils.tokenizer import tokenize_chunk_for_search  # noqa: E402
+from src.services.global_config import get_global_config, global_config_store  # noqa: E402
+from src.utils.tokenizer import tokenize_messages_for_search  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -96,9 +100,14 @@ async def _fetch_batch(
     batch_size: int,
     chat_id: int | None,
     force: bool,
-) -> list[tuple[int, str]]:
+) -> list[dict[str, int]]:
     stmt = (
-        select(DialogueChunk.id, DialogueChunk.raw_content)
+        select(
+            DialogueChunk.id,
+            DialogueChunk.chat_id,
+            DialogueChunk.start_message_id,
+            DialogueChunk.end_message_id,
+        )
         .where(DialogueChunk.id > last_id)
         .order_by(DialogueChunk.id.asc())
         .limit(batch_size)
@@ -108,7 +117,15 @@ async def _fetch_batch(
     if not force:
         stmt = stmt.where(DialogueChunk.search_text == "")
     rows = (await session.execute(stmt)).fetchall()
-    return [(row.id, row.raw_content) for row in rows]
+    return [
+        {
+            "id": int(row.id),
+            "chat_id": int(row.chat_id),
+            "start_message_id": int(row.start_message_id),
+            "end_message_id": int(row.end_message_id),
+        }
+        for row in rows
+    ]
 
 
 async def _bulk_update_search_text(
@@ -125,20 +142,39 @@ async def _bulk_update_search_text(
     await session.execute(stmt, {"ids": ids, "texts": texts})
 
 
+def _tokenize_worker_item(item: tuple[list[dict[str, Any]], int]) -> str:
+    messages, max_message_length = item
+    return tokenize_messages_for_search(messages, max_message_length=max_message_length)
+
+
 def _tokenize_batch(
-    raw_texts: list[str], executor: ProcessPoolExecutor | None
+    chunk_messages: list[list[dict[str, Any]]],
+    max_message_length: int,
+    executor: ProcessPoolExecutor | None,
 ) -> list[str]:
     if executor is None:
-        return [tokenize_chunk_for_search(raw) for raw in raw_texts]
-    chunksize = max(1, len(raw_texts) // max(1, executor._max_workers * 4))
-    return list(executor.map(tokenize_chunk_for_search, raw_texts, chunksize=chunksize))
+        return [
+            tokenize_messages_for_search(msgs, max_message_length=max_message_length)
+            for msgs in chunk_messages
+        ]
+    tasks = [(msgs, max_message_length) for msgs in chunk_messages]
+    chunksize = max(1, len(tasks) // max(1, executor._max_workers * 4))
+    return list(executor.map(_tokenize_worker_item, tasks, chunksize=chunksize))
 
 
-def _print_dry_run_samples(batch: list[tuple[int, str]], tokenized: list[str]) -> None:
-    for (cid, raw), tokens in list(zip(batch, tokenized))[:3]:
-        first_line = (raw.splitlines() or [""])[0][:120]
-        print(f"\n--- [Dry Run 样例] Chunk ID: {cid} ---")
-        print("RAW   :", first_line)
+def _print_dry_run_samples(
+    batch: list[dict[str, int]],
+    chunk_messages: list[list[dict[str, Any]]],
+    tokenized: list[str],
+) -> None:
+    for chunk_meta, msgs, tokens in list(zip(batch, chunk_messages, tokenized, strict=False))[:3]:
+        first_preview = (
+            f"{msgs[0].get('full_name') or msgs[0].get('username') or ''}: {msgs[0].get('text') or ''}"[:120]
+            if msgs
+            else "(无对应原始消息)"
+        )
+        print(f"\n--- [Dry Run 样例] Chunk ID: {chunk_meta['id']} ({len(msgs)} msgs) ---")
+        print("SAMPLE:", first_preview)
         print("TOKENS:", tokens[:160])
     print("----------------------------------------")
 
@@ -160,7 +196,7 @@ async def backfill_search_text(
     force: bool = False,
     rebuild_index: bool = False,
 ) -> dict[str, int]:
-    """批量清洗并回填 dialogue_chunks.search_text。"""
+    """按分块消息区间回查 messages + users 并批量重算 dialogue_chunks.search_text。"""
     global _shutdown_requested
     _shutdown_requested = False
 
@@ -191,6 +227,7 @@ async def backfill_search_text(
         await _drop_bm25_index()
         index_dropped = True
 
+    max_msg_len = get_global_config().chunker_single_message_max_length
     executor = ProcessPoolExecutor(max_workers=workers) if workers > 1 and not dry_run else None
     last_id = 0
     try:
@@ -200,15 +237,17 @@ async def backfill_search_text(
                 if not batch:
                     break
 
-                last_id = batch[-1][0]
-                ids = [cid for cid, _ in batch]
-                raw_texts = [raw for _, raw in batch]
-                tokenized = _tokenize_batch(raw_texts, executor)
+                last_id = batch[-1]["id"]
+                ids = [item["id"] for item in batch]
+                messages_map = await fetch_messages_for_chunks(
+                    session, batch, include_users=False
+                )
+                chunk_messages = [messages_map.get(cid, []) for cid in ids]
+                tokenized = _tokenize_batch(chunk_messages, max_msg_len, executor)
                 stats["scanned"] += len(batch)
 
                 if dry_run:
-                    _print_dry_run_samples(batch, tokenized)
-                    stats["updated"] += len(batch)
+                    _print_dry_run_samples(batch, chunk_messages, tokenized)
                     break
 
                 await _bulk_update_search_text(session, ids, tokenized)
@@ -248,7 +287,7 @@ async def backfill_search_text(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="批量清洗 dialogue_chunks 元数据并用本地 jieba 回填 search_text 列"
+        description="按分块消息边界回查 messages 并用本地 jieba 回填 dialogue_chunks.search_text 列"
     )
     parser.add_argument("--chat-id", type=int, default=None, help="仅回填指定群组 ID")
     parser.add_argument("--batch-size", type=int, default=1000, help="每批更新条数（默认 1000）")
@@ -272,6 +311,7 @@ def main() -> None:
 
     async def _runner() -> None:
         try:
+            await global_config_store.load(async_session_factory)
             await backfill_search_text(
                 chat_id=args.chat_id,
                 batch_size=max(1, args.batch_size),

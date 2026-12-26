@@ -47,7 +47,8 @@ def _append_next_cursor(
         return
     last_msg = messages[-1]
     if isinstance(last_msg, dict) and "message_id" in last_msg:
-        key = "next_before_message_id" if order == "desc" else "next_after_message_id"
+        normalized_order = order.strip().lower() if isinstance(order, str) else "asc"
+        key = "next_before_message_id" if normalized_order == "desc" else "next_after_message_id"
         result[key] = last_msg["message_id"]
 
 
@@ -67,9 +68,16 @@ async def exec_search_chat_history(
     user_repo: UserRepository = default_user_repo,
 ) -> dict[str, Any]:
     """检索指定时间区间的原始群聊记录（支持不可变 user_id 实体消歧与时区防呆对齐）"""
+    clean_speaker = speaker_name.strip() if speaker_name else ""
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, chat_id, speaker_name, user_repo
+        session, chat_id, clean_speaker or None, user_repo
     )
+    if clean_speaker and not matched_user_ids:
+        return {
+            "entity_resolution": None,
+            "messages": [],
+            "has_more": False,
+        }
 
     messages, has_more = await message_repo.search_chat_history(
         session=session,
@@ -77,7 +85,6 @@ async def exec_search_chat_history(
         start_time=start_time,
         end_time=end_time,
         user_ids=matched_user_ids or None,
-        speaker_name=speaker_name if not matched_user_ids else None,
         keywords=keywords,
         limit=limit,
         order=order,
@@ -107,9 +114,17 @@ async def exec_count_messages_or_events(
     user_repo: UserRepository = default_user_repo,
 ) -> dict[str, Any]:
     """统计时间段内的关键词匹配频次与样本提取（支持不可变 user_id 穿透改名与时区防呆对齐）"""
+    clean_speaker = speaker_name.strip() if speaker_name else ""
     matched_user_ids, entity_metadata = await _resolve_speaker_metadata(
-        session, chat_id, speaker_name, user_repo
+        session, chat_id, clean_speaker or None, user_repo
     )
+    if clean_speaker and not matched_user_ids:
+        return {
+            "matching_count": 0,
+            "keywords": keywords,
+            "samples": [],
+            "note": "请仔细核查 samples 列表中的真实语境，区分'口头谈论'与'实际动作发生'。",
+        }
 
     stats = await message_repo.count_messages_or_events(
         session=session,
@@ -118,7 +133,6 @@ async def exec_count_messages_or_events(
         end_time=end_time,
         keywords=keywords,
         user_ids=matched_user_ids or None,
-        speaker_name=speaker_name if not matched_user_ids else None,
         timezone_str=timezone_str,
     )
     if entity_metadata:

@@ -141,7 +141,7 @@ docker compose -f docker-compose.example.yml up -d
 
 | 扩展名 | 来源 / 协议 | 用途 | 备注 |
 | :--- | :--- | :--- | :--- |
-| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.7（支持 HNSW） |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector)（PostgreSQL License） | `dialogue_chunks` HNSW 向量语义召回 | 需 ≥ 0.8（支持 HNSW 与 `hnsw.iterative_scan`） |
 | **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch)（PostgreSQL License） | `dialogue_chunks` BM25 全文相关性排序（配合本地 `jieba` 分词） | **必须在 `postgresql.conf` 配置 `shared_preload_libraries = 'pg_textsearch'` 并重启生效**；需 PG 17/18/19 |
 | **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm)（PostgreSQL License） | `messages` 表 `(chat_id, lower(text))` 1~2 字中文与大小写不敏感子串加速 | 需 `v1.2` 及以上以支持 PG 18 |
 | **`btree_gin`** | PostgreSQL 内置 `contrib` | 支持标量 `chat_id` 与 `pg_bigm` 联合建立复合 GIN 索引 | 标准 PG 发行版自带 |
@@ -424,7 +424,6 @@ Chimey/
 │   ├── deploy/                        # deploy.sh 模块化组件（i18n、向导、校验、依赖安装、Docker/uv 运维、预检）
 │   ├── import_history_json.py         # Telegram Desktop 导出 JSON 历史入库与分块（支持断点续传）
 │   ├── rebuild_embedding_dimension.py # 重建 dialogue_chunks.embedding 向量列维度与 HNSW 索引
-│   ├── refresh_chunks_raw_content.py  # 存量分块就地刷新脚本（免重跑 Embedding）
 │   └── build_vega_stage1_dataset.py   # Vega Stage 1 离线抽样、教师标注与分层时序切分入口
 ├── sidecars/vega/                     # 可选本地自建 /v1/systemone Sidecar（基于 vegaml）
 ├── src/
@@ -541,16 +540,7 @@ uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
 
 重建完成后同步更新 `.env` 中的 `EMBEDDING_DIMENSIONS` 并**重启 Chimey 主服务**（刷新启动期缓存的数据库维度），开启 Embedding 开关后由后台 `EmbeddingWorker` 自动按新模型重新补齐向量。
 
-### 3. 存量分块格式就地刷新 (`refresh_chunks_raw_content.py`)
-
-当分块格式升级（如补齐 `[message_id: ID]` 锚点）时，秒级就地刷新 `dialogue_chunks`，**无需重跑 Embedding，零额外费用**：
-
-```bash
-uv run python scripts/refresh_chunks_raw_content.py --dry-run   # 预演检查
-uv run python scripts/refresh_chunks_raw_content.py             # 正式刷新
-```
-
-### 4. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
+### 3. Vega Stage 1 离线数据集构建与策略微调 (`build_vega_stage1_dataset.py`)
 
 用于从存量 `messages` 抽样构建适配 [`sidecars/vega/fit.py`](sidecars/vega/fit.py) 的训练/校准/验证集（Sidecar 部署与调优详见 [`sidecars/vega/README.md`](sidecars/vega/README.md)）：
 

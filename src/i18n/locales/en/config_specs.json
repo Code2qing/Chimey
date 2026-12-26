@@ -186,7 +186,7 @@
   "gcfg.spec.stream_pending_sweep_seconds.label": "Pending Sweep",
   "gcfg.spec.stream_pending_sweep_seconds.hint": "Interval in seconds for IngestionWorker to reclaim pending messages (1–86400, default 60).",
   "gcfg.spec.chunker_single_message_max_length.label": "Chunk Msg Max",
-  "gcfg.spec.chunker_single_message_max_length.hint": "Max characters per message in chunk raw_content &amp; search_text (integer 50–10000, default 500).",
+  "gcfg.spec.chunker_single_message_max_length.hint": "Max characters per message in chunk search_text &amp; dynamically assembled chunk content (integer 50–10000, default 500).",
 
   "ret.wiz.embed_title": "🧭 <b>Embedding Provider Wizard</b>",
   "ret.wiz.embed_desc": "Current DB vector column dimension: <code>{dim}d</code>.\nChoose a provider below (auto-fills API Base &amp; recommended model; Cloudflare only needs Account ID &amp; Token):",

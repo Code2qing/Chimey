@@ -210,18 +210,22 @@ async def check_already_answered_in_db(
     trigger_user_id: int,
 ) -> bool:
     """Stage 2 DB 查询：检查是否有真人回复或提问者本人表示已解决。"""
-    from sqlalchemy import select
+    from sqlalchemy import literal, select
 
     from src.db.models import Message
 
-    stmt = select(Message).where(
-        Message.chat_id == chat_id,
-        Message.reply_to_message_id == target_message_id,
-        Message.message_id > target_message_id,
-        Message.is_bot.is_(False),
-        Message.is_self.is_(False),
+    stmt = (
+        select(literal(1))
+        .where(
+            Message.chat_id == chat_id,
+            Message.reply_to_message_id == target_message_id,
+            Message.message_id > target_message_id,
+            Message.is_bot.is_(False),
+            Message.is_self.is_(False),
+        )
+        .limit(1)
     )
-    if (await session.execute(stmt)).scalars().first():
+    if (await session.execute(stmt)).scalar_one_or_none() is not None:
         logger.info("群组 %s 消息 %s 已被真人回复，取消主动介入", chat_id, target_message_id)
         return True
     followup_stmt = (
@@ -231,6 +235,7 @@ async def check_already_answered_in_db(
             Message.user_id == trigger_user_id,
             Message.message_id > target_message_id,
         )
+        .order_by(Message.message_id.asc())
         .limit(100)
     )
     solved_keywords = (

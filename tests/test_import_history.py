@@ -159,12 +159,13 @@ async def test_import_json_history_mocked(tmp_path):
 
         mock_chat_repo.upsert_chats_batch.assert_called_once()
         mock_user_repo.upsert_users_batch.assert_called_once()
+        assert mock_user_repo.upsert_users_batch.call_args.kwargs["update_current"] is False
         mock_msg_repo.bulk_insert_idempotent.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_import_only_chunk_from_json(tmp_path):
-    """测试 --only-chunk 模式下跳过原始消息表写入，直接写入分块"""
+async def test_import_only_chunk_skips_when_db_has_no_unchunked_messages(tmp_path):
+    """测试 --only-chunk 模式下不再支持零 messages 落库直出分块，库中无未分块消息时不创建孤儿分块"""
     sample_data = {
         "name": "Chunk Group",
         "type": "public_supergroup",
@@ -187,73 +188,52 @@ async def test_import_only_chunk_from_json(tmp_path):
     mock_user_repo = AsyncMock()
     mock_msg_repo = AsyncMock()
     mock_msg_repo.get_unchunked_stats.return_value = (0, None)
-
     mock_chunk_repo = AsyncMock()
-    mock_embed = AsyncMock()
-    mock_embed.get_embedding.return_value = [0.1] * 1024
 
     with (
         patch("scripts.import_history_json.chat_repo", mock_chat_repo),
         patch("scripts.import_history_json.user_repo", mock_user_repo),
         patch("scripts.import_history_json.message_repo", mock_msg_repo),
         patch("scripts.import_history_json.chunk_repo", mock_chunk_repo),
-        patch("scripts.import_history_json.EmbeddingService", return_value=mock_embed),
     ):
         await import_json_history(
             json_file_path=str(json_file),
             target_chat_id=-10011223344,
-            enable_ingest=False,  # 只分块不入库
+            enable_ingest=False,
             enable_chunking=True,
         )
 
         mock_msg_repo.bulk_insert_idempotent.assert_not_called()
-        mock_chunk_repo.create_chunk.assert_called_once()
-        raw_content = mock_chunk_repo.create_chunk.call_args.kwargs["raw_content"]
-        assert "[message_id: 10]" in raw_content
-        assert "Alice: Chunk message test" in raw_content
+        mock_chunk_repo.create_chunk.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_import_with_start_time_filter(tmp_path):
-    """测试带有 start_time 参数时的分块过滤行为"""
-    sample_data = {
-        "name": "Time Group",
-        "type": "public_supergroup",
-        "id": 55667788,
-        "messages": [
-            {
-                "id": 1,
-                "type": "message",
-                "date": "2025-01-01T10:00:00",
-                "date_unixtime": "1735725600",
-                "from": "Old User",
-                "from_id": "user101",
-                "text": "Old message",
-            },
-            {
-                "id": 2,
-                "type": "message",
-                "date": "2026-03-01T10:00:00",
-                "date_unixtime": "1772359200",
-                "from": "New User",
-                "from_id": "user102",
-                "text": "New message",
-            },
-        ],
-    }
-    json_file = tmp_path / "result.json"
-    json_file.write_text(json.dumps(sample_data), encoding="utf-8")
+async def test_import_with_start_time_filter_on_db_messages():
+    """测试 --only-chunk 结合 start_time 参数对库内未分块消息执行切片（不再写 raw_content）"""
+    from types import SimpleNamespace
 
     mock_chat_repo = AsyncMock()
+    mock_chat_repo.get_chat.return_value = SimpleNamespace(timezone="Asia/Shanghai")
     mock_user_repo = AsyncMock()
     mock_msg_repo = AsyncMock()
-    mock_msg_repo.get_unchunked_stats.return_value = (0, None)
+    cutoff = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    new_msg = SimpleNamespace(
+        id=2,
+        chat_id=-10055667788,
+        message_id=2,
+        user_id=102,
+        full_name="New User",
+        username=None,
+        text="New message",
+        reply_to_message_id=None,
+        created_at=datetime(2026, 3, 1, 10, 0, 0, tzinfo=UTC),
+    )
+    mock_msg_repo.get_unchunked_stats.side_effect = [(1, new_msg.created_at), (1, new_msg.created_at)]
+    mock_msg_repo.get_unchunked_batch.side_effect = [[new_msg], []]
 
     mock_chunk_repo = AsyncMock()
     mock_embed = AsyncMock()
     mock_embed.get_embedding.return_value = [0.1] * 1024
-
-    cutoff = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 
     with (
         patch("scripts.import_history_json.chat_repo", mock_chat_repo),
@@ -263,23 +243,27 @@ async def test_import_with_start_time_filter(tmp_path):
         patch("scripts.import_history_json.EmbeddingService", return_value=mock_embed),
     ):
         await import_json_history(
-            json_file_path=str(json_file),
+            json_file_path=None,
             target_chat_id=-10055667788,
             enable_ingest=False,
             enable_chunking=True,
             start_time=cutoff,
+            with_embedding=True,
         )
 
-        assert mock_msg_repo.get_unchunked_stats.call_count == 1
-        call_args, call_kwargs = mock_msg_repo.get_unchunked_stats.call_args
-        assert call_args[1] == -10055667788
-        assert call_kwargs["start_time"] == cutoff
-        assert call_kwargs["max_count"] == 1
+        assert mock_msg_repo.get_unchunked_stats.call_count == 2
+        first_call_args, first_call_kwargs = mock_msg_repo.get_unchunked_stats.call_args_list[0]
+        assert first_call_args[1] == -10055667788
+        assert first_call_kwargs["start_time"] == cutoff
+        assert first_call_kwargs["max_count"] == 1
         assert mock_chunk_repo.create_chunk.call_count == 1
-        created_chunk_call = mock_chunk_repo.create_chunk.call_args
-        # 应该只切片了 2026 年以后的新消息，老消息被过滤
-        assert "New message" in created_chunk_call.kwargs["raw_content"]
-        assert "Old message" not in created_chunk_call.kwargs["raw_content"]
+        chunk_kwargs = mock_chunk_repo.create_chunk.call_args.kwargs
+        assert "raw_content" not in chunk_kwargs
+        assert chunk_kwargs["start_message_id"] == 2
+        assert chunk_kwargs["end_message_id"] == 2
+        assert "new" in chunk_kwargs["search_text"]
+        assert mock_embed.get_embedding.await_count == 1
+        assert "New message" in mock_embed.get_embedding.call_args[0][0]
 
 
 @pytest.mark.asyncio

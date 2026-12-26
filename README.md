@@ -135,7 +135,7 @@ Requires **PostgreSQL 17+ (18 recommended)** with these extensions and **Redis 7
 
 | Extension | Source / License | Purpose | Notes |
 | :--- | :--- | :--- | :--- |
-| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL License) | HNSW semantic vector search on `dialogue_chunks` | ≥ 0.7 (HNSW) |
+| **`vector`** (`pgvector`) | [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL License) | HNSW semantic vector search on `dialogue_chunks` | ≥ 0.8 (HNSW + `hnsw.iterative_scan`) |
 | **`pg_textsearch`** | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch) (PostgreSQL License) | BM25 full-text ranking on `dialogue_chunks` | **Must set `shared_preload_libraries = 'pg_textsearch'` in `postgresql.conf` and restart** |
 | **`pg_bigm`** | [pgbigm/pg_bigm](https://github.com/pgbigm/pg_bigm) (PostgreSQL License) | Case-insensitive & 1–2 char CJK substring acceleration on `messages` | `v1.2+` for PG 18 |
 | **`btree_gin`** | PostgreSQL built-in `contrib` | Composite GIN index combining `chat_id` and `pg_bigm` | Bundled with PG |
@@ -388,14 +388,7 @@ uv run python scripts/rebuild_embedding_dimension.py --dimensions 1536 --yes
 
 Then update `EMBEDDING_DIMENSIONS` in `.env` and restart Chimey.
 
-### 3. In-Place Chunk Content Refresh (`refresh_chunks_raw_content.py`)
-
-```bash
-uv run python scripts/refresh_chunks_raw_content.py --dry-run
-uv run python scripts/refresh_chunks_raw_content.py
-```
-
-### 4. Vega Stage 1 Offline Dataset Builder (`build_vega_stage1_dataset.py`)
+### 3. Vega Stage 1 Offline Dataset Builder (`build_vega_stage1_dataset.py`)
 
 Build training/calibration/evaluation datasets for [`sidecars/vega`](sidecars/vega/README.md):
 

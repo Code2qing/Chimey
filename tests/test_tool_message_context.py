@@ -76,15 +76,13 @@ async def test_message_repository_get_message_context_success():
 
     # 模拟三次 execute: 1. target 消息，2. before 列表 (desc 查出后反转)，3. after 列表 (asc 查出)
     mock_session.execute.side_effect = [
-        MagicMock(scalar_one_or_none=MagicMock(return_value=target_msg)),
+        MagicMock(one_or_none=MagicMock(return_value=(target_msg, "Bob", "bob"))),
         MagicMock(
-            scalars=MagicMock(
-                return_value=MagicMock(all=MagicMock(return_value=[before_msg2, before_msg1]))
+            fetchall=MagicMock(
+                return_value=[(before_msg2, "Charlie", "charlie"), (before_msg1, "AliceNew", "alice")]
             )
         ),
-        MagicMock(
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[after_msg1])))
-        ),
+        MagicMock(fetchall=MagicMock(return_value=[(after_msg1, "David", "david")])),
     ]
 
     res = await repo.get_message_context(
@@ -118,7 +116,7 @@ async def test_message_repository_get_message_context_not_found():
     """测试指定消息不存在时返回结构化错误与空列表"""
     repo = MessageRepository()
     mock_session = AsyncMock()
-    mock_session.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    mock_session.execute.return_value = MagicMock(one_or_none=MagicMock(return_value=None))
 
     res = await repo.get_message_context(
         session=mock_session,
@@ -181,9 +179,9 @@ async def test_message_repository_get_surrounding_messages_success():
     )
 
     mock_session.execute.side_effect = [
-        MagicMock(scalar_one_or_none=MagicMock(return_value=target_msg)),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[before_msg])))),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[after_msg])))),
+        MagicMock(one_or_none=MagicMock(return_value=(target_msg, "Bob", "bob"))),
+        MagicMock(fetchall=MagicMock(return_value=[(before_msg, "Alice", "alice")])),
+        MagicMock(fetchall=MagicMock(return_value=[(after_msg, "Charlie", "charlie")])),
     ]
 
     res = await repo.get_surrounding_messages(
@@ -232,9 +230,9 @@ async def test_message_repository_get_surrounding_messages_missing_target_and_cl
     )
 
     mock_session.execute.side_effect = [
-        MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[before_msg])))),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[after_msg])))),
+        MagicMock(one_or_none=MagicMock(return_value=None)),
+        MagicMock(fetchall=MagicMock(return_value=[(before_msg, "Alice", "alice")])),
+        MagicMock(fetchall=MagicMock(return_value=[(after_msg, "Charlie", "charlie")])),
     ]
     res = await repo.get_surrounding_messages(
         session=mock_session,
@@ -252,7 +250,7 @@ async def test_message_repository_get_surrounding_messages_missing_target_and_cl
 
     # before_limit=0, after_limit=0 且 target 缺失时仅查 1 次并返回空
     mock_session2 = AsyncMock()
-    mock_session2.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    mock_session2.execute.return_value = MagicMock(one_or_none=MagicMock(return_value=None))
     res_zero = await repo.get_surrounding_messages(
         session=mock_session2,
         chat_id=123,
@@ -278,7 +276,7 @@ async def test_message_repository_get_message_context_zero_limits():
         reply_to_message_id=None,
     )
     mock_session.execute.return_value = MagicMock(
-        scalar_one_or_none=MagicMock(return_value=target_msg)
+        one_or_none=MagicMock(return_value=(target_msg, "Alice", "alice"))
     )
 
     res = await repo.get_message_context(
@@ -463,9 +461,9 @@ async def test_message_repository_get_message_context_clamping():
         reply_to_message_id=None,
     )
     mock_session.execute.side_effect = [
-        MagicMock(scalar_one_or_none=MagicMock(return_value=target_msg)),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
-        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(one_or_none=MagicMock(return_value=(target_msg, "Alice", "alice"))),
+        MagicMock(fetchall=MagicMock(return_value=[])),
+        MagicMock(fetchall=MagicMock(return_value=[])),
     ]
 
     await repo.get_message_context(

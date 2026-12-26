@@ -89,7 +89,6 @@ async def test_search_chat_history_with_entity_resolution():
         start_time="2026-01-01T00:00:00+08:00",
         end_time="2026-01-01T23:59:59+08:00",
         user_ids=[987654321],
-        speaker_name=None,
         keywords=None,
         limit=50,
         order="asc",
@@ -122,7 +121,9 @@ async def test_chunk_repository_participant_filtering():
         participant_user_id=987654321,
     )
 
-    mock_session.execute.assert_called_once()
-    stmt = mock_session.execute.call_args[0][0]
+    assert mock_session.execute.await_count == 2
+    set_sql = str(mock_session.execute.call_args_list[0][0][0])
+    assert "SET LOCAL hnsw.iterative_scan = relaxed_order" in set_sql
+    stmt = mock_session.execute.call_args_list[1][0][0]
     # compiled query contains participant_user_ids
     assert "participant_user_ids" in str(stmt)

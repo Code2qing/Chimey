@@ -64,9 +64,10 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
             return [0.1, 0.2]
 
     chunk_repo = AsyncMock()
-    row = MagicMock(id=1, raw_content="c1", start_time=datetime(2026, 1, 1, tzinfo=UTC), end_time=datetime(2026, 1, 1, tzinfo=UTC))
+    row = MagicMock(id=1, chat_id=-1001, start_message_id=1, end_message_id=5, start_time=datetime(2026, 1, 1, tzinfo=UTC), end_time=datetime(2026, 1, 1, tzinfo=UTC))
     chunk_repo.vector_search.side_effect = lambda **kw: timeline.append("db:vector") or [row]
-    chunk_repo.bm25_search.side_effect = lambda **kw: timeline.append("db:bm25") or [MagicMock(id=2, raw_content="c2", start_time=row.start_time, end_time=row.end_time)]
+    chunk_repo.bm25_search.side_effect = lambda **kw: timeline.append("db:bm25") or [MagicMock(id=2, chat_id=-1001, start_message_id=6, end_message_id=10, start_time=row.start_time, end_time=row.end_time)]
+    chunk_repo.hydrate_chunks.side_effect = lambda *a, **kw: timeline.append("db:hydrate") or {1: "c1", 2: "c2"}
 
     search_svc = HybridSearchService(
         embedding_service=_FakeEmbed(),
@@ -82,11 +83,12 @@ async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     result = await exec_search_episodic_memory_uow(factory, chat_id=-1001, query="测试", search_service=search_svc, user_repo=AsyncMock())
 
     assert timeline.index("embed:http") < timeline.index("read:enter")
+    assert timeline.index("db:hydrate") < timeline.index("read:exit")
     assert timeline.index("read:exit") < timeline.index("rerank:http")
     # M14：只断言时序不够——返回 [] 也能过；须断言真实返回了 Stage-1 的两条候选
     assert isinstance(result, list) and len(result) == 2
     assert {r["chunk_id"] for r in result} == {1, 2}
-    assert {r["raw_content"] for r in result} == {"c1", "c2"}
+    assert {r["content"] for r in result} == {"c1", "c2"}
 
 
 @pytest.mark.asyncio
@@ -112,10 +114,11 @@ async def test_chunker_worker_separates_read_embedding_write_sessions():
     assert timeline.index("read:exit") < timeline.index("write:enter")
     assert timeline.index("write:commit") < timeline.index("write:exit")
 
-    # EmbeddingWorker UoW：读库关闭 -> 批量 Embedding HTTP -> 写库事务提交
+    # EmbeddingWorker UoW：读库(拉块 + 批量回查)关闭 -> 批量 Embedding HTTP -> 写库事务提交
     embed_timeline: list[str] = []
     emb_chunk_repo = AsyncMock()
-    emb_chunk_repo.get_unembedded_chunks.side_effect = lambda *a, **kw: embed_timeline.append("db:fetch") or [MagicMock(id=1, raw_content="hello")]
+    emb_chunk_repo.get_unembedded_chunks.side_effect = lambda *a, **kw: embed_timeline.append("db:fetch") or [MagicMock(id=1, chat_id=-1001, start_message_id=1, end_message_id=5)]
+    emb_chunk_repo.hydrate_chunks.side_effect = lambda *a, **kw: embed_timeline.append("db:hydrate") or {1: "hello"}
     emb_chunk_repo.update_chunk_embeddings.side_effect = lambda *a, **kw: embed_timeline.append("db:update") or 1
     embed_svc = AsyncMock()
     embed_svc.is_enabled = True

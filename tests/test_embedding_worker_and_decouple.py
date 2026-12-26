@@ -69,11 +69,12 @@ async def test_chunker_worker_always_creates_null_embedding_chunks_for_bm25():
 @pytest.mark.asyncio
 async def test_embedding_worker_skips_when_disabled_and_backfills_when_enabled():
     chunk_items = [
-        SimpleNamespace(id=10, raw_content="最近对话 A"),
-        SimpleNamespace(id=9, raw_content="最近对话 B"),
+        SimpleNamespace(id=10, chat_id=-1001, start_message_id=1, end_message_id=5),
+        SimpleNamespace(id=9, chat_id=-1001, start_message_id=6, end_message_id=10),
     ]
     chunk_repo = SimpleNamespace(
         get_unembedded_chunks=AsyncMock(side_effect=[chunk_items, []]),
+        hydrate_chunks=AsyncMock(return_value={10: "最近对话 A", 9: "最近对话 B"}),
         update_chunk_embeddings=AsyncMock(return_value=2),
     )
 
@@ -111,7 +112,10 @@ async def test_embedding_worker_skips_when_disabled_and_backfills_when_enabled()
 @pytest.mark.asyncio
 async def test_embedding_worker_backs_off_on_rate_limit():
     chunk_repo = SimpleNamespace(
-        get_unembedded_chunks=AsyncMock(return_value=[SimpleNamespace(id=1, raw_content="hi")]),
+        get_unembedded_chunks=AsyncMock(
+            return_value=[SimpleNamespace(id=1, chat_id=-1001, start_message_id=1, end_message_id=2)]
+        ),
+        hydrate_chunks=AsyncMock(return_value={1: "hi"}),
         update_chunk_embeddings=AsyncMock(),
     )
     rate_limited_svc = SimpleNamespace(
@@ -136,7 +140,10 @@ async def test_embedding_worker_backs_off_on_rate_limit():
 async def test_embedding_worker_discards_writeback_if_model_changed_mid_flight():
     """M1 回归：批量向量化在途期间模型切换时，丢弃旧模型向量不污染新向量空间。"""
     chunk_repo = SimpleNamespace(
-        get_unembedded_chunks=AsyncMock(return_value=[SimpleNamespace(id=1, raw_content="hello")]),
+        get_unembedded_chunks=AsyncMock(
+            return_value=[SimpleNamespace(id=1, chat_id=-1001, start_message_id=1, end_message_id=2)]
+        ),
+        hydrate_chunks=AsyncMock(return_value={1: "hello"}),
         update_chunk_embeddings=AsyncMock(return_value=1),
     )
     svc = SimpleNamespace(
