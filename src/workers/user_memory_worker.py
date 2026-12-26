@@ -249,6 +249,17 @@ class UserMemoryWorker:
         )
         return None
 
+    @staticmethod
+    def _is_chat_disabled_for_background(live_chat: Any) -> bool:
+        """在写锁内复核群组是否已删除、停用或切出 auto_background 模式。"""
+        if live_chat is None:
+            return True
+        raw_live_mode = getattr(live_chat, "user_memory_mode", None)
+        raw_live_active = getattr(live_chat, "is_active", None)
+        return isinstance(raw_live_mode, str) and (
+            raw_live_active is False or raw_live_mode != MEMORY_MODE_AUTO_BACKGROUND
+        )
+
     async def process_chat_once(self, chat: Any) -> int:
         """处理单个 auto_background 群组的一批新增分块，返回落库操作条数。"""
         chat_id = int(chat.chat_id)
@@ -263,25 +274,27 @@ class UserMemoryWorker:
         )
         now_utc = datetime.now(UTC)
         async with self.session_factory.begin() as session:
-            # TOCTOU 复核：确保在 LLM 外部 HTTP 期间该群仍激活且处于 auto_background 模式
+            # 先加群行排他锁再复核群状态与模式，消除与管理员切换模式之间的 TOCTOU 竞态
+            if hasattr(self.um_repo, "lock_chat_for_write"):
+                await self.um_repo.lock_chat_for_write(session, job.chat_id)
             live_chat = await self.chat_repo.get_chat(session, job.chat_id)
-            raw_live_mode = getattr(live_chat, "user_memory_mode", None) if live_chat is not None else None
-            raw_live_active = getattr(live_chat, "is_active", None) if live_chat is not None else None
-            chat_disabled = (
-                live_chat is not None
-                and isinstance(raw_live_mode, str)
-                and (raw_live_active is False or raw_live_mode != MEMORY_MODE_AUTO_BACKGROUND)
-            )
-            if chat_disabled:
+            if self._is_chat_disabled_for_background(live_chat):
                 applied = 0
             else:
+                raw_max = getattr(live_chat, "user_memory_max_items", None)
+                effective_max_items = (
+                    raw_max
+                    if isinstance(raw_max, int) and not isinstance(raw_max, bool)
+                    else job.max_items
+                )
                 applied = await apply_extraction_ops(
                     session,
                     chat_id=job.chat_id,
                     ops=ops,
                     evidence_by_msg_id=job.batch.evidence_by_msg_id,
-                    max_items=job.max_items,
+                    max_items=effective_max_items,
                     um_repo=self.um_repo,
+                    already_locked=True,
                 )
                 await self.um_repo.upsert_cursor(
                     session,

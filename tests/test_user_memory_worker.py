@@ -245,3 +245,124 @@ async def test_worker_chunk_truncation_no_skip_prompt_sanitization_toctou_and_ba
     assert await worker.process_chat_once(SimpleNamespace(chat_id=-1001)) == 0
     worker._clear_failure_backoff(-1001)
     assert worker._is_in_backoff(-1001) is False
+
+
+@pytest.mark.asyncio
+async def test_worker_acquires_write_lock_before_rechecking_chat_mode():
+    """验证 Tx 2 严格先加群行锁再复核群模式，防止与管理员切换模式竞态。"""
+    now = datetime.now(UTC)
+    call_order: list[str] = []
+
+    chat_before = SimpleNamespace(
+        chat_id=-1001,
+        timezone="Asia/Shanghai",
+        is_active=True,
+        user_memory_mode="auto_background",
+        user_memory_max_items=30,
+        user_memory_daily_extract_limit=20,
+    )
+    chat_after_switch = SimpleNamespace(
+        chat_id=-1001,
+        timezone="Asia/Shanghai",
+        is_active=True,
+        user_memory_mode="interactive",
+        user_memory_max_items=30,
+        user_memory_daily_extract_limit=20,
+    )
+
+    chat_repo = AsyncMock()
+
+    async def _fake_get_chat(_session, _chat_id):
+        call_order.append("get_chat")
+        return chat_after_switch
+
+    chat_repo.get_chat.side_effect = _fake_get_chat
+
+    chunk_repo = AsyncMock()
+    chunk_repo.get_chunks_after_id.return_value = [SimpleNamespace(id=501)]
+
+    um_repo = AsyncMock()
+    um_repo.get_cursor.return_value = ChatMemoryCursor(
+        chat_id=-1001, last_processed_chunk_id=500, daily_extract_runs=0, daily_reset_date="2026-12-27"
+    )
+    um_repo.get_settings_for_users.return_value = {}
+    um_repo.list_active_for_users.return_value = {}
+
+    async def _fake_lock(_session, _chat_id):
+        call_order.append("lock_chat_for_write")
+
+    um_repo.lock_chat_for_write.side_effect = _fake_lock
+    llm_repo = AsyncMock()
+
+    fake_msgs = {
+        501: [
+            {
+                "message_id": 8001,
+                "user_id": 101,
+                "is_bot": False,
+                "is_self": False,
+                "full_name": "Alice",
+                "current_full_name": "Alice",
+                "text": "我是做分布式数据库的后端工程师",
+                "created_at": now,
+            }
+        ]
+    }
+    fake_llm_cfg = SimpleNamespace(
+        effective_memory=SimpleNamespace(
+            model="gpt-4.1-nano",
+            api_key="k",
+            api_base="https://x",
+            protocol="openai_compat",
+            reasoning_effort=None,
+            pricing=None,
+        )
+    )
+    fake_usage = SimpleNamespace(
+        provider_name="OpenAI",
+        model_key="gpt-4.1-nano",
+        prompt_tokens=100,
+        cached_tokens=0,
+        completion_tokens=30,
+        credits_cost=0.01,
+    )
+
+    worker = UserMemoryWorker(
+        session_factory=FakeSessionFactory(AsyncMock()),
+        chat_repo=chat_repo,
+        chunk_repo=chunk_repo,
+        um_repo=um_repo,
+        llm_repo=llm_repo,
+    )
+
+    mock_apply = AsyncMock(return_value=1)
+    with (
+        patch("src.workers.user_memory_worker.fetch_messages_for_chunks", new=AsyncMock(return_value=fake_msgs)),
+        patch("src.workers.user_memory_worker.resolve_chat_llm_config", new=AsyncMock(return_value=fake_llm_cfg)),
+        patch(
+            "src.workers.user_memory_worker.call_extraction_llm",
+            new=AsyncMock(
+                return_value=(
+                    [
+                        {
+                            "op": "ADD",
+                            "user_id": 101,
+                            "source_message_id": 8001,
+                            "category": "profile",
+                            "content": "分布式数据库后端工程师",
+                            "confidence": 0.9,
+                        }
+                    ],
+                    fake_usage,
+                )
+            ),
+        ),
+        patch("src.workers.user_memory_worker.apply_extraction_ops", new=mock_apply),
+    ):
+        applied = await worker.process_chat_once(chat_before)
+
+    assert applied == 0
+    assert call_order == ["lock_chat_for_write", "get_chat"]
+    mock_apply.assert_not_awaited()
+    um_repo.upsert_cursor.assert_not_awaited()
+    llm_repo.record_usage.assert_awaited_once()

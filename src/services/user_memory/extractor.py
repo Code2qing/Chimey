@@ -371,11 +371,12 @@ async def apply_extraction_ops(
     evidence_by_msg_id: dict[int, dict[str, Any]],
     max_items: int,
     um_repo: UserMemoryRepository = user_memory_repo,
+    already_locked: bool = False,
 ) -> int:
     """在事务内复核隐私开关、校验并应用后台提炼产出的 ADD / UPDATE / DELETE 操作。"""
     if not ops:
         return 0
-    if hasattr(um_repo, "lock_chat_for_write"):
+    if not already_locked and hasattr(um_repo, "lock_chat_for_write"):
         await um_repo.lock_chat_for_write(session, chat_id)
 
     gcfg = get_global_config()
