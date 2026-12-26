@@ -114,8 +114,8 @@ class ReportWorker(StoppableWorkerMixin):
             )
             return lock_key if acquired else None
         except Exception as exc:
-            logger.warning("获取报告投递 Redis 锁失败，按 DB 游标兜底继续 (chat=%s): %s", chat_id, exc)
-            return ""
+            logger.warning("获取报告投递 Redis 锁失败，本轮暂缓投递以防多实例重发 (chat=%s): %s", chat_id, exc)
+            return None
 
     async def _release_delivery_lock(self, lock_key: str | None) -> None:
         if not lock_key:

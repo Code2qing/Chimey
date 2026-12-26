@@ -223,6 +223,45 @@ async def test_report_worker_keeps_extended_lock_if_cursor_persist_fails_after_s
 
 
 @pytest.mark.asyncio
+async def test_report_worker_fails_closed_when_redis_lock_unavailable():
+    """Codex P2 回归：Redis 异常无法抢占分布式锁时必须 Fail-Closed 暂缓发送，恢复后再正常送达。"""
+    bot = AsyncMock()
+    bot.get_chat.return_value = SimpleNamespace(username=None)
+    bot.send_photo = AsyncMock()
+
+    chat = SimpleNamespace(chat_id=-1011, title="锁异常群", timezone="UTC", language="zh-CN", bot_id=None, is_active=True)
+    cfg = ChatReportConfig(chat_id=-1011, daily_enabled=True, min_messages=5)
+    c_repo = AsyncMock()
+    c_repo.get_chat.return_value = chat
+    r_repo = AsyncMock()
+    r_repo.list_enabled_chats.return_value = [(chat, cfg)]
+    r_repo.get_config.return_value = cfg
+    r_repo.mark_period_delivered = AsyncMock()
+
+    broken_redis = AsyncMock()
+    broken_redis.set.side_effect = ConnectionError("redis unreachable")
+
+    worker = ReportWorker(
+        bot=bot,
+        session_factory=FakeSessionFactory(AsyncMock()),
+        redis_client=broken_redis,
+        r_repo=r_repo,
+        c_repo=c_repo,
+        aggregator=_make_mock_aggregator(_make_sample_report(-1011, total_messages=20)),
+    )
+    t_utc = datetime(2026, 12, 27, 0, 10, tzinfo=UTC)
+    assert await worker.run_once(now_utc=t_utc) == 0
+    bot.send_photo.assert_not_awaited()
+    r_repo.mark_period_delivered.assert_not_awaited()
+
+    # Redis 恢复后同一零点窗口内正常补发
+    worker.redis_client = FakeRedis()
+    assert await worker.run_once(now_utc=t_utc) == 1
+    bot.send_photo.assert_awaited_once()
+    r_repo.mark_period_delivered.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_report_worker_forbidden_and_triple_overlap_stops_on_first_failure():
     """P1 回归：Bot 被踢时静默跳过并落游标；三报重叠若首报失败立即中止同群后续周期。"""
     bot = AsyncMock()
