@@ -42,6 +42,7 @@ from src.services.user_memory.extractor import (
     prepare_chunks_for_extraction,
 )
 from src.utils.timezone import get_safe_zone_info
+from src.workers.lifecycle import StoppableWorkerMixin
 
 logger = logging.getLogger("chimey.user_memory.worker")
 
@@ -67,7 +68,7 @@ def _today_str_in_tz(timezone_str: str, now_utc: datetime) -> str:
     return now_utc.astimezone(tz).strftime("%Y-%m-%d")
 
 
-class UserMemoryWorker:
+class UserMemoryWorker(StoppableWorkerMixin):
     """定期清理过期短期状态记忆，并为 auto_background 群组增量提炼 DialogueChunk。
 
     UoW 事务边界：短只读会话拉取待处理分块与现有记忆 -> 释放连接后调外部 LLM -> 短写事务应用 Patch、推进游标并落账。
@@ -89,7 +90,7 @@ class UserMemoryWorker:
         self.chunk_repo = chunk_repo
         self.um_repo = um_repo
         self.llm_repo = llm_repo
-        self.running = True
+        self._init_lifecycle()
         self._backoff_until: dict[int, float] = {}
         self._consecutive_failures: dict[int, int] = {}
 
@@ -337,6 +338,8 @@ class UserMemoryWorker:
 
         total_applied = 0
         for chat in chats:
+            if not self.running:
+                break
             cid = getattr(chat, "chat_id", None)
             try:
                 total_applied += await self.process_chat_once(chat)
@@ -354,14 +357,13 @@ class UserMemoryWorker:
     async def run(self) -> None:
         """常驻后台循环。"""
         logger.info("UserMemoryWorker background loop started (interval=%.1fs)", self.poll_interval)
-        while self.running:
-            try:
-                await self.run_once()
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.error("❌ [UserMemoryWorker Error]: %s", exc, exc_info=True)
-            await asyncio.sleep(self.poll_interval)
-
-    def stop(self) -> None:
-        self.running = False
+        try:
+            while self.running:
+                try:
+                    await self.run_once()
+                except Exception as exc:
+                    logger.error("❌ [UserMemoryWorker Error]: %s", exc, exc_info=True)
+                if await self._wait_or_stop(self.poll_interval):
+                    break
+        except asyncio.CancelledError:
+            pass

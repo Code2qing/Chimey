@@ -24,11 +24,12 @@ from src.db.repositories import (
     user_repo as default_user_repo,
 )
 from src.services.global_config import get_global_config
+from src.workers.lifecycle import StoppableWorkerMixin
 
 logger = logging.getLogger("chimey.ingestion")
 
 
-class StreamIngestionWorker:
+class StreamIngestionWorker(StoppableWorkerMixin):
     """Redis Stream 消费者组批量落库 Worker
 
     批量从 Redis Stream 拉取消息：
@@ -57,7 +58,7 @@ class StreamIngestionWorker:
         self.chat_repo = chat_repo
         self.message_repo = message_repo
         self.user_repo = user_repo
-        self.running = True
+        self._init_lifecycle()
 
     async def setup_group(self) -> None:
         """初始化消费者组（幂等创建）"""
@@ -215,27 +216,26 @@ class StreamIngestionWorker:
         except Exception as e:
             logger.error("❌ [Pending Recovery Error]: %s", e, exc_info=True)
         last_sweep = 0.0
-        while self.running:
-            try:
-                # 定期重捞 pending：覆盖"已投递、处理中抛异常、未 XACK"的缺口。
-                # 稳态循环只读 ">" 新消息，PEL 里卡住的消息不靠重启也能被捡回来。
-                # drain_pending 内部 block=None 不阻塞，pending 为空时一次空读即返回。
-                sweep_interval = get_global_config().stream_pending_sweep_seconds
-                now = time.monotonic()
-                if now - last_sweep >= sweep_interval:
-                    last_sweep = now
-                    swept = await self.drain_pending()
-                    if swept:
-                        logger.info(
-                            "🔄 [Pending Swept] %d pending messages recovered in main loop",
-                            swept,
-                        )
-                await self.process_batch()
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error("❌ [IngestionWorker Error]: %s", e, exc_info=True)
-                await asyncio.sleep(1)
-
-    def stop(self) -> None:
-        self.running = False
+        try:
+            while self.running:
+                try:
+                    # 定期重捞 pending：覆盖"已投递、处理中抛异常、未 XACK"的缺口。
+                    # 稳态循环只读 ">" 新消息，PEL 里卡住的消息不靠重启也能被捡回来。
+                    # drain_pending 内部 block=None 不阻塞，pending 为空时一次空读即返回。
+                    sweep_interval = get_global_config().stream_pending_sweep_seconds
+                    now = time.monotonic()
+                    if now - last_sweep >= sweep_interval:
+                        last_sweep = now
+                        swept = await self.drain_pending()
+                        if swept:
+                            logger.info(
+                                "🔄 [Pending Swept] %d pending messages recovered in main loop",
+                                swept,
+                            )
+                    await self.process_batch()
+                except Exception as e:
+                    logger.error("❌ [IngestionWorker Error]: %s", e, exc_info=True)
+                    if await self._wait_or_stop(1.0):
+                        break
+        except asyncio.CancelledError:
+            pass
