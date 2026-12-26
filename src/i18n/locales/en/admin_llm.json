@@ -35,7 +35,7 @@
   "adm.llm.unsupported_off": "Unsupported/Off",
   "adm.llm.default_off": "Default/Off",
 
-  "adm.llm.hub.body": "🌐 <b>Models &amp; Providers Hub</b>\n\n📌 <b>Global Default Role Bindings</b>:\n- Main Q&amp;A Model: {main_m}\n- Main Reasoning Effort: <code>{main_eff}</code>\n- Scorer Model: {scorer_m}\n- Scorer Reasoning Effort: <code>{scorer_eff}</code>\n- Chat Timeout: <code>{timeout}s</code>\n- Vision Model: {vision_m}\n- Vision Params: Max <code>{v_dim}px</code> | JPEG <code>{v_q}</code> | Timeout <code>{v_to}s</code>\n\n🏢 <b>Providers</b>: <code>{prov_cnt}</code> | <b>Models</b>: <code>{model_cnt}</code>",
+  "adm.llm.hub.body": "🌐 <b>Models &amp; Providers Hub</b>\n\n📌 <b>Global Default Role Bindings</b>:\n- Main Q&amp;A Model: {main_m}\n- Main Reasoning Effort: <code>{main_eff}</code>\n- Scorer Model: {scorer_m}\n- Scorer Reasoning Effort: <code>{scorer_eff}</code>\n- Chat Timeout: <code>{timeout}s</code>\n- Vision Model: {vision_m}\n- Vision Params: Max <code>{v_dim}px</code> | JPEG <code>{v_q}</code> | Timeout <code>{v_to}s</code>\n- Memory Scan Model (bg only): {memory_m}\n\n🏢 <b>Providers</b>: <code>{prov_cnt}</code> | <b>Models</b>: <code>{model_cnt}</code>",
   "adm.llm.btn.global_main": "🎯 Global Main",
   "adm.llm.btn.main_eff": "🧠 Main Effort",
   "adm.llm.btn.global_scorer": "⚡ Global Scorer",
@@ -88,7 +88,7 @@
 
   "adm.llm.chat.custom_prefix": "🎯 Custom {tag}",
   "adm.llm.chat.global_prefix": "🌐 Follow Global ({tag})",
-  "adm.llm.chat.body": "🤖 <b>Group LLM Role Config</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>Main Q&amp;A Model</b>: {main}\n- <b>Main Reasoning Effort</b>: <code>{eff_main}</code>\n- <b>Scorer Model</b>: {scorer}\n- <b>Scorer Reasoning Effort</b>: <code>{eff_scorer}</code>\n- <b>Vision Model</b>: {vision}\n\n💡 Tap a button below to pick from your registered model pool.",
+  "adm.llm.chat.body": "🤖 <b>Group LLM Role Config</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>Main Q&amp;A Model</b>: {main}\n- <b>Main Reasoning Effort</b>: <code>{eff_main}</code>\n- <b>Scorer Model</b>: {scorer}\n- <b>Scorer Reasoning Effort</b>: <code>{eff_scorer}</code>\n- <b>Vision Model</b>: {vision}\n- <b>Memory Scan Model</b> (bg only): {memory}\n\n💡 Tap a button below to pick from your registered model pool.",
   "adm.llm.chat.btn.pick_main": "🤖 Choose Main",
   "adm.llm.chat.btn.pick_scorer": "⚡ Choose Scorer",
   "adm.llm.chat.btn.pick_vision": "👁️ Choose Vision",

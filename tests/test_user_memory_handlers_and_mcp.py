@@ -321,3 +321,90 @@ def test_mcp_get_user_memory_and_get_group_memory_readonly():
             },
         ).json()
         assert "Go 工程师" not in str(r_off)
+
+
+@pytest.mark.asyncio
+async def test_admin_memory_panel_direct_mode_selection_and_llm_menu_placement():
+    """验证 2x2 直选模式按钮、模式对照说明以及 LLM 菜单中记忆提炼模型归位。"""
+    from src.bot.handlers.admin.llm_keyboards import (
+        _render_chat_llm_binding_text,
+        _render_llmhub_text,
+    )
+    from src.bot.handlers.admin.user_memory_keyboards import (
+        build_admin_user_memory_keyboard,
+        render_admin_user_memory_text,
+    )
+
+    chat = SimpleNamespace(
+        chat_id=-1001,
+        title="Dev Group",
+        timezone="Asia/Shanghai",
+        user_memory_mode="interactive",
+        user_memory_max_items=30,
+        user_memory_daily_extract_limit=20,
+    )
+    stats = {
+        "user_count": 2,
+        "total_count": 5,
+        "explicit_count": 2,
+        "inferred_count": 3,
+        "last_run_at": None,
+    }
+    body = render_admin_user_memory_text(chat, stats, group_count=2, locale="zh-CN")
+    assert "聊天顺手记" in body
+    assert "模式说明" in body
+    assert "2/5" in body
+
+    kb = build_admin_user_memory_keyboard(chat, group_count=2, locale="zh-CN")
+    mode_btns = kb.inline_keyboard[0] + kb.inline_keyboard[1]
+    assert [b.callback_data for b in mode_btns] == [
+        "adm:umem_mode:-1001:off",
+        "adm:umem_mode:-1001:explicit_only",
+        "adm:umem_mode:-1001:interactive",
+        "adm:umem_mode:-1001:auto_background",
+    ]
+    assert mode_btns[2].text.startswith("✅ ")
+    assert not mode_btns[0].text.startswith("✅ ")
+
+    # 直选切换与点击当前已选模式幂等跳过写库
+    factory = FakeSessionFactory(AsyncMock())
+    chat_repo = AsyncMock()
+    chat_repo.get_chat.return_value = chat
+    um_repo = AsyncMock()
+    um_repo.get_chat_stats.return_value = stats
+    gm_repo = AsyncMock()
+    gm_repo.count_active.return_value = 2
+    fsm = _make_fsm()
+
+    cb_same = MagicMock()
+    cb_same.data = "adm:umem_mode:-1001:interactive"
+    cb_same.from_user = SimpleNamespace(id=1, language_code="zh-CN")
+    cb_same.answer = AsyncMock()
+    with patch("src.bot.handlers.admin.user_memory._edit_panel", new=AsyncMock()) as edit_mock:
+        await cb_admin_umem_cycle_mode(
+            cb_same, fsm, factory, chat_repo=chat_repo, um_repo=um_repo, gm_repo=gm_repo
+        )
+    chat_repo.update_user_memory_config.assert_not_awaited()
+    edit_mock.assert_not_awaited()
+
+    cb_direct = MagicMock()
+    cb_direct.data = "adm:umem_mode:-1001:auto_background"
+    cb_direct.from_user = SimpleNamespace(id=1, language_code="zh-CN")
+    cb_direct.answer = AsyncMock()
+    with patch("src.bot.handlers.admin.user_memory._edit_panel", new=AsyncMock()):
+        await cb_admin_umem_cycle_mode(
+            cb_direct, fsm, factory, chat_repo=chat_repo, um_repo=um_repo, gm_repo=gm_repo
+        )
+    chat_repo.update_user_memory_config.assert_awaited_once()
+    assert chat_repo.update_user_memory_config.await_args.kwargs["user_memory_mode"] == "auto_background"
+
+    # 全局 & 单群 LLM 面板：记忆提炼模型位于角色绑定区，不再挂在最底部
+    hub_zh = _render_llmhub_text(None, [], locale="zh-CN")
+    assert hub_zh.index("记忆提炼模型") < hub_zh.index("已注册供应商")
+    chat_zh = _render_chat_llm_binding_text("Dev", -1001, None, None, locale="zh-CN")
+    assert chat_zh.index("记忆提炼模型") < chat_zh.index("点击下方按钮")
+
+    hub_en = _render_llmhub_text(None, [], locale="en")
+    assert hub_en.index("Memory Scan Model") < hub_en.index("🏢 <b>Providers</b>")
+    chat_en = _render_chat_llm_binding_text("Dev", -1001, None, None, locale="en")
+    assert chat_en.index("Memory Scan Model") < chat_en.index("Tap a button below")

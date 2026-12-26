@@ -11,8 +11,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from src.db.user_memory_models import GroupMemory
 from src.i18n import t
 from src.services.user_memory.constants import (
+    DEFAULT_GROUP_MEMORY_MAX_ITEMS,
     DEFAULT_USER_MEMORY_DAILY_EXTRACT_LIMIT,
     DEFAULT_USER_MEMORY_MAX_ITEMS,
+    MEMORY_MODE_AUTO_BACKGROUND,
+    MEMORY_MODE_EXPLICIT_ONLY,
+    MEMORY_MODE_INTERACTIVE,
+    MEMORY_MODE_OFF,
     normalize_user_memory_mode,
 )
 from src.utils.timezone import format_datetime_for_chat
@@ -57,6 +62,7 @@ def render_admin_user_memory_text(
         explicit_count=stats.get("explicit_count", 0),
         inferred_count=stats.get("inferred_count", 0),
         group_count=group_count,
+        group_max=DEFAULT_GROUP_MEMORY_MAX_ITEMS,
         last_run=last_run_str,
     )
 
@@ -76,14 +82,18 @@ def build_admin_user_memory_keyboard(
     if not isinstance(daily_limit, int) or isinstance(daily_limit, bool):
         daily_limit = DEFAULT_USER_MEMORY_DAILY_EXTRACT_LIMIT
 
+    def _mode_btn(target: str) -> InlineKeyboardButton:
+        label = get_memory_mode_label(target, locale)
+        prefix = "✅ " if mode == target else ""
+        return InlineKeyboardButton(
+            text=f"{prefix}{label}",
+            callback_data=f"adm:umem_mode:{cid}:{target}",
+        )
+
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=t("adm.umem.btn.mode", locale, mode=get_memory_mode_label(mode, locale)),
-                    callback_data=f"adm:umem_mode:{cid}",
-                )
-            ],
+            [_mode_btn(MEMORY_MODE_OFF), _mode_btn(MEMORY_MODE_EXPLICIT_ONLY)],
+            [_mode_btn(MEMORY_MODE_INTERACTIVE), _mode_btn(MEMORY_MODE_AUTO_BACKGROUND)],
             [
                 InlineKeyboardButton(
                     text=t("adm.umem.btn.max_items", locale, val=max_items),
@@ -96,7 +106,12 @@ def build_admin_user_memory_keyboard(
             ],
             [
                 InlineKeyboardButton(
-                    text=t("adm.umem.btn.group_mem", locale, count=group_count),
+                    text=t(
+                        "adm.umem.btn.group_mem",
+                        locale,
+                        count=group_count,
+                        max_items=DEFAULT_GROUP_MEMORY_MAX_ITEMS,
+                    ),
                     callback_data=f"adm:gmem:{cid}",
                 ),
                 InlineKeyboardButton(
@@ -145,6 +160,7 @@ def render_admin_group_memory_text(
         title=html.escape(chat.title or t("common.unknown_group", locale)),
         chat_id=chat.chat_id,
         count=len(items),
+        max_items=DEFAULT_GROUP_MEMORY_MAX_ITEMS,
     )
     if not items:
         return header + t("adm.gmem.panel.empty", locale)

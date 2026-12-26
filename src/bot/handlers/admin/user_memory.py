@@ -118,6 +118,22 @@ async def cb_admin_umem_menu(
         await callback.answer()
 
 
+def _parse_umem_mode_cb(data: str | None) -> tuple[int | None, str | None]:
+    """解析 adm:umem_mode:<chat_id>[:<target_mode>] 回调，兼容旧版循环按钮与新版直选按钮。"""
+    parts = (data or "").split(":")
+    if len(parts) < 3:
+        return None, None
+    chat_id = _parse_cb_chat_id(f"adm:umem_mode:{parts[2]}")
+    if chat_id is None:
+        return None, None
+    if len(parts) == 3:
+        return chat_id, None
+    target_mode = parts[3]
+    if target_mode not in USER_MEMORY_MODES:
+        return None, None
+    return chat_id, target_mode
+
+
 @admin_router.callback_query(F.data.startswith("adm:umem_mode:"), SuperAdminFilter())
 async def cb_admin_umem_cycle_mode(
     callback: CallbackQuery,
@@ -129,7 +145,7 @@ async def cb_admin_umem_cycle_mode(
 ) -> None:
     await state.clear()
     locale = resolve_admin_locale(callback)
-    chat_id = _parse_cb_chat_id(callback.data)
+    chat_id, explicit_target = _parse_umem_mode_cb(callback.data)
     if chat_id is None:
         await callback.answer(t("adm.err.invalid_param", locale), show_alert=True)
         return
@@ -137,7 +153,15 @@ async def cb_admin_umem_cycle_mode(
     if not chat:
         return
     cur = normalize_user_memory_mode(getattr(chat, "user_memory_mode", None))
-    next_mode = USER_MEMORY_MODES[(USER_MEMORY_MODES.index(cur) + 1) % len(USER_MEMORY_MODES)]
+    if explicit_target is not None:
+        if explicit_target == cur:
+            await callback.answer(
+                t("adm.umem.toast.mode_unchanged", locale, mode=get_memory_mode_label(cur, locale))
+            )
+            return
+        next_mode = explicit_target
+    else:
+        next_mode = USER_MEMORY_MODES[(USER_MEMORY_MODES.index(cur) + 1) % len(USER_MEMORY_MODES)]
     async with session_factory.begin() as session:
         await chat_repo.update_user_memory_config(session, chat_id, user_memory_mode=next_mode)
     label = get_memory_mode_label(next_mode, locale)
