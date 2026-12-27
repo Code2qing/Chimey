@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from src.bot.handlers.admin.keyboards import _build_root_keyboard, _render_root_text
 from src.bot.handlers.admin.mcp_oauth import (
     _build_oauth_sessions_keyboard,
     _render_oauth_sessions_text,
@@ -73,12 +72,7 @@ def _sample_sessions(count: int = 2) -> list[MCPOAuthSessionSummary]:
     ]
 
 
-def test_root_panel_contains_mcp_oauth_entry_and_callback_length_safe():
-    kb = _build_root_keyboard()
-    cbs = [btn.callback_data for row in kb.inline_keyboard for btn in row]
-    assert "adm:mo:p:0" in cbs
-    assert "MCP 授权" in _render_root_text()
-
+def test_mcp_oauth_sessions_callback_length_safe():
     # 校验 7 条会话分页键盘的全部 callback_data 均满足 Telegram 64 字节硬上限
     sessions = _sample_sessions(7)
     page_kb = _build_oauth_sessions_keyboard(sessions, page=0)

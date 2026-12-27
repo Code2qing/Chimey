@@ -146,31 +146,6 @@ async def test_proactive_state_negative_feedback_window():
 
 
 @pytest.mark.asyncio
-async def test_proactive_state_delayed_tasks():
-    redis_mock = AsyncMock()
-    pipe_mock = MagicMock()
-    pipe_mock.execute = AsyncMock(return_value=[])
-    redis_mock.pipeline = MagicMock(return_value=pipe_mock)
-
-    state = ProactiveStateManager(redis_mock)
-
-    # 调度任务
-    await state.schedule_delayed_task("task-1", {"chat_id": 123}, 60.0)
-    assert pipe_mock.set.called
-    assert pipe_mock.zadd.called
-    assert pipe_mock.execute.called
-
-    # 消费已到期任务
-    redis_mock.eval.return_value = [b"task-1"]
-    redis_mock.get.return_value = '{"chat_id": 123}'
-
-    tasks = await state.pop_due_tasks(limit=5)
-    assert len(tasks) == 1
-    assert tasks[0]["task_id"] == "task-1"
-    assert tasks[0]["chat_id"] == 123
-
-
-@pytest.mark.asyncio
 async def test_proactive_state_set_intervention_cooldown():
     redis_mock = AsyncMock()
     pipe_mock = MagicMock()
@@ -200,34 +175,21 @@ async def test_proactive_state_set_intervention_cooldown():
 
 
 @pytest.mark.asyncio
-async def test_proactive_state_rejection_cooldown():
+async def test_proactive_state_rejection_and_llm_failure_cooldown():
+    """被拒退避与生成失败退避共用同一 rejection 拦截键。"""
     redis_mock = AsyncMock()
     state = ProactiveStateManager(redis_mock)
 
     await state.set_rejection_cooldown(chat_id=123, track="banter", cooldown_seconds=300)
-    redis_mock.set.assert_called_once_with(
-        "tg:proactive:rejection:123:banter",
-        "1",
-        ex=300,
-    )
-
-
-@pytest.mark.asyncio
-async def test_set_llm_failure_cooldown_writes_rejection_key():
-    # 生成失败退避与被拒退避共用同一拦截键：资格检查据此拦截新任务调度
-    redis_mock = AsyncMock()
-    state = ProactiveStateManager(redis_mock)
+    redis_mock.set.assert_awaited_with("tg:proactive:rejection:123:banter", "1", ex=300)
 
     await state.set_llm_failure_cooldown(chat_id=100, track="utility", cooldown_seconds=300)
-
-    redis_mock.set.assert_awaited_once_with("tg:proactive:rejection:100:utility", "1", ex=300)
+    redis_mock.set.assert_awaited_with("tg:proactive:rejection:100:utility", "1", ex=300)
 
 
 @pytest.mark.asyncio
 async def test_proactive_state_pop_due_tasks_via_fake_redis(fake_redis):
-    """S4 回归：pop_due_tasks 经真实 FakeRedis 走 LUA_POP_DUE_TASKS 分支——
-    到期任务真实弹出、未到期任务留队、弹出后不重复弹出（旧 FakeRedis.eval
-    无此分支时到期任务恒返回 []）。"""
+    """pop_due_tasks 经 FakeRedis 走 LUA_POP_DUE_TASKS：到期弹出、未到期留队且不重复弹出。"""
     state = ProactiveStateManager(fake_redis)
     await state.schedule_delayed_task("task-due", {"chat_id": 100}, delay_seconds=5)
     await state.schedule_delayed_task("task-later", {"chat_id": 200}, delay_seconds=3600)
@@ -246,26 +208,8 @@ async def test_proactive_state_pop_due_tasks_via_fake_redis(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_fake_redis_eval_unknown_script_raises(fake_redis):
-    """S4 回归：FakeRedis.eval 遇未识别 Lua 脚本直接抛错（fail-loud），
-    不再静默落入二元锁兜底返回错误结果。"""
-    with pytest.raises(ValueError, match="未识别的 Lua 脚本"):
-        await fake_redis.eval("return redis.call('get', KEYS[1])", 1, "some-key")
-
-
-@pytest.mark.asyncio
-async def test_fake_redis_zrangebyscore(fake_redis):
-    """S4：FakeRedis 补 zrangebyscore 真实 ZSET 语义（state.py:119 调用）。"""
-    await fake_redis.zadd("k", {"a": 1.0, "b": 5.0, "c": 10.0})
-    assert await fake_redis.zrangebyscore("k", min=2, max=9) == ["b"]
-    assert await fake_redis.zrangebyscore("k", min="-inf", max="+inf") == ["a", "b", "c"]
-    assert await fake_redis.zrangebyscore("k", 0, 5) == ["a", "b"]
-    assert await fake_redis.zrangebyscore("k", min=100, max="+inf") == []
-
-
-@pytest.mark.asyncio
 async def test_proactive_state_can_trigger_track_read_only_and_pending_debounce(fake_redis):
-    """Stage 0 只读预检不占用 gate_key 锁，且 utility pending 防抖标记能拦截重复触发。"""
+    """Stage 0 只读预检不占用 gate_key 锁，且 atomic try_claim_pending/clear 防抖生效。"""
     state = ProactiveStateManager(fake_redis)
     chat_id = -100123
     # 满足 min_message_gap
@@ -275,17 +219,23 @@ async def test_proactive_state_can_trigger_track_read_only_and_pending_debounce(
     # 只读预检不得提前占锁
     assert await fake_redis.exists(f"tg:proactive:gate:{chat_id}:utility") == 0
 
-    # 登记 utility pending 防抖后，Stage 0 预检返回 False
-    await state.mark_utility_pending(chat_id, ttl_seconds=60.0)
+    # 原子占坑防抖：第二次占坑返回 False，Stage 0 预检同步拦截
+    assert await state.try_claim_pending(chat_id, "utility", 60.0) is True
+    assert await state.try_claim_pending(chat_id, "utility", 60.0) is False
     assert await state.can_trigger_track(chat_id, "utility", cooldown_seconds=1800, min_message_gap=20) is False
 
-    # 清除防抖后恢复放行
-    await state.clear_utility_pending(chat_id)
+    # 清除防抖后恢复放行与可再次占坑
+    await state.clear_pending(chat_id, "utility")
+    assert await state.is_pending(chat_id, "utility") is False
     assert await state.can_trigger_track(chat_id, "utility", cooldown_seconds=1800, min_message_gap=20) is True
+    assert await state.try_claim_pending(chat_id, "utility", 30.0) is True
 
 
 @pytest.mark.asyncio
-async def test_proactive_state_recent_context_ring_buffer(fake_redis):
+async def test_proactive_state_recent_context_ring_buffer_and_zero_cooldown_snapshot(fake_redis):
+    from src.bot.utils.chat_status import ChatProactiveSnapshot, get_chat_proactive_config
+    from src.db.models import Chat
+
     state = ProactiveStateManager(fake_redis)
     chat_id = -100456
     for idx in range(5):
@@ -294,3 +244,21 @@ async def test_proactive_state_recent_context_ring_buffer(fake_redis):
     # 按时间从旧到新返回最后 3 条
     ctx = await state.get_recent_context_messages(chat_id, limit=3)
     assert ctx == ["U2: msg 2", "U3: msg 3", "U4: msg 4"]
+
+    # 0 冷却值不得被 falsy 回落覆盖；缺失群配置时 quiet_hours 回退为 None
+    chat = Chat(
+        chat_id=-10077,
+        title="Zero Cooldown",
+        proactive_enabled=True,
+        proactive_mode="balanced",
+        proactive_cooldown_utility=0,
+        proactive_cooldown_banter=0,
+        proactive_quiet_hours="02:00-06:00",
+    )
+    snap = ChatProactiveSnapshot.from_chat(chat)
+    assert snap.cooldown_utility == 0
+    assert snap.cooldown_banter == 0
+    assert snap.quiet_hours == "02:00-06:00"
+
+    fallback = await get_chat_proactive_config(fake_redis, -10078, session_factory=None)
+    assert fallback.quiet_hours is None

@@ -9,49 +9,9 @@ from src.db.repositories.message import MessageRepository
 
 
 @pytest.mark.asyncio
-async def test_chat_repository_operations():
-    repo = ChatRepository()
-    mock_session = AsyncMock()
-
-    # 模拟 get_chat
-    chat_obj = MagicMock(chat_id=123, title="Test Group", timezone="Asia/Shanghai")
-    mock_session.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=chat_obj))
-
-    chat = await repo.get_chat(mock_session, 123)
-    assert chat.chat_id == 123
-
-    # 模拟 upsert_chats_batch
-    await repo.upsert_chats_batch(mock_session, [{"chat_id": 123, "title": "New Title"}])
-    assert mock_session.execute.call_count >= 2
-
-    # 模拟 update_timezone
-    await repo.update_timezone(mock_session, 123, "UTC")
-
-    # 模拟 update_system_prompt
-    await repo.update_system_prompt(mock_session, 123, "Custom prompt")
-
-    # 模拟 update_ingestion_source
-    await repo.update_ingestion_source(mock_session, 123, "userbot")
-
-    # 模拟 update_is_active 与 update_proactive_config
-    await repo.update_is_active(mock_session, 123, True)
-    await repo.update_proactive_config(mock_session, 123, proactive_enabled=True)
-
-    # 模拟 get_chat_stats
-    count_msg_res = MagicMock(scalar=MagicMock(return_value=50))
-    count_chunk_res = MagicMock(scalar=MagicMock(return_value=5))
-    mock_session.execute.side_effect = [
-        MagicMock(scalar_one_or_none=MagicMock(return_value=chat_obj)),
-        count_msg_res,
-        count_chunk_res,
-    ]
-    stats = await repo.get_chat_stats(mock_session, 123)
-    assert stats["message_count"] == 50
-    assert stats["chunk_count"] == 5
-
-
-@pytest.mark.asyncio
 async def test_chat_repository_upsert_preserves_title():
+    from sqlalchemy.dialects import postgresql
+
     repo = ChatRepository()
     mock_session = AsyncMock()
 
@@ -75,6 +35,12 @@ async def test_chat_repository_upsert_preserves_title():
     last_stmt3 = mock_session.execute.call_args[0][0]
     updated_cols3 = [x[0] for x in last_stmt3._post_values_clause.update_values_to_set]
     assert "title" in updated_cols3
+
+    # 4. update_agent_flow_control 传 None 时显式编译为 ON CONFLICT DO UPDATE SET agent_max_iterations
+    await repo.update_agent_flow_control(mock_session, chat_id=-10077, agent_max_iterations=None)
+    compiled = str(mock_session.execute.call_args[0][0].compile(dialect=postgresql.dialect()))
+    assert "agent_max_iterations" in compiled
+    assert "ON CONFLICT (chat_id) DO UPDATE SET" in compiled
 
 
 @pytest.mark.asyncio

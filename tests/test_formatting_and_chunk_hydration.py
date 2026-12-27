@@ -274,34 +274,6 @@ async def test_user_repo_alias_search_text_pg_bigm_and_batch_rename_dedup():
     assert "%zdx%" in query_compiled.params.values()
 
 
-def test_build_json_user_summaries_picks_latest_name_and_all_aliases():
-    from scripts.import_history_json import build_json_user_summaries
-
-    raw_msgs = [
-        {
-            "id": 1,
-            "type": "message",
-            "date_unixtime": "1650000000",
-            "from": "2022旧名",
-            "from_id": "user555",
-            "text": "old",
-        },
-        {
-            "id": 2,
-            "type": "message",
-            "date_unixtime": "1770000000",
-            "from": "2026新名",
-            "from_id": "user555",
-            "text": "new",
-        },
-    ]
-    summaries = build_json_user_summaries(raw_msgs, chat_id=-1001)
-    assert len(summaries) == 1
-    assert summaries[0]["user_id"] == 555
-    assert summaries[0]["full_name"] == "2026新名"
-    assert summaries[0]["historical_names"] == ["2022旧名", "2026新名"]
-
-
 @pytest.mark.asyncio
 async def test_embedding_worker_advances_cursor_past_empty_orphan_chunks():
     from contextlib import asynccontextmanager

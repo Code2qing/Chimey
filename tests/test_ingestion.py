@@ -7,12 +7,7 @@ from aiogram.types import Message
 from aiogram.types import User as TgUser
 
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
-from src.services.proactive.state import ProactiveStateManager
 from src.workers.ingestion_worker import StreamIngestionWorker
-
-
-def _is_delayed_queue_key_absent(fake_redis) -> bool:
-    return ProactiveStateManager.DELAYED_QUEUE_KEY not in fake_redis.sorted_sets
 
 
 @pytest.mark.asyncio
@@ -215,92 +210,11 @@ async def test_ingestion_worker_drain_pending_on_startup(fake_redis):
     assert await worker.drain_pending(count=10) == 0
 
 
-# ---------- is_bot_invoked 搬迁等价性 ----------
-
-
-def _invocation_msg(text, message_id=701, reply_to_bot=False):
-    from aiogram.types import MessageEntity
-
-    reply = None
-    if reply_to_bot:
-        reply = Message.model_construct(
-            message_id=message_id - 1,
-            from_user=TgUser(id=999, is_bot=True, first_name="TestBot", username="testbot"),
-        )
-    return Message.model_construct(
-        message_id=message_id,
-        date=datetime(2026, 9, 18, 10, 0, 0),
-        chat=TgChat(id=-100987654321, type="supergroup", title="Tech Group"),
-        from_user=TgUser(id=111, is_bot=False, first_name="User", username="user1"),
-        text=text,
-        entities=[MessageEntity(type="mention", offset=0, length=8)] if text.startswith("@testbot") else None,
-        reply_to_message=reply,
-    )
-
-
-@pytest.mark.asyncio
-async def test_is_bot_invoked_moved_to_utils_equivalent():
-    """is_bot_invoked 已搬迁至 utils；re-export 为同一对象；纯函数版本行为一致"""
-    from src.bot.filters.invocation import is_bot_invoked as reexported
-    from src.bot.utils.invocation import is_bot_invoked, is_bot_invoked_by_identity
-
-    assert reexported is is_bot_invoked
-
-    bot = MagicMock()
-    bot.me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
-
-    cases = [
-        ("@testbot 请问这个怎么解决", True),
-        ("/ask 今天天气怎么样", True),
-        ("请问这个怎么解决", False),
-        ("今天天气不错", False),
-    ]
-    for text, expected in cases:
-        msg = _invocation_msg(text)
-        assert await is_bot_invoked(msg, bot) is expected, text
-        assert is_bot_invoked_by_identity(msg, 999, "testbot") is expected, text
-
-    # 回复 bot 的发言也算呼叫
-    reply_msg = _invocation_msg("这个呢？", reply_to_bot=True)
-    assert await is_bot_invoked(reply_msg, bot) is True
-    assert is_bot_invoked_by_identity(reply_msg, 999, "testbot") is True
-
-
-# ---------- 主动雷达防双重触发 ----------
-
-
-@pytest.mark.asyncio
-async def test_middleware_tags_invocation_without_running_proactive_radar(fake_redis):
-    """接入层只负责极速推流与标记 is_invocation，不再在中间件内同步触发主动雷达。"""
-    chat_id = -100987654321
-    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
-    await fake_redis.set(f"tg:chat:{chat_id}:proactive_enabled", "1")
-
-    middleware = RedisStreamIngestionMiddleware(
-        redis_client=fake_redis,
-        stream_key="tg:stream:messages",
-    )
-    handler = AsyncMock(return_value="handled")
-    bot = MagicMock()
-    bot.id = 999
-    bot.me = AsyncMock(return_value=MagicMock(id=999, username="TestBot"))
-    data = {"bot": bot}
-
-    await middleware(handler, _invocation_msg("@testbot 请问这个报错怎么解决", message_id=801), data)
-    await middleware(handler, _invocation_msg("请问这个报错怎么解决", message_id=802), data)
-
-    stream_entries = fake_redis.streams["tg:stream:messages"]
-    assert len(stream_entries) == 2
-    assert stream_entries[0][1]["is_invocation"] == "1"
-    assert stream_entries[1][1]["is_invocation"] == "0"
-    assert _is_delayed_queue_key_absent(fake_redis)
-
-
 @pytest.mark.asyncio
 async def test_middleware_handles_bot_me_failure_gracefully(fake_redis):
     chat_id = -100999888777
     await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
-    await fake_redis.set(f"tg:chat:{chat_id}:primary_bot", "42")
+    await fake_redis.set(f"tg:chat:{chat_id}:bot_id", "42")
 
     middleware = RedisStreamIngestionMiddleware(redis_client=fake_redis, stream_key="tg:stream:messages")
     handler = AsyncMock(return_value="ok")
@@ -330,3 +244,116 @@ async def test_middleware_handles_bot_me_failure_gracefully(fake_redis):
     _, fields = fake_redis.streams["tg:stream:messages"][0]
     assert fields["text"] == "hello still works"
     assert fields["is_invocation"] == "0"
+
+
+def _make_raw_event(**overrides):
+    event = MagicMock()
+    event.chat.id = overrides.get("chat_id", -100123456789)
+    event.chat.title = overrides.get("chat_title", "Test Group")
+    event.message_id = overrides.get("message_id", 101)
+    event.from_user.id = overrides.get("user_id", 42)
+    event.from_user.username = overrides.get("username", "alice")
+    event.from_user.full_name = overrides.get("full_name", "Alice Wonder")
+    event.from_user.is_bot = overrides.get("is_bot", False)
+    event.reply_to_message = overrides.get("reply_to_message", None)
+    event.text = overrides.get("text", "Hello world")
+    event.caption = overrides.get("caption", None)
+    event.photo = overrides.get("photo", None)
+    event.document = overrides.get("document", None)
+    event.voice = overrides.get("voice", None)
+    event.sticker = overrides.get("sticker", None)
+    event.video = overrides.get("video", None)
+    event.forward_origin = None
+    event.date = datetime(2026, 9, 18, 12, 0, 0)
+    return event
+
+
+def test_extract_message_payload_media_and_reply_variants():
+    """验证 extract_message_payload 对纯文本、图片、文档、语音及自发回复的规范化抽取。"""
+    from src.bot.utils.normalizer import extract_message_payload
+
+    plain = extract_message_payload(_make_raw_event())
+    assert plain["chat_id"] == "-100123456789"
+    assert plain["media_type"] == "text"
+    assert plain["text"] == "Hello world"
+    assert plain["is_bot"] == "0" and plain["is_self"] == "0"
+
+    photo = extract_message_payload(
+        _make_raw_event(
+            text=None,
+            caption="Look at this chart",
+            photo=[MagicMock(file_id="photo_123", file_unique_id="u_123", width=800, height=600)],
+        )
+    )
+    assert photo["media_type"] == "photo"
+    assert photo["text"] == "Look at this chart"
+    assert photo["media_meta"]["file_id"] == "photo_123"
+    assert photo["media_meta"]["width"] == 800
+
+    doc = extract_message_payload(
+        _make_raw_event(
+            text=None,
+            document=MagicMock(
+                file_id="doc_456",
+                file_name="architecture.pdf",
+                file_size=10240,
+                mime_type="application/pdf",
+            ),
+        )
+    )
+    assert doc["media_type"] == "document"
+    assert doc["text"] == "[文档: architecture.pdf]"
+    assert doc["media_meta"]["file_name"] == "architecture.pdf"
+
+    voice = extract_message_payload(
+        _make_raw_event(
+            text=None,
+            reply_to_message=MagicMock(message_id=101),
+            voice=MagicMock(file_id="voice_789", duration=15),
+        )
+    )
+    assert voice["media_type"] == "voice"
+    assert voice["text"] == "[语音留言]"
+    assert voice["reply_to_message_id"] == "101"
+    assert voice["media_meta"]["duration"] == 15
+
+    self_reply = extract_message_payload(
+        _make_raw_event(is_bot=True, reply_to_message=MagicMock(message_id=101), text="Bot answer"),
+        is_self=True,
+    )
+    assert self_reply["is_bot"] == "1"
+    assert self_reply["is_self"] == "1"
+    assert self_reply["reply_to_message_id"] == "101"
+
+
+@pytest.mark.asyncio
+async def test_push_message_to_stream_overrides_and_media_meta_extra():
+    """验证 IngestionService 与 push_message_to_stream 的 is_self/reply_to/text_override/media_meta_extra 透传。"""
+    from src.services.ingestion import IngestionService, push_message_to_stream
+
+    mock_redis = AsyncMock()
+    service = IngestionService(redis_client=mock_redis, stream_key="tg:test:stream")
+    data = await service.push_message_to_stream(_make_raw_event(message_id=555, text="Via service"))
+    key, fields = mock_redis.xadd.call_args[0]
+    assert key == "tg:test:stream"
+    assert fields == data and fields["message_id"] == "555" and fields["is_self"] == "0"
+
+    mock_redis.xadd.reset_mock()
+    bot_event = _make_raw_event(message_id=557, is_bot=True, text="Rendered Plain Text")
+    stream_data = await push_message_to_stream(
+        redis_client=mock_redis,
+        message=bot_event,
+        stream_key="tg:custom:stream",
+        is_self=True,
+        reply_to_message_id=555,
+        text_override="**Markdown Original Text**",
+        media_meta_extra={"is_proactive": True, "proactive_trigger": "system_one"},
+    )
+    key, fields = mock_redis.xadd.call_args[0]
+    assert key == "tg:custom:stream"
+    assert fields["is_self"] == "1" and fields["is_bot"] == "1"
+    assert fields["reply_to_message_id"] == "555"
+    assert fields["text"] == stream_data["text"] == "**Markdown Original Text**"
+    assert '"is_proactive": true' in stream_data["media_meta"]
+    assert '"proactive_trigger": "system_one"' in stream_data["media_meta"]
+

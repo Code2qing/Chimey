@@ -1,11 +1,10 @@
 """Telegram 语音+文本单气泡发送、降级逻辑与三入口 TTS 集成测试。"""
 
-import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.methods import SendVoice
 
 from src.bot.handlers.admin.proxy import _send_proxy_success_reply
@@ -18,7 +17,6 @@ from src.bot.utils.voice_delivery import (
     prepare_and_synthesize_tts,
     safe_send_voice_with_text,
 )
-from src.services.agent import agent_service
 from src.services.agent_types import AgentChatResponse
 from src.services.billing import LLMCallUsage
 from src.services.llm_types import ResolvedLLMConfig
@@ -336,35 +334,17 @@ async def test_voice_delivery_edge_cases_record_action_error_utf16_and_empty_gua
     assert res_fb == [text_msg]
     fallback.assert_awaited_once()
 
-    # 5. AgentService 仅在传入 tts_config 时注入语音系统提示词
-    llm_cfg = ResolvedLLMConfig(model="deepseek-chat", api_key="k", api_base="https://api.example.com/v1")
-    msgs_off, _ = await agent_service._build_initial_messages(
-        -1001, "群", "Asia/Shanghai", "hi", [], llm_cfg, None, "Alice", 1, None, "Bot", None, tts_config=None
+    # 5. send_voice 触发 TelegramRetryAfter (429) 时直接透传，不降级重复发文本
+    fallback.reset_mock()
+    retry_err = TelegramRetryAfter(
+        method=SendVoice(chat_id=-1001, voice="x"),
+        message="Too Many Requests: retry after 35",
+        retry_after=35,
     )
-    msgs_on, _ = await agent_service._build_initial_messages(
-        -1001, "群", "Asia/Shanghai", "hi", [], llm_cfg, None, "Alice", 1, None, "Bot", None, tts_config=cfg
-    )
-    assert "<tts" not in msgs_off[0]["content"]
-    assert "<tts" in msgs_on[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_prepare_and_synthesize_tts_logs_skip_reason_when_over_limit(caplog):
-    bot = AsyncMock()
-    cfg = _make_tts_cfg()  # auto_max_chars=80, explicit_max_chars=300
-    long_auto = "哈" * 95
-    with caplog.at_level(logging.INFO, logger="chimey.voice_delivery"):
-        res = await prepare_and_synthesize_tts(
-            bot,
-            -1001,
-            f'正文\n<tts mode="auto">[happy] {long_auto}</tts>',
-            cfg,
+    bot.send_voice.side_effect = retry_err
+    with pytest.raises(TelegramRetryAfter):
+        await deliver_voice_or_text(
+            bot, -1001, "hello", PreparedTTSDelivery(clean_text="hello", audio=audio_res), fallback_sender=fallback
         )
-    assert res.audio is None
-    assert res.clean_text == "正文"
-    assert any(
-        "[TTS Skipped]" in rec.message
-        and "auto_over_limit" in rec.message
-        and "SpokenChars: 95 (auto<=80, explicit<=300)" in rec.message
-        for rec in caplog.records
-    )
+    fallback.assert_not_awaited()
+

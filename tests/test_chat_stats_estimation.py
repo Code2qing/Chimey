@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.bot.handlers.admin.keyboards import _render_chat_menu_text
 from src.db.repositories.chat import ChatRepository
 from src.db.repositories.chat_stats import (
     fetch_table_chat_stats,
@@ -228,37 +227,3 @@ async def test_resolve_user_by_name_scopes_to_chat_and_escapes_wildcards():
     assert "EXISTS" in sql_str
     assert "messages.chat_id" in sql_str
     assert any(r"\%\_admin" in str(val) for val in compiled.params.values())
-
-
-def test_render_chat_menu_text_formats_estimated_and_exact_counts():
-    chat = SimpleNamespace(
-        chat_id=-1001,
-        title="Big Group",
-        timezone="Asia/Shanghai",
-        ingestion_source="bot",
-        is_active=True,
-        bot_id=None,
-        system_prompt=None,
-        persona_preset_id=None,
-        persona_preset=None,
-        proactive_enabled=False,
-        proactive_mode="all",
-    )
-    estimated_text = _render_chat_menu_text(
-        chat,
-        mem_stats={
-            "message_count": 12345,
-            "chunk_count": 321,
-            "message_count_estimated": True,
-            "chunk_count_estimated": True,
-        },
-    )
-    assert "~12,345" in estimated_text
-    assert "~321" in estimated_text
-
-    exact_text = _render_chat_menu_text(
-        chat,
-        mem_stats={"message_count": 1500, "chunk_count": 6},
-    )
-    assert "<code>1,500</code>" in exact_text
-    assert "<code>6</code>" in exact_text

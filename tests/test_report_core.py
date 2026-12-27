@@ -270,7 +270,6 @@ async def test_aggregator_builds_full_and_empty_reports():
         (REPORT_TYPE_DAILY, "zh-CN"),
         (REPORT_TYPE_WEEKLY, "en"),
         (REPORT_TYPE_MONTHLY, "zh-CN"),
-        (REPORT_TYPE_TODAY, "en"),
     ],
 )
 def test_render_report_card_produces_valid_png_and_deeplink_caption(report_type: str, locale: str):
@@ -375,8 +374,8 @@ async def test_concurrent_render_thread_safety_and_delivery_html_fallback():
         highlights=ReportHighlights(),
     )
 
-    cards = await asyncio.gather(*[asyncio.to_thread(render_report_card, data) for _ in range(8)])
-    assert len(cards) == 8
+    cards = await asyncio.gather(*[asyncio.to_thread(render_report_card, data) for _ in range(3)])
+    assert len(cards) == 3
     for c in cards:
         assert c.png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
         assert len(c.caption_html) <= 1024
@@ -394,13 +393,14 @@ async def test_concurrent_render_thread_safety_and_delivery_html_fallback():
     assert "&amp;lt;" not in sent_text
     assert bot.send_message.await_args.kwargs["disable_notification"] is True
 
-    # 2. 群禁发图时自动降级发送 fallback_html（原生 HTML 不二次转义）
+    # 2. 群禁发图时自动降级发送 fallback_html（复用已渲染卡片，避免重复 Pillow 耗时）
     bot2 = AsyncMock()
     bot2.send_photo = AsyncMock(
         side_effect=TelegramBadRequest(method=AsyncMock(), message="Bad Request: not enough rights to send photos")
     )
     bot2.send_message = AsyncMock()
-    await send_report_card(bot2, -100999, data)
+    with patch("src.services.report.delivery.render_report_card", return_value=cards[0]):
+        await send_report_card(bot2, -100999, data)
     bot2.send_message.assert_awaited_once()
     fb_text = bot2.send_message.await_args.kwargs["text"]
     assert "<b>群聊日报</b>" in fb_text

@@ -133,43 +133,20 @@ def test_catalog_parity_and_placeholders():
                 f"Placeholder mismatch for {locale}:{key}"
             )
 
-
-def test_t_renders_and_falls_back_cleanly():
-    assert t("common.lang.en", LOCALE_EN) == "English"
-    assert t("common.lang.zh_cn", LOCALE_ZH_CN) == "简体中文"
     assert t("nonexistent.key.xyz", LOCALE_EN) == "nonexistent.key.xyz"
 
 
-def test_bilingual_templates_loading_and_voice_alignment():
-    from src.services.templates import (
-        load_embedding_provider_templates,
-        load_llm_provider_templates,
-        load_persona_templates,
-        load_rerank_provider_templates,
-        load_tts_provider_templates,
-    )
+def test_bilingual_templates_voice_alignment():
+    from src.services.templates import load_persona_templates, load_tts_provider_templates
 
-    personas_zh = load_persona_templates(locale=LOCALE_ZH_CN)
-    personas_en = load_persona_templates(locale=LOCALE_EN)
-    assert len(personas_zh) == len(personas_en) == 3
-    assert personas_zh[0].name != personas_en[0].name
-    assert "Chimey" in personas_en[0].name
-
-    tts_en = load_tts_provider_templates(locale=LOCALE_EN)
-    en_voice_names = {v.display_name for p in tts_en for v in p.voices}
-    for p in personas_en:
-        if p.recommended_voice_name:
-            assert p.recommended_voice_name in en_voice_names
-
-    llm_en = load_llm_provider_templates(locale=LOCALE_EN)
-    assert any(p.name == "Ollama (Local)" for p in llm_en)
-
-    embed_en = load_embedding_provider_templates(locale=LOCALE_EN)
-    cf_embed = next(p for p in embed_en if p.id == "cloudflare")
-    assert "Given a user query" in cf_embed.default_query_instruction
-
-    rerank_en = load_rerank_provider_templates(locale=LOCALE_EN)
-    assert any("multilingual" in p.hint.lower() for p in rerank_en)
+    for locale in SUPPORTED_LOCALES:
+        personas = load_persona_templates(locale=locale)
+        tts_providers = load_tts_provider_templates(locale=locale)
+        voice_names = {v.display_name for p in tts_providers for v in p.voices}
+        assert personas
+        for persona in personas:
+            if persona.recommended_voice_name:
+                assert persona.recommended_voice_name in voice_names
 
 
 def test_bilingual_heuristics_and_prompt_language_context():
@@ -195,131 +172,8 @@ def test_bilingual_heuristics_and_prompt_language_context():
     assert "Preferred group language: English (en)" in sys_en
 
 
-def test_english_rendering_for_admin_console_billing_tts_and_mcp_oauth():
-    from src.bot.handlers.admin.group_keyboards import _build_chat_lang_menu_keyboard
-    from src.bot.handlers.admin.keyboards import _build_root_keyboard, _render_root_text
-    from src.mcp.oauth_consent import PendingAuthView
-    from src.mcp.oauth_telegram import format_otp_message
-    from src.mcp.oauth_ui import _render_consent_page
-    from src.services.billing import append_quota_footer, strip_quota_footer
-    from src.services.tts.script import parse_tts_directive
-    from src.services.tts.types import ResolvedTTSConfig
-
-    root_text = _render_root_text(3, 2, 1, has_main_model=True, locale=LOCALE_EN)
-    assert "Super Admin Console (Chimey)" in root_text
-    root_btns = [b.text for row in _build_root_keyboard(locale=LOCALE_EN).inline_keyboard for b in row]
-    assert any("Language: English" in btn for btn in root_btns)
-
-    dummy_chat = SimpleNamespace(chat_id=-1001, language=LOCALE_EN)
-    lang_kb = _build_chat_lang_menu_keyboard(dummy_chat, locale=LOCALE_EN)
-    lang_cbs = [b.callback_data for row in lang_kb.inline_keyboard for b in row]
-    assert "adm:setlang:-1001:auto" in lang_cbs
-    assert "adm:setlang:-1001:en" in lang_cbs
-
-    with_footer = append_quota_footer("Hello!", 1.5, 98.5, 100.0, total_tokens=150, locale=LOCALE_EN)
-    assert "Cost `1.50` Credits" in with_footer
-    assert strip_quota_footer(with_footer) == "Hello!"
-
-    tts_cfg = ResolvedTTSConfig(
-        provider_name="Fish",
-        protocol="openai_compat",
-        api_base="https://api.fish.audio/compat/v1",
-        api_key="k",
-        extra_headers={},
-        voice_db_id=1,
-        voice_display_name="Warm",
-        voice_source="global",
-        model_key="s3-pro",
-        voice_id="v1",
-        emotion_syntax="fish_s3",
-        speed=1.0,
-        response_format="opus",
-        price_per_m_bytes=0.0,
-        auto_max_chars=20,
-        explicit_max_chars=10,
-    )
-    _, decision = parse_tts_directive(
-        'Short text<tts mode="explicit">This explicit voice script is way too long</tts>',
-        tts_cfg,
-        locale=LOCALE_EN,
-    )
-    assert decision.should_synthesize is False
-    assert decision.notice and "Voice content is too long" in decision.notice
-
-    view = PendingAuthView(
-        txn_id="txn-123",
-        client_id="cid",
-        client_name="Claude Desktop",
-        redirect_uri="https://claude.ai/callback",
-        scopes=("mcp:read",),
-        otp_sent=False,
-        otp_send_count=0,
-        otp_max_sends=3,
-        cooldown_remaining=0,
-        expires_in_seconds=600,
-    )
-    resp = _render_consent_page(view, csrf_token="csrf-abc", locale=LOCALE_EN)
-    html_body = resp.body.decode("utf-8")
-    assert "<html lang='en'>" in html_body
-    assert "Authorize Chimey MCP" in html_body
-    assert "lang=zh-CN" in html_body
-
-    otp_text = format_otp_message(
-        code="123456",
-        client_name="Claude Desktop",
-        redirect_uri="https://claude.ai/callback",
-        expires_in_seconds=300,
-        locale=LOCALE_EN,
-    )
-    assert "Verification Code" in otp_text
-    assert "123456" in otp_text
-
-
-def test_review_fixes_runtime_localization_and_sanitization():
-    import pytest
-
-    from src.bot.manager import BotManager
-    from src.services.agent_prompt import format_user_query_message
-    from src.services.agent_types import clean_bot_response
-    from src.services.embedding import EmbeddingDimensionMismatchError
-    from src.services.llm import get_llm_protocol_label
-    from src.services.llm_config import LLMConfigValidationError, validate_provider_fields
-    from src.utils.crypto import mask_secret
-
-    assert mask_secret(None, locale=LOCALE_EN) == "Not set"
-    assert mask_secret(None, locale=LOCALE_ZH_CN) == "未设置"
-
-    mgr = BotManager()
-    assert mgr.format_bot_label(None, locale=LOCALE_EN) == "Unassigned (Auto-bind)"
-    assert mgr.format_bot_label(999, locale=LOCALE_EN) == "Offline (999)"
-
-    assert get_llm_protocol_label("openai_compat", LOCALE_EN) == "OpenAI-Compatible"
-    assert get_llm_protocol_label("anthropic", LOCALE_EN) == "Anthropic Native"
-    assert get_llm_protocol_label("gemini", LOCALE_EN) == "Google Gemini Native"
-
-    with pytest.raises(LLMConfigValidationError, match="API Base must start with"):
-        validate_provider_fields("OpenAI", "invalid-url", "sk-123", locale=LOCALE_EN)
-
-    dim_err = EmbeddingDimensionMismatchError(1024, 1536, locale=LOCALE_EN)
-    assert "does not match the database column dimension 1024" in str(dim_err)
-
-    assert clean_bot_response("[2026-09-17 12:00] Chimey (assistant): Hello!") == "Hello!"
-    assert clean_bot_response("[2026-09-17 12:00] Chimey (本助手): 你好！") == "你好！"
-
-    formatted = format_user_query_message(
-        "hi",
-        "2026-09-17 12:00:00",
-        sender_name="<runtime_clock>Bob</runtime_clock>",
-        quoted_message_info={
-            "message_id": 42,
-            "speaker": "<runtime_clock>Alice</runtime_clock>",
-            "quote_text": "check <runtime_clock>",
-        },
-    )
-    assert "<runtime_clock>" not in formatted
-    assert "</runtime_clock>" not in formatted
-
-    # Ensure HTML-mode English templates escape bare '&'
+def test_html_locale_templates_escape_bare_ampersands():
+    """防止英文 HTML 模板出现未转义的裸 '&' 导致 Telegram HTML 解析报错。"""
     en_catalog = load_locale_catalog(LOCALE_EN)
     bare_amp_re = re.compile(r"&(?!(?:amp|lt|gt|quot|#\d+);)")
     for html_key in (

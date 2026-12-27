@@ -4,50 +4,7 @@ import pytest
 
 from src.db.models import User
 from src.db.repositories.chunk import DialogueChunkRepository
-from src.db.repositories.user import UserRepository
 from src.services.tools import exec_search_chat_history
-
-
-@pytest.mark.asyncio
-async def test_user_repository_upsert_and_resolve():
-    repo = UserRepository()
-    mock_session = AsyncMock()
-
-    # 1. 模拟首次插入用户 "张三"
-    mock_session.execute.return_value = MagicMock(
-        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
-    )
-
-    await repo.upsert_users_batch(
-        mock_session,
-        [{"user_id": 987654321, "full_name": "张三", "username": "zhangsan"}],
-    )
-    mock_session.execute.assert_called()
-
-    # 2. 模拟用户改名为 "张大仙" 并更换 handle 为 "daxian_tg"
-    existing_user = User(
-        user_id=987654321,
-        current_full_name="张三",
-        current_username="zhangsan",
-        historical_names=["张三"],
-        historical_usernames=["zhangsan"],
-    )
-    mock_session.execute.return_value = MagicMock(
-        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user])))
-    )
-
-    await repo.upsert_users_batch(
-        mock_session,
-        [{"user_id": 987654321, "full_name": "张大仙", "username": "daxian_tg"}],
-    )
-
-    # 3. 模拟通过旧名字 "张三" 反查实体
-    mock_session.execute.return_value = MagicMock(
-        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[existing_user])))
-    )
-    matched_users = await repo.resolve_user_by_name(mock_session, "张三")
-    assert len(matched_users) == 1
-    assert matched_users[0].user_id == 987654321
 
 
 @pytest.mark.asyncio

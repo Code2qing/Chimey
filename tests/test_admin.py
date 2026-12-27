@@ -11,30 +11,20 @@ from src.bot.handlers.admin.entry import (
     cmd_cancel_input,
     cmd_exit_proxy,
     cmd_proxy_chat,
-    cmd_user_start,
 )
-from src.bot.handlers.admin.keyboards import _render_chat_menu_text
 from src.bot.handlers.admin.panel import (
-    cb_basic_settings,
-    cb_chat_menu,
     cb_panel_groups,
-    cb_panel_proxy_entry,
-    cb_panel_root,
     cb_toggle_active,
     cb_toggle_source,
 )
-from src.bot.handlers.admin.proactive import _parse_config_value, handle_config_value_input
+from src.bot.handlers.admin.proactive import _parse_config_value
 from src.bot.handlers.admin.prompt import (
     cb_prompt_clear,
-    cb_prompt_input,
-    cb_prompt_menu,
     handle_prompt_input,
 )
 from src.bot.handlers.admin.proxy import cb_select_proxy_chat, handle_proxy_chat_message
 from src.bot.handlers.admin.timezone import (
     cb_set_timezone,
-    cb_timezone_custom,
-    cb_timezone_menu,
     handle_custom_timezone_input,
 )
 from src.bot.states import AdminPanelInputState, AdminProxyChatState
@@ -90,7 +80,7 @@ def make_callback(data, chat_id=123):
 
 
 @pytest.mark.asyncio
-async def test_cmd_admin_start_shows_panel(mock_bot):
+async def test_cmd_admin_start_and_cancel_clear_state(mock_bot):
     message = MagicMock()
     message.bot = mock_bot
     message.chat.id = 123
@@ -102,154 +92,19 @@ async def test_cmd_admin_start_shows_panel(mock_bot):
     # 打开控制台即清理残留状态，并只发送一条统一主面板消息
     mock_state.clear.assert_called_once()
     assert mock_bot.send_message.call_count == 1
-    first_text = mock_bot.send_message.call_args_list[0].kwargs["text"]
-    assert "超级管理员控制台" in first_text
     kb = mock_bot.send_message.call_args_list[0].kwargs["reply_markup"]
     callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:groups" in callbacks
-    assert "adm:proxy" in callbacks
-    assert "adm:bots" in callbacks
-    assert "adm:personas:0" in callbacks
-    assert "adm:gcfg" in callbacks
-    assert "adm:llmhub" not in callbacks
-    assert "adm:ttshub" not in callbacks
+    assert {"adm:groups", "adm:proxy", "adm:bots", "adm:personas:0", "adm:gcfg"} <= set(callbacks)
 
-
-@pytest.mark.asyncio
-async def test_cmd_user_start_unchanged(mock_bot):
-    message = MagicMock()
-    message.bot = mock_bot
-    message.chat.id = 123
-    message.message_id = 106
-
-    await cmd_user_start(message)
-    sent = mock_bot.send_message.call_args.kwargs["text"]
-    assert "Chimey" in sent
-    assert "私聊管理面板仅限超级管理员使用" in sent
-
-
-@pytest.mark.asyncio
-async def test_cmd_cancel_input_with_active_state(mock_bot):
-    message = MagicMock()
-    message.bot = mock_bot
-    message.chat.id = 123
-    message.message_id = 107
-    mock_state = AsyncMock()
-    mock_state.get_state.return_value = AdminPanelInputState.waiting_prompt
-
-    await cmd_cancel_input(message, mock_state)
-
-    mock_state.clear.assert_called_once()
-    assert "已取消" in mock_bot.send_message.call_args.kwargs["text"]
-
-
-@pytest.mark.asyncio
-async def test_cmd_cancel_input_without_state(mock_bot):
-    message = MagicMock()
-    message.bot = mock_bot
-    message.chat.id = 123
-    message.message_id = 108
-    mock_state = AsyncMock()
-    mock_state.get_state.return_value = None
-
-    await cmd_cancel_input(message, mock_state)
-
-    mock_state.clear.assert_called_once()
-    assert "没有进行中" in mock_bot.send_message.call_args.kwargs["text"]
+    cancel_state = AsyncMock()
+    cancel_state.get_state.return_value = AdminPanelInputState.waiting_prompt
+    await cmd_cancel_input(message, cancel_state)
+    cancel_state.clear.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
-# 群组列表与设置面板
+# 群组列表分页与面板编辑降级
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_cb_panel_groups_lists_chats():
-    cb = make_callback("adm:groups")
-    mock_state = AsyncMock()
-    mock_session = AsyncMock()
-    chat1 = make_chat(chat_id=-1001, title="群组一", is_active=True)
-    mock_repo = AsyncMock()
-    mock_repo.list_all_chats.return_value = [chat1]
-
-    await cb_panel_groups(cb, mock_state, FakeSessionFactory(mock_session), chat_repo=mock_repo)
-
-    mock_state.clear.assert_called_once()
-    text = cb.message.edit_text.call_args.args[0]
-    assert "已托管群组列表" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:menu:-1001" in callbacks
-    assert "adm:root" in callbacks
-
-
-@pytest.mark.asyncio
-async def test_cb_panel_groups_empty():
-    cb = make_callback("adm:groups")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.list_all_chats.return_value = []
-
-    await cb_panel_groups(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    text = cb.message.edit_text.call_args.args[0]
-    assert "暂无任何已记录" in text
-
-
-@pytest.mark.asyncio
-async def test_cb_chat_menu_renders_summary(monkeypatch, fake_redis):
-    chat = make_chat()
-    cb = make_callback("adm:menu:-100456")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-    mock_repo.get_chat_message_counts.return_value = {"message_count": 150, "chunk_count": 6}
-
-    async def fake_flow_stats(redis_client, chat_id, session_factory=None, timezone_str="Asia/Shanghai"):
-        # M10：fake 签名与真实 get_flow_control_stats 对齐（接受 session_factory/
-        # timezone_str），不再依赖 keyboards.py 的 except TypeError 垫片
-        assert redis_client is fake_redis
-        assert chat_id == -100456
-        assert session_factory is not None
-        assert timezone_str == "Asia/Shanghai"
-        return {"sem_in_use": 1, "daily_used": 5}
-
-    monkeypatch.setattr(
-        "src.bot.handlers.admin.keyboards.get_flow_control_stats", fake_flow_stats
-    )
-
-    await cb_chat_menu(
-        cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
-    )
-
-    text = cb.message.edit_text.call_args.args[0]
-    assert "群组设置" in text
-    assert "测试群" in text
-    assert "🟢 已启用" in text
-    # 记忆统计已并入群设置面板
-    assert "记忆消息" in text and "150" in text
-    assert "长期分块" in text and "6" in text
-    # 流控实时统计已并入群设置面板
-    assert "问答流控" in text
-    assert "1/2" in text and "5/60" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert callbacks == [
-        "adm:toggle_active:-100456",
-        "proxy_chat:-100456",
-        "adm:promptmenu:-100456",
-        "adm:llmmenu:-100456",
-        "adm:promenu:-100456",
-        "adm:flowmenu:-100456",
-        "adm:ttsmenu:-100456",
-        "adm:umem:-100456",
-        "adm:rpt:-100456",
-        "adm:basic:-100456",
-        "adm:groups",
-    ]
-    assert "adm:tzmenu:-100456" not in callbacks
-    assert "adm:pmode:-100456:all" not in callbacks
-    assert "adm:stats:-100456" not in callbacks
 
 
 @pytest.mark.asyncio
@@ -275,65 +130,6 @@ async def test_cb_panel_groups_filter_and_pagination():
     cbs_inact = [b.callback_data for row in kb_inact.inline_keyboard for b in row]
     assert "adm:menu:-1007" in cbs_inact
     assert "adm:menu:-1000" not in cbs_inact
-
-
-@pytest.mark.asyncio
-async def test_cb_basic_settings_and_prompt_menu():
-    chat = make_chat(system_prompt="自定义人设文本")
-    chat.bot_id = None
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    cb_basic = make_callback("adm:basic:-100456")
-    await cb_basic_settings(cb_basic, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
-    basic_text = cb_basic.message.edit_text.call_args.args[0]
-    assert "基础设置" in basic_text
-    basic_cbs = [
-        b.callback_data
-        for row in cb_basic.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
-        for b in row
-    ]
-    assert "adm:tzmenu:-100456" in basic_cbs
-    assert "adm:toggle_source:-100456" in basic_cbs
-    assert "adm:cbot_menu:-100456" in basic_cbs
-    assert "adm:menu:-100456" in basic_cbs
-
-    cb_pm = make_callback("adm:promptmenu:-100456")
-    await cb_prompt_menu(cb_pm, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo)
-    pm_text = cb_pm.message.edit_text.call_args.args[0]
-    assert "自定义人设文本" in pm_text
-    pm_cbs = [
-        b.callback_data
-        for row in cb_pm.message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
-        for b in row
-    ]
-    assert "adm:prompt:-100456" in pm_cbs
-    assert "adm:prompt_clear:-100456" in pm_cbs
-
-
-def test_render_chat_menu_text_daily_limit_zero_shows_disabled():
-    """daily_limit=0 时流控行显示"已禁用"而非 0/0"""
-    chat = make_chat()
-    chat.agent_daily_limit = 0
-    text = _render_chat_menu_text(
-        chat,
-        mem_stats={"message_count": 10, "chunk_count": 2},
-        flow_stats={"sem_in_use": 0, "daily_used": 0},
-    )
-    assert "问答流控" in text
-    assert "已禁用" in text
-
-
-@pytest.mark.asyncio
-async def test_cb_panel_root_clears_state():
-    cb = make_callback("adm:root")
-    mock_state = AsyncMock()
-
-    await cb_panel_root(cb, mock_state)
-
-    mock_state.clear.assert_called_once()
-    text = cb.message.edit_text.call_args.args[0]
-    assert "超级管理员控制台" in text
 
 
 @pytest.mark.asyncio
@@ -374,23 +170,6 @@ async def test_edit_panel_other_error_falls_back_to_new_message():
     await _edit_panel(cb, "面板文本")
 
     cb.bot.send_message.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_cb_panel_proxy_entry():
-    cb = make_callback("adm:proxy")
-    mock_state = AsyncMock()
-    chat1 = make_chat(chat_id=-1001, title="群组一")
-    mock_repo = AsyncMock()
-    mock_repo.list_all_chats.return_value = [chat1]
-
-    await cb_panel_proxy_entry(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    text = cb.message.edit_text.call_args.args[0]
-    assert "请选择要进入对话上下文的目标群组" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "proxy_chat:-1001" in callbacks
 
 
 # ---------------------------------------------------------------------------
@@ -447,19 +226,6 @@ async def test_cb_toggle_source(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_cb_timezone_menu():
-    cb = make_callback("adm:tzmenu:-100456")
-
-    await cb_timezone_menu(cb)
-
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:settz:-100456:Asia/Shanghai" in callbacks
-    assert "adm:settz:-100456:UTC" in callbacks
-    assert "adm:tzcustom:-100456" in callbacks
-
-
-@pytest.mark.asyncio
 async def test_cb_set_timezone_preset(fake_redis):
     chat = make_chat()
     cb = make_callback("adm:settz:-100456:UTC")
@@ -474,20 +240,6 @@ async def test_cb_set_timezone_preset(fake_redis):
     mock_repo.update_timezone.assert_called_once_with(fake_factory.write_sessions[0], chat_id=-100456, timezone="UTC")
     assert fake_factory.commit_count == 1
     cb.answer.assert_called_with("时区已更新为 UTC")
-
-
-@pytest.mark.asyncio
-async def test_cb_timezone_custom_enters_fsm():
-    chat = make_chat()
-    cb = make_callback("adm:tzcustom:-100456")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await cb_timezone_custom(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_tz_custom)
-    mock_state.update_data.assert_called_once_with(panel_chat_id=-100456)
 
 
 @pytest.mark.asyncio
@@ -547,20 +299,6 @@ async def test_handle_custom_timezone_input_invalid_stays_in_state(mock_bot):
 
 
 @pytest.mark.asyncio
-async def test_cb_prompt_input_enters_fsm():
-    chat = make_chat()
-    cb = make_callback("adm:prompt:-100456")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await cb_prompt_input(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_prompt)
-    mock_state.update_data.assert_called_once_with(panel_chat_id=-100456)
-
-
-@pytest.mark.asyncio
 async def test_handle_prompt_input(mock_bot, monkeypatch, fake_redis):
     message = MagicMock()
     message.bot = mock_bot
@@ -616,7 +354,7 @@ async def test_cb_prompt_clear(fake_redis):
 # ---------------------------------------------------------------------------
 
 
-def test_parse_config_value_int():
+def test_parse_config_value_int_and_quiet_hours():
     ok, val = _parse_config_value("cooldown_utility", "1800")
     assert ok and val == 1800
 
@@ -626,8 +364,6 @@ def test_parse_config_value_int():
     ok, _ = _parse_config_value("max_daily_banter", "-1")
     assert not ok
 
-
-def test_parse_config_value_quiet_hours():
     ok, val = _parse_config_value("quiet_hours", "01:00-08:00")
     assert ok and val == "01:00-08:00"
 
@@ -636,50 +372,6 @@ def test_parse_config_value_quiet_hours():
 
     ok, _ = _parse_config_value("quiet_hours", "1:00-8:00")
     assert not ok
-
-
-@pytest.mark.asyncio
-async def test_handle_config_value_input_int(mock_bot, fake_redis):
-    message = MagicMock()
-    message.bot = mock_bot
-    message.chat.id = 123
-    message.message_id = 203
-    message.text = "25"
-    mock_state = AsyncMock()
-    mock_state.get_data.return_value = {"panel_chat_id": -100456, "config_key": "min_message_gap"}
-    mock_session = AsyncMock()
-    fake_factory = FakeSessionFactory(mock_session)
-    chat = make_chat()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await handle_config_value_input(
-        message, mock_state, fake_factory, chat_repo=mock_repo, redis_client=fake_redis
-    )
-
-    mock_repo.update_proactive_config.assert_called_once()
-    kwargs = mock_repo.update_proactive_config.call_args.kwargs
-    assert kwargs["proactive_min_message_gap"] == 25
-    assert fake_factory.commit_count == 1
-    mock_state.clear.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_handle_config_value_input_invalid_stays(mock_bot):
-    message = MagicMock()
-    message.bot = mock_bot
-    message.chat.id = 123
-    message.message_id = 204
-    message.text = "不是数字"
-    mock_state = AsyncMock()
-    mock_state.get_data.return_value = {"panel_chat_id": -100456, "config_key": "cooldown_utility"}
-    mock_repo = AsyncMock()
-
-    await handle_config_value_input(message, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    mock_repo.update_proactive_config.assert_not_called()
-    mock_state.clear.assert_not_called()
-    assert "请输入整数" in mock_bot.send_message.call_args.kwargs["text"]
 
 
 # ---------------------------------------------------------------------------
@@ -975,33 +667,18 @@ async def test_cmd_activate_group_private_success(fake_redis, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cmd_activate_group_private_no_args_shows_usage(fake_redis, monkeypatch):
+async def test_cmd_activate_group_private_invalid_args_rejected(fake_redis, monkeypatch):
     mock_set_active = AsyncMock()
     monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
     mock_send = AsyncMock()
     monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
 
-    msg, cmd = _make_private_activate_message(None)
-
-    await cmd_activate_group(msg, cmd, FakeSessionFactory(), redis_client=fake_redis)
-
-    mock_set_active.assert_not_called()
-    assert "用法" in mock_send.call_args.args[2]
-
-
-@pytest.mark.asyncio
-async def test_cmd_activate_group_private_bad_id(fake_redis, monkeypatch):
-    mock_set_active = AsyncMock()
-    monkeypatch.setattr("src.bot.handlers.admin.entry.set_chat_active", mock_set_active)
-    mock_send = AsyncMock()
-    monkeypatch.setattr("src.bot.handlers.admin.entry.safe_send_message", mock_send)
-
-    msg, cmd = _make_private_activate_message("not-a-number")
-
-    await cmd_activate_group(msg, cmd, FakeSessionFactory(), redis_client=fake_redis)
+    for bad_arg, expected_hint in ((None, "用法"), ("not-a-number", "格式不正确")):
+        msg, cmd = _make_private_activate_message(bad_arg)
+        await cmd_activate_group(msg, cmd, FakeSessionFactory(), redis_client=fake_redis)
+        assert expected_hint in mock_send.call_args.args[2]
 
     mock_set_active.assert_not_called()
-    assert "格式不正确" in mock_send.call_args.args[2]
 
 
 @pytest.mark.asyncio

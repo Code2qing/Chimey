@@ -30,41 +30,51 @@ async def _assert_stops_promptly(worker, coro, entered: asyncio.Event) -> None:
 
 
 @pytest.mark.asyncio
-async def test_user_memory_worker_wakes_immediately_from_long_interval():
-    """UserMemoryWorker 在超长轮询间隔（3600s）睡眠中应被 stop() 毫秒级唤醒退出。"""
-    worker = UserMemoryWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=3600.0)
-    entered = asyncio.Event()
+async def test_polling_workers_wake_immediately_on_stop():
+    """UserMemory/Chunker/Embedding Worker 在长轮询睡眠中均应被 stop() 毫秒级唤醒退出。"""
+    workers = [
+        UserMemoryWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=3600.0),
+        ChunkerWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=60.0),
+        EmbeddingWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=60.0),
+    ]
+    for worker in workers:
+        entered = asyncio.Event()
 
-    async def _fake_run_once() -> int:
-        entered.set()
-        return 0
+        async def _fake_run_once(ev: asyncio.Event = entered) -> int:
+            ev.set()
+            return 0
 
-    worker.run_once = _fake_run_once  # type: ignore[method-assign]
-    await _assert_stops_promptly(worker, worker.run(), entered)
+        worker.run_once = _fake_run_once  # type: ignore[method-assign]
+        await _assert_stops_promptly(worker, worker.run(), entered)
 
 
 @pytest.mark.asyncio
-async def test_chunker_and_embedding_workers_wake_immediately_on_stop():
-    """ChunkerWorker 与 EmbeddingWorker 在 60s 轮询睡眠中应被 stop() 毫秒级唤醒退出。"""
-    chunker = ChunkerWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=60.0)
-    c_entered = asyncio.Event()
+async def test_proactive_worker_stream_loop_retries_setup_group_and_drain(fake_redis):
+    """Stream 启动期 Redis 异常时重试 setup_group，成功后执行 drain_pending 与消费循环。"""
+    from unittest.mock import MagicMock
 
-    async def _chunker_once() -> int:
-        c_entered.set()
+    evaluator = MagicMock()
+    evaluator.group_name = "proactive_radar_group"
+    evaluator.setup_group = AsyncMock(side_effect=[ConnectionError("redis down"), None])
+    evaluator.drain_pending = AsyncMock(return_value=2)
+    worker = ProactiveWorker(
+        redis_client=fake_redis,
+        session_factory=FakeSessionFactory(AsyncMock()),
+        poll_interval=0.01,
+        stream_evaluator=evaluator,
+    )
+    worker._wait_or_stop = AsyncMock(return_value=False)  # type: ignore[method-assign]
+
+    async def _stop_after_consume():
+        worker.running = False
         return 0
 
-    chunker.run_once = _chunker_once  # type: ignore[method-assign]
-    await _assert_stops_promptly(chunker, chunker.run(), c_entered)
-
-    embedder = EmbeddingWorker(session_factory=FakeSessionFactory(AsyncMock()), poll_interval=60.0)
-    e_entered = asyncio.Event()
-
-    async def _embedder_once() -> int:
-        e_entered.set()
-        return 0
-
-    embedder.run_once = _embedder_once  # type: ignore[method-assign]
-    await _assert_stops_promptly(embedder, embedder.run(), e_entered)
+    evaluator.consume_once = AsyncMock(side_effect=_stop_after_consume)
+    worker.running = True
+    await worker._run_stream_loop()
+    assert evaluator.setup_group.await_count == 2
+    assert evaluator.drain_pending.await_count == 1
+    assert evaluator.consume_once.await_count == 1
 
 
 @pytest.mark.asyncio

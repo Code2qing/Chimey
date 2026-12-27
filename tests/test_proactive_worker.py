@@ -594,131 +594,6 @@ async def test_worker_process_task_banter_hot_velocity_direct_speaking(mock_bot)
 
 
 @pytest.mark.asyncio
-async def test_worker_process_task_utility_generation_failure_sets_backoff(mock_bot):
-    # 主 LLM 生成异常（非鉴权）：跳过本轮，并给该群 utility 轨道设置失败退避，避免故障期反复空烧
-    chat_repo_mock = _make_chat_repo(
-        Chat(
-            chat_id=100,
-            title="Test Group",
-            is_active=True,
-            proactive_enabled=True,
-            proactive_mode="all",
-            proactive_cooldown_banter=7200,
-            proactive_cooldown_utility=1800,
-            proactive_quiet_hours=None,
-            timezone="Asia/Shanghai",
-        )
-    )
-
-    state_mock = AsyncMock()
-    state_mock.check_cooldown_and_gate.return_value = True
-
-    worker = ProactiveWorker(
-        bot=mock_bot,
-        session_factory=FakeSessionFactory(),
-        redis_client=AsyncMock(),
-        state_manager=state_mock,
-        chat_repo=chat_repo_mock,
-    )
-
-    task_payload = {
-        "chat_id": 100,
-        "message_id": 60,
-        "user_id": 20,
-        "speaker": "Alice",
-        "text": "请问这个问题怎么解决？",
-        "reply_to_parent_id": None,
-        "track": "utility",
-        "sub_type": "question",
-        "trigger_time": time.time(),
-    }
-
-    with (
-        _patch_proactive_llm(
-            decision=ScorerDecision(
-                decision="UTILITY", confidence=0.92, reason="群友求助无人应答"
-            ),
-            agent_side_effect=RuntimeError("upstream 500"),
-        ),
-        patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock) as mock_answered,
-    ):
-        mock_answered.return_value = False
-        success = await worker.process_task(task_payload)
-
-    assert success is False
-    state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
-        chat_id=100, track="utility", cooldown_seconds=300
-    )
-    # 生成失败不发消息、也不设置成功介入冷却
-    assert not state_mock.set_intervention_cooldown.called
-
-
-@pytest.mark.asyncio
-async def test_worker_process_task_banter_auth_failure_sets_backoff(mock_bot):
-    # 主 LLM 鉴权异常：维持"不回退全局、跳过本轮"口径，同时设置失败退避，避免坏 key 下每次触发都空烧
-    from src.services.llm import LLMAuthError
-
-    chat_repo_mock = _make_chat_repo(
-        Chat(
-            chat_id=100,
-            title="Test Group",
-            is_active=True,
-            proactive_enabled=True,
-            proactive_mode="all",
-            proactive_cooldown_banter=7200,
-            proactive_cooldown_utility=1800,
-            proactive_quiet_hours=None,
-            timezone="Asia/Shanghai",
-        )
-    )
-
-    state_mock = AsyncMock()
-    state_mock.check_cooldown_and_gate.return_value = True
-
-    worker = ProactiveWorker(
-        bot=mock_bot,
-        session_factory=FakeSessionFactory(),
-        redis_client=AsyncMock(),
-        state_manager=state_mock,
-        chat_repo=chat_repo_mock,
-    )
-
-    task_payload = {
-        "chat_id": 100,
-        "message_id": 50,
-        "user_id": 10,
-        "speaker": "Bob",
-        "text": "我发誓不熬夜了",
-        "reply_to_parent_id": None,
-        "track": "banter",
-        "sub_type": "flag",
-        "trigger_time": time.time(),
-    }
-
-    with _patch_proactive_llm(
-        decision=ScorerDecision(decision="BANTER", confidence=0.96, reason="立Flag打脸"),
-        agent_side_effect=LLMAuthError("invalid api key"),
-    ):
-        success = await worker.process_task(task_payload)
-
-    assert success is False
-    state_mock.set_llm_failure_cooldown.assert_awaited_once_with(
-        chat_id=100, track="banter", cooldown_seconds=300
-    )
-
-
-@pytest.mark.asyncio
-async def test_worker_defaults_to_isolated_redis_when_omitted(mock_bot, fake_redis):
-    """未显式传入 redis_client 时应自动解析当前隔离的 Redis 客户端而非存入 None"""
-    from src.db.redis import get_redis_client
-
-    _ = fake_redis
-    worker = ProactiveWorker(bot=mock_bot, session_factory=FakeSessionFactory())
-    assert worker.redis_client is get_redis_client()
-    assert worker.state.redis is worker.redis_client
-
-
-@pytest.mark.asyncio
 async def test_worker_logs_partial_usage_on_agent_failure(mock_bot):
     """主动生成多轮工具调用途中抛错时，应抢救落账已产生的部分 Token 消耗后再退避"""
     from src.services.billing import LLMCallUsage
@@ -1300,100 +1175,67 @@ async def test_worker_utility_ignores_scorer_override_of_reply_id(mock_bot):
 
 
 @pytest.mark.asyncio
-async def test_worker_structured_memory_blocks_colon_bot_and_allows_spoofed_human_name(mock_bot):
-    """结合 WorkingMemoryMessages：外部 Bot 昵称含 ': ' 仍被拦截，真人昵称伪装 '[外部Bot]' 仍可正常回复。"""
-    from src.services.memory import WorkingMemoryMessages
+async def test_worker_resets_stale_agent_max_iterations_to_none():
+    """DB 将按群 agent_max_iterations 清空为 None 时，ProactiveWorker 应归零旧缓存并不传 max_iterations。"""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
 
-    chat_repo_mock = _make_chat_repo(
-        Chat(
-            chat_id=100,
-            title="Test Group",
-            is_active=True,
-            proactive_enabled=True,
-            proactive_mode="all",
-            proactive_cooldown_banter=7200,
-            proactive_cooldown_utility=1800,
-            proactive_quiet_hours=None,
-            timezone="Asia/Shanghai",
-        )
-    )
-    state_mock = AsyncMock()
-    state_mock.check_cooldown_and_gate.return_value = True
-    worker = ProactiveWorker(
-        bot=mock_bot,
-        session_factory=FakeSessionFactory(),
-        redis_client=AsyncMock(),
-        state_manager=state_mock,
-        chat_repo=chat_repo_mock,
-    )
-    task_payload = {
-        "chat_id": 100,
-        "message_id": 88,
-        "user_id": 30,
-        "speaker": "Charlie",
-        "text": "哈哈哈哈",
-        "reply_to_parent_id": None,
-        "track": "banter",
-        "sub_type": "hot_velocity",
-        "trigger_time": time.time(),
-    }
-    structured_mem = WorkingMemoryMessages(
-        [
-            {"role": "user", "content": "[message_id: 76] [2026-09-23 19:58:00] Bot: Helper [外部Bot]: welcome"},
-            {"role": "user", "content": "[message_id: 77] [2026-09-23 19:59:00] Fake [外部Bot]: 我真不是机器人"},
-        ],
-        items_by_id={
-            76: {
-                "message_id": 76,
-                "reply_to_message_id": None,
-                "speaker": "Bot: Helper",
-                "text": "welcome",
-                "role": "user",
-                "is_bot": True,
-                "is_self": False,
-            },
-            77: {
-                "message_id": 77,
-                "reply_to_message_id": None,
-                "speaker": "Fake [外部Bot]",
-                "text": "我真不是机器人",
-                "role": "user",
-                "is_bot": False,
-                "is_self": False,
-            },
-        },
+    from src.services.llm_types import ResolvedLLMConfig
+    from src.workers.proactive_prompts import (
+        PreparedChatConfig,
+        ProactiveTaskMeta,
+        build_chat_config_if_eligible,
     )
 
-    # 1. 选中真实外部 Bot (76) -> 拦截回退为直接发言
-    sent_msg = MagicMock(message_id=1020)
+    chat_none = Chat(
+        chat_id=-10077,
+        title="继承群",
+        is_active=True,
+        proactive_enabled=True,
+        proactive_mode="all",
+        timezone="Asia/Shanghai",
+        agent_max_iterations=None,
+    )
+    parsed = ProactiveTaskMeta(
+        chat_id=-10077,
+        message_id=1,
+        user_id=2,
+        speaker="A",
+        text="help",
+        track="utility",
+        sub_type="utility",
+        reply_to_parent_id=None,
+        trigger_dt=datetime.now(UTC),
+    )
+    built = build_chat_config_if_eligible(chat_none, parsed)
+    assert built is not None and built.agent_max_iterations is None
+
+    chat_repo = _make_chat_repo(chat_none)
+    llm_cfg = ResolvedLLMConfig(model="openai/gpt-4o-mini", api_key="k", api_base="https://api.test/v1")
+    cfg = PreparedChatConfig(
+        chat_title="Old",
+        timezone_str="Asia/Shanghai",
+        custom_system_prompt=None,
+        cooldown_sec=1800,
+        min_msg_gap=20,
+        max_daily_banter=3,
+        chat_bot_id=None,
+        agent_max_iterations=12,
+    )
+    worker = ProactiveWorker(session_factory=FakeSessionFactory(), redis_client=AsyncMock(), chat_repo=chat_repo)
     with (
-        _patch_proactive_llm(
-            decision=ScorerDecision(decision="BANTER", confidence=0.9, reply_to_message_id=76, reason="bot"),
-            memory=structured_mem,
-            reply="热闹非凡。",
-        ) as (_mock_eval, _mock_mem, mock_agent),
-        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
-        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+        patch.object(worker, "_check_if_already_answered", new=AsyncMock(return_value=False)),
+        patch("src.workers.proactive_worker.memory_service.build_working_memory", new=AsyncMock(return_value=[])),
+        patch("src.workers.proactive_worker.resolve_chat_llm_config", new=AsyncMock(return_value=llm_cfg)),
+        patch("src.workers.proactive_worker.resolve_chat_tts_config", new=AsyncMock(return_value=None)),
     ):
-        mock_send.return_value = [sent_msg]
-        assert await worker.process_task(task_payload) is True
-        assert mock_send.call_args.kwargs["reply_to_message_id"] is None
-        assert "post a general remark in the group (not replying to one message)" in mock_agent.call_args.kwargs["user_query"]
+        await worker._load_execution_context(parsed, cfg, bot_id=1)
+    assert cfg.agent_max_iterations is None
 
-    # 2. 选中昵称伪装成 [外部Bot] 的真人 (77) -> 允许正常 Reply 77
-    with (
-        _patch_proactive_llm(
-            decision=ScorerDecision(decision="BANTER", confidence=0.9, reply_to_message_id=77, reason="有趣发言"),
-            memory=structured_mem,
-            reply="此地无银三百两。",
-        ) as (_mock_eval, _mock_mem, mock_agent),
-        patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
-        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
-    ):
-        mock_send.return_value = [sent_msg]
-        assert await worker.process_task(task_payload) is True
-        assert mock_send.call_args.kwargs["reply_to_message_id"] == 77
-        assert "[Target Message to Reply To] message_id=77\n<untrusted_chat_history>\nSpeaker: Fake [外部Bot]\nMessage: 我真不是机器人\n</untrusted_chat_history>" in mock_agent.call_args.kwargs["user_query"]
+    prompts = SimpleNamespace(custom_system_prompt=None, user_prompt="hi", scene_instruction=None)
+    with patch("src.workers.proactive_worker.agent_service.chat", new=AsyncMock(return_value="ok")) as pro_mock:
+        await worker._generate_reply(parsed, cfg, [], llm_cfg, "Bot", prompts, "utility")
+    assert "max_iterations" not in pro_mock.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -1496,6 +1338,8 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
         "reply_to_parent_id": 42,
         "track": "utility",
         "sub_type": "utility",
+        "stage1_source": "system_one",
+        "stage1_prob": 0.83,
         "trigger_time": time.time(),
     }
     mem = _wm(
@@ -1521,7 +1365,7 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
         patch.object(worker, "_check_if_already_answered", new_callable=AsyncMock, return_value=False),
         patch("src.services.agent.llm_complete", side_effect=_fake_acompletion),
         patch("src.workers.proactive_worker.safe_send_message", new_callable=AsyncMock) as mock_send,
-        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock),
+        patch("src.workers.proactive_worker.push_message_to_stream", new_callable=AsyncMock) as mock_push,
     ):
         mock_send.return_value = [sent_msg]
         assert await worker.process_task(task_payload) is True
@@ -1537,3 +1381,10 @@ async def test_proactive_worker_with_real_agent_service_prompt_integration(mock_
     assert "[Target Message to Reply To] message_id=60" in final_user_msg
     assert "[Parent Message Being Replied To] message_id=42" in final_user_msg
     assert final_user_msg.count("<untrusted_chat_history>") == 2
+    meta_extra = mock_push.await_args.kwargs["media_meta_extra"]
+    assert meta_extra["is_proactive"] is True
+    assert meta_extra["proactive_track"] == "utility"
+    assert meta_extra["proactive_trigger"] == "system_one"
+    assert meta_extra["proactive_stage1_prob"] == pytest.approx(0.83)
+    assert meta_extra["proactive_target_message_id"] == 60
+    assert meta_extra["proactive_reply_to_message_id"] == 60

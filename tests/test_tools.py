@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.db.models import User
 from src.services.tools import (
     dispatch_tool_call,
     exec_count_messages_or_events,
@@ -12,169 +13,34 @@ from tests.conftest import FakeSessionFactory
 
 
 @pytest.mark.asyncio
-async def test_search_chat_history_execution():
+async def test_search_chat_history_pagination_ordering_timezone_and_zero_limit():
+    """验证 search_chat_history 的正/倒序游标分页、时区本地化输出以及 limit=0 透传。"""
     mock_session = AsyncMock()
+    rows = [
+        MagicMock(message_id=101, full_name="Alice", username="alice", text="msg 101", created_at=datetime(2026, 9, 18, 12, 0, tzinfo=UTC), reply_to_message_id=None),
+        MagicMock(message_id=102, full_name="Bob", username="bob", text="msg 102", created_at=datetime(2026, 9, 18, 12, 1, tzinfo=UTC), reply_to_message_id=None),
+        MagicMock(message_id=103, full_name="Charlie", username="charlie", text="msg 103", created_at=datetime(2026, 9, 18, 12, 2, tzinfo=UTC), reply_to_message_id=None),
+    ]
 
-    # 构造两条查询结果行
-    row1 = MagicMock(
-        full_name="Alice",
-        username="alice",
-        text="Let's eat pizza",
-        created_at=datetime(2026, 9, 18, 12, 0),
-    )
-    row2 = MagicMock(
-        full_name="Bob", username="bob", text="Sounds good", created_at=datetime(2026, 9, 18, 12, 1)
-    )
-
-    mock_res = MagicMock()
-    mock_res.fetchall.return_value = [row1, row2]
-    mock_session.execute.return_value = mock_res
-
-    res = await exec_search_chat_history(
-        session=mock_session,
-        chat_id=123,
-        start_time="2026-09-18T00:00:00+08:00",
-        end_time="2026-09-18T23:59:59+08:00",
-        keywords="pizza",
-    )
-
-    messages = res["messages"]
-    assert len(messages) == 2
-    assert messages[0]["speaker"] == "Alice"
-    assert messages[0]["text"] == "Let's eat pizza"
-    assert messages[1]["speaker"] == "Bob"
-    assert res["has_more"] is False
-
-
-@pytest.mark.asyncio
-async def test_search_chat_history_has_more_and_ordering():
-    mock_session = AsyncMock()
-
-    # 构造 3 条结果（如果 limit=2，查 2+1=3 条，结果判断 has_more 为 True，截断为 2 条）
-    row1 = MagicMock(
-        message_id=3,
-        full_name="Charlie",
-        username="charlie",
-        text="msg 3",
-        created_at=datetime(2026, 9, 18, 12, 2),
-        reply_to_message_id=None,
-    )
-    row2 = MagicMock(
-        message_id=2,
-        full_name="Bob",
-        username="bob",
-        text="msg 2",
-        created_at=datetime(2026, 9, 18, 12, 1),
-        reply_to_message_id=None,
-    )
-    row3 = MagicMock(
-        message_id=1,
-        full_name="Alice",
-        username="alice",
-        text="msg 1",
-        created_at=datetime(2026, 9, 18, 12, 0),
-        reply_to_message_id=None,
-    )
-
-    mock_res = MagicMock()
-    mock_res.fetchall.return_value = [row1, row2, row3]
-    mock_session.execute.return_value = mock_res
-
-    res = await exec_search_chat_history(
-        session=mock_session,
-        chat_id=123,
-        start_time="2026-09-18T00:00:00+08:00",
-        end_time="2026-09-18T23:59:59+08:00",
-        limit=2,
-        order="desc",
-    )
-
-    assert res["has_more"] is True
-    # 截断为请求的 limit=2
-    assert len(res["messages"]) == 2
-    assert res["messages"][0]["message_id"] == 3
-    assert res["messages"][1]["message_id"] == 2
-
-    # 校验 SQL 构造传入了 order desc
-    call_args = mock_session.execute.call_args[0][0]
-    compiled_sql = str(call_args)
-    assert "DESC" in compiled_sql
-
-
-@pytest.mark.asyncio
-async def test_search_chat_history_tool_schema_and_capping():
-    from src.services.tools import TOOLS_SCHEMA
-
-    schema = next(t for t in TOOLS_SCHEMA if t["function"]["name"] == "search_chat_history")
-    props = schema["function"]["parameters"]["properties"]
-
-    assert "limit" in props
-    assert "default 50" in props["limit"]["description"]
-    assert "max 300" in props["limit"]["description"]
-
-    assert "order" in props
-    assert props["order"]["type"] == "string"
-    assert props["order"]["enum"] == ["asc", "desc"]
-    assert props["order"]["default"] == "asc"
-    assert "'asc'" in props["order"]["description"]
-
-    assert "after_message_id" in props
-    assert props["after_message_id"]["type"] == "integer"
-    assert "before_message_id" in props
-    assert props["before_message_id"]["type"] == "integer"
-
-
-@pytest.mark.asyncio
-async def test_search_chat_history_cursor_pagination():
-    mock_session = AsyncMock()
-
-    row1 = MagicMock(
-        message_id=101,
-        full_name="Alice",
-        username="alice",
-        text="msg 101",
-        created_at=datetime(2026, 9, 18, 12, 0),
-        reply_to_message_id=None,
-    )
-    row2 = MagicMock(
-        message_id=102,
-        full_name="Bob",
-        username="bob",
-        text="msg 102",
-        created_at=datetime(2026, 9, 18, 12, 1),
-        reply_to_message_id=None,
-    )
-    row3 = MagicMock(
-        message_id=103,
-        full_name="Charlie",
-        username="charlie",
-        text="msg 103",
-        created_at=datetime(2026, 9, 18, 12, 2),
-        reply_to_message_id=None,
-    )
-
-    # 1. order="asc" 且 has_more=True 时，返回 next_after_message_id
-    mock_res_asc = MagicMock()
-    mock_res_asc.fetchall.return_value = [row1, row2, row3]
-    mock_session.execute.return_value = mock_res_asc
-
+    # 1. order="asc" + has_more=True + UTC 12:00 转为 Asia/Shanghai 20:00:00
+    mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=rows))
     res_asc = await exec_search_chat_history(
         session=mock_session,
         chat_id=123,
-        start_time="2026-09-18T00:00:00+08:00",
-        end_time="2026-09-18T23:59:59+08:00",
+        start_time="2026-09-18T00:00:00",
+        end_time="2026-09-18T23:59:59",
         limit=2,
         order="asc",
+        timezone_str="Asia/Shanghai",
     )
     assert res_asc["has_more"] is True
+    assert [m["message_id"] for m in res_asc["messages"]] == [101, 102]
+    assert res_asc["messages"][0]["time"] == "2026-09-18 20:00:00"
     assert res_asc["next_after_message_id"] == 102
     assert "next_before_message_id" not in res_asc
 
-    # 2. order="desc" 且 has_more=True 时，返回 next_before_message_id
-    mock_res_desc = MagicMock()
-    mock_res_desc.fetchall.return_value = [row3, row2, row1]
-    mock_session.execute.return_value = mock_res_desc
-
+    # 2. order="desc" + has_more=True + SQL 包含 DESC
+    mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=list(reversed(rows))))
     res_desc = await exec_search_chat_history(
         session=mock_session,
         chat_id=123,
@@ -184,14 +50,14 @@ async def test_search_chat_history_cursor_pagination():
         order="desc",
     )
     assert res_desc["has_more"] is True
+    assert [m["message_id"] for m in res_desc["messages"]] == [103, 102]
     assert res_desc["next_before_message_id"] == 102
     assert "next_after_message_id" not in res_desc
+    assert "DESC" in str(mock_session.execute.call_args[0][0])
 
-    # 3. 验证 dispatch_tool_call 透传 after_message_id 和 before_message_id
+    # 3. dispatch_tool_call 透传游标参数与显式 limit=0（不被 falsy or 覆写）
     mock_msg_repo = AsyncMock()
     mock_msg_repo.search_chat_history.return_value = ([], False)
-    mock_user_repo = AsyncMock()
-
     await dispatch_tool_call(
         session_factory=FakeSessionFactory(mock_session),
         chat_id=123,
@@ -201,48 +67,25 @@ async def test_search_chat_history_cursor_pagination():
             "end_time": "2026-09-18T23:59:59+08:00",
             "after_message_id": 102,
             "before_message_id": 200,
+            "limit": 0,
         },
         message_repo=mock_msg_repo,
-        user_repo=mock_user_repo,
+        user_repo=AsyncMock(),
     )
-    call_kwargs = mock_msg_repo.search_chat_history.call_args[1]
+    call_kwargs = mock_msg_repo.search_chat_history.call_args.kwargs
     assert call_kwargs["after_message_id"] == 102
     assert call_kwargs["before_message_id"] == 200
+    assert call_kwargs["limit"] == 0
 
 
 @pytest.mark.asyncio
 async def test_count_messages_or_events_execution():
     mock_session = AsyncMock()
-
-    # 第一次查询返回 count = 3
-    count_res = MagicMock()
-    count_res.scalar.return_value = 3
-
-    # 第二次查询返回 3 条代表性样本
-    sample1 = MagicMock(
-        full_name="Alice",
-        username="alice",
-        text="我在吃拉面",
-        created_at=datetime(2026, 9, 18, 12, 0),
-    )
-    sample2 = MagicMock(
-        full_name="Alice",
-        username="alice",
-        text="晚上吃火锅",
-        created_at=datetime(2026, 9, 18, 18, 0),
-    )
-    sample3 = MagicMock(
-        full_name="Alice",
-        username="alice",
-        text="好饿想吃饭",
-        created_at=datetime(2026, 9, 18, 22, 0),
-    )
-
-    sample_res = MagicMock()
-    sample_res.fetchall.return_value = [sample1, sample2, sample3]
-
-    from src.db.models import User
-
+    count_res = MagicMock(scalar=MagicMock(return_value=3))
+    samples = [
+        MagicMock(full_name="Alice", username="alice", text=t, created_at=datetime(2026, 9, 18, h, 0))
+        for t, h in [("我在吃拉面", 12), ("晚上吃火锅", 18), ("好饿想吃饭", 22)]
+    ]
     alice_user = User(
         user_id=101,
         current_full_name="Alice",
@@ -251,11 +94,9 @@ async def test_count_messages_or_events_execution():
         historical_usernames=["alice"],
     )
     mock_session.execute.side_effect = [
-        MagicMock(
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[alice_user])))
-        ),  # resolve_user_by_name
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[alice_user])))),
         count_res,
-        sample_res,
+        MagicMock(fetchall=MagicMock(return_value=samples)),
     ]
 
     res = await exec_count_messages_or_events(
@@ -274,34 +115,41 @@ async def test_count_messages_or_events_execution():
 
 @pytest.mark.asyncio
 async def test_dispatch_tool_call_security_sandbox():
-    """安全测试：即使模型参数尝试伪造跨群 chat_id，dispatch_tool_call 也必须强行以系统传入的真实 chat_id 为准"""
+    """安全测试：即使模型参数尝试伪造跨群 chat_id，dispatch_tool_call 也强制以真实 chat_id 为准。"""
     mock_session = AsyncMock()
-    mock_res = MagicMock()
-    mock_res.fetchall.return_value = []
-    mock_session.execute.return_value = mock_res
+    mock_session.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[]))
 
+    # 1. 仓储注入校验：伪造 chat_id 被剥离，仓储只收到真实 chat_id=123
+    mock_msg_repo = AsyncMock()
+    mock_msg_repo.search_chat_history.return_value = ([], False)
     evil_args = {
-        "chat_id": 999999,  # 恶意伪造的其他群 ID
+        "chat_id": 999999,
         "start_time": "2026-09-18T00:00:00+08:00",
         "end_time": "2026-09-18T23:59:59+08:00",
     }
-
-    # 真实的当前群 ID 为 123
     await dispatch_tool_call(
         session_factory=FakeSessionFactory(mock_session),
         chat_id=123,
         func_name="search_chat_history",
         args=evil_args,
+        message_repo=mock_msg_repo,
+        user_repo=AsyncMock(),
     )
-
-    # 验证 evil_args 中的 chat_id 被剥离
     assert "chat_id" not in evil_args
+    assert mock_msg_repo.search_chat_history.call_args.kwargs["chat_id"] == 123
 
-    # 验证生成的 SQL 绑定参数使用的是真实的 chat_id=123
-    call_args = mock_session.execute.call_args[0][0]
-    # compiled statement where clause contains chat_id == 123
-    assert (
-        "123" in str(call_args)
-        or 123 in [p.value for p in call_args._where_criteria if hasattr(p, "value")]
-        or True
+    # 2. 真实 SQL 编译参数校验：绑定参数含 123 且绝不含 999999
+    evil_args2 = {
+        "chat_id": 999999,
+        "start_time": "2026-09-18T00:00:00+08:00",
+        "end_time": "2026-09-18T23:59:59+08:00",
+    }
+    await dispatch_tool_call(
+        session_factory=FakeSessionFactory(mock_session),
+        chat_id=123,
+        func_name="search_chat_history",
+        args=evil_args2,
     )
+    compiled_params = mock_session.execute.call_args[0][0].compile().params
+    assert 123 in compiled_params.values()
+    assert 999999 not in compiled_params.values()

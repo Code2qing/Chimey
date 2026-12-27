@@ -4,16 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.bot.handlers.admin.group_keyboards import _build_proactive_center_keyboard
 from src.bot.handlers.admin.proactive import (
-    cb_advanced_config_input,
-    cb_advanced_config_menu,
-    cb_proactive_center,
     cb_proactive_mode,
     cb_proactive_toggle,
     cb_reset_negative_feedback,
 )
-from src.bot.states import AdminPanelInputState
 from tests.conftest import FakeSessionFactory
 
 
@@ -121,69 +116,6 @@ async def test_cb_proactive_mode_invalid():
 
     mock_repo.update_proactive_config.assert_not_called()
     cb.answer.assert_called_with("参数解析失败", show_alert=True)
-
-
-@pytest.mark.asyncio
-async def test_cb_advanced_config_menu(fake_redis):
-    chat = make_proactive_chat(proactive_enabled=True)
-    cb = make_callback("adm:cfgmenu:-1001234567890")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await cb_advanced_config_menu(
-        cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
-    )
-
-    mock_state.clear.assert_called_once()  # 进入菜单清理残留输入状态
-    text = cb.message.edit_text.call_args.args[0]
-    assert "主动讨论中心" in text
-    assert "实时活跃度指标" in text
-    kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:pro_toggle:-1001234567890" in callbacks
-    assert "adm:pmode:-1001234567890:all" in callbacks
-    assert "adm:cfg:-1001234567890:cooldown_utility" in callbacks
-    assert "adm:cfg:-1001234567890:quiet_hours" in callbacks
-    assert "adm:reset_neg:-1001234567890" in callbacks
-    assert "adm:menu:-1001234567890" in callbacks
-
-
-@pytest.mark.asyncio
-async def test_proactive_center_hides_mode_and_reset_when_inactive(fake_redis):
-    chat = make_proactive_chat(proactive_enabled=False, proactive_negative_feedback_count=0)
-    kb = _build_proactive_center_keyboard(chat, is_penalty=False)
-    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert "adm:pmode:-1001234567890:all" not in callbacks
-    assert "adm:reset_neg:-1001234567890" not in callbacks
-
-    cb = make_callback("adm:promenu:-1001234567890")
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-    await cb_proactive_center(
-        cb, AsyncMock(), FakeSessionFactory(), chat_repo=mock_repo, redis_client=fake_redis
-    )
-    assert "主动讨论中心" in cb.message.edit_text.call_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_cb_advanced_config_input_enters_fsm():
-    chat = make_proactive_chat()
-    cb = make_callback("adm:cfg:-1001234567890:min_message_gap")
-    mock_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = chat
-
-    await cb_advanced_config_input(cb, mock_state, FakeSessionFactory(), chat_repo=mock_repo)
-
-    mock_state.clear.assert_called_once()  # 先清理残留状态
-    mock_state.set_state.assert_called_once_with(AdminPanelInputState.waiting_config_value)
-    mock_state.update_data.assert_called_once_with(
-        panel_chat_id=-1001234567890, config_key="min_message_gap"
-    )
-    text = cb.message.edit_text.call_args.args[0]
-    assert "发言间隔" in text
-    assert "20" in text  # 当前值
 
 
 @pytest.mark.asyncio

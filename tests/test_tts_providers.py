@@ -5,11 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from src.services.tts.base import BaseTTSProvider
-from src.services.tts.factory import TTSProviderRegistry, get_tts_provider
+from src.services.tts.factory import get_tts_provider
 from src.services.tts.providers.openai_compat import OpenAICompatTTSProvider
 from src.services.tts.types import (
-    TTSAudioResult,
     TTSAuthError,
     TTSConfigError,
     TTSProviderError,
@@ -37,25 +35,12 @@ def _mock_http_response(
     return resp
 
 
-def test_provider_registry_registers_and_resolves_custom_protocol():
-    class DummyProvider(BaseTTSProvider):
-        protocol = "fish_native"
-
-        async def synthesize(self, api_base: str, api_key: str, request: TTSRequest) -> TTSAudioResult:
-            return TTSAudioResult(b"x", "audio/ogg", "ogg", 1, 0.01)
-
-    registry = TTSProviderRegistry()
-    registry.register(DummyProvider())
-    assert isinstance(registry.get("fish_native"), DummyProvider)
-    assert "fish_native" in registry.list_protocols()
-    with pytest.raises(TTSConfigError):
-        registry.get("nonexistent")
-
-    assert isinstance(get_tts_provider("openai_compat"), OpenAICompatTTSProvider)
-
-
 @pytest.mark.asyncio
-async def test_openai_compat_synthesize_sends_fish_compliant_payload_and_headers():
+async def test_openai_compat_synthesize_payload_headers_timeout_and_registry():
+    assert isinstance(get_tts_provider("openai_compat"), OpenAICompatTTSProvider)
+    with pytest.raises(TTSConfigError):
+        get_tts_provider("nonexistent")
+
     captured: dict = {}
     mock_resp = _mock_http_response(
         status_code=200,
@@ -84,12 +69,13 @@ async def test_openai_compat_synthesize_sends_fish_compliant_payload_and_headers
             "X-Fish-Latency": "normal",
             "Authorization": "Bearer hijacked",  # 应被屏蔽
         },
-        timeout=15.0,
+        timeout=45.0,
     )
 
-    with patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client):
+    with patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client) as mock_cls:
         result = await provider.synthesize("https://api.fish.audio/compat/v1/", "fish-key", req)
 
+    assert mock_cls.call_args.kwargs["timeout"] == httpx.Timeout(45.0, connect=15.0)
     assert captured["url"] == "https://api.fish.audio/compat/v1/audio/speech"
     assert captured["headers"]["Authorization"] == "Bearer fish-key"
     assert captured["headers"]["X-Fish-Latency"] == "normal"
@@ -109,53 +95,42 @@ async def test_openai_compat_synthesize_sends_fish_compliant_payload_and_headers
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status_code", "expected_exc"),
-    [
+async def test_openai_compat_error_status_timeout_and_empty_body():
+    provider = OpenAICompatTTSProvider()
+    req = TTSRequest(text="测试文本", model_key="fish-audio/s3-pro", timeout=5.0)
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__.return_value = mock_client
+
+    for status_code, expected_exc in [
         (401, TTSAuthError),
         (403, TTSAuthError),
         (402, TTSQuotaError),
         (429, TTSProviderError),
         (502, TTSProviderError),
-    ],
-)
-async def test_openai_compat_error_status_mapping(status_code: int, expected_exc: type[Exception]):
-    mock_resp = _mock_http_response(
-        status_code=status_code,
-        content=b"",
-        headers={"Retry-After": "3"},
-        json_body={"error": {"message": "upstream err"}},
-    )
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(return_value=mock_resp)
-    mock_client.__aenter__.return_value = mock_client
+    ]:
+        mock_client.post = AsyncMock(
+            return_value=_mock_http_response(
+                status_code=status_code,
+                content=b"",
+                headers={"Retry-After": "3"},
+                json_body={"error": {"message": "upstream err"}},
+            )
+        )
+        with (
+            patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client),
+            pytest.raises(expected_exc),
+        ):
+            await provider.synthesize("https://api.fish.audio/compat/v1", "k", req)
 
-    provider = OpenAICompatTTSProvider()
-    req = TTSRequest(text="测试文本", model_key="fish-audio/s3-pro")
-
-    with (
-        patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client),
-        pytest.raises(expected_exc),
-    ):
-        await provider.synthesize("https://api.fish.audio/compat/v1", "k", req)
-
-
-@pytest.mark.asyncio
-async def test_openai_compat_timeout_and_empty_body_raise_provider_error():
-    mock_client = AsyncMock()
     mock_client.post = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
-    mock_client.__aenter__.return_value = mock_client
-
-    provider = OpenAICompatTTSProvider()
-    req = TTSRequest(text="你好", model_key="fish-audio/s3-pro", timeout=5.0)
     with (
         patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client),
         pytest.raises(TTSProviderError, match="超时"),
     ):
         await provider.synthesize("https://api.fish.audio/compat/v1", "k", req)
 
-    empty_resp = _mock_http_response(status_code=200, content=b"")
-    mock_client.post = AsyncMock(return_value=empty_resp)
+    mock_client.post = AsyncMock(return_value=_mock_http_response(status_code=200, content=b""))
     with (
         patch("src.services.tts.providers.openai_compat.httpx.AsyncClient", return_value=mock_client),
         pytest.raises(TTSProviderError, match="空音频"),

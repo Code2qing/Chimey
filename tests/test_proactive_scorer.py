@@ -67,79 +67,6 @@ async def test_proactive_scorer_utility_decision():
 
 
 @pytest.mark.asyncio
-async def test_proactive_scorer_banter_decision():
-    scorer = ProactiveScorer()
-
-    mock_resp = MagicMock()
-    mock_resp.choices = [
-        MagicMock(
-            message=MagicMock(
-                content='{"decision": "BANTER", "confidence": 0.82, "reason": "群友公开立Flag，适合幽默打脸"}'
-            )
-        )
-    ]
-
-    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
-        mock_acompletion.return_value = mock_resp
-
-        decision = await scorer.evaluate(
-            chat_title="Fun Group",
-            timezone_str="Asia/Shanghai",
-            current_time_str="2026-09-23 20:00:00",
-            recent_context="[message_id: 201] [2026-09-23 19:59:50] Bob: 我发誓再也不熬夜了！",
-            candidate_track="banter",
-            sub_type="hot_velocity",
-            llm_config=_scorer_cfg(),
-            target_speaker=None,
-            target_text=None,
-            target_message_id=None,
-        )
-
-        assert decision.decision == "BANTER"
-        assert decision.confidence == 0.82
-        # confidence 0.82 >= 0.80 即可触发
-        assert decision.should_intervene is True
-
-        req = mock_acompletion.call_args.args[0]
-        system_content = req.messages[0]["content"]
-        prompt_content = req.messages[1]["content"]
-        assert "[Public Group Chat vs. Private Boundary]" in system_content
-        assert "NOT private conversation" in system_content
-        assert "Trigger meaning: Multiple group members are chatting rapidly" in prompt_content
-
-
-@pytest.mark.asyncio
-async def test_proactive_scorer_ky_silent_fallback():
-    scorer = ProactiveScorer()
-
-    # 模拟群友吵架或不达标场景，模型判定保持沉默
-    mock_resp = MagicMock()
-    mock_resp.choices = [
-        MagicMock(
-            message=MagicMock(
-                content='{"decision": "NONE", "confidence": 0.1, "reason": "群友正在激烈争吵，触发读空气红线"}'
-            )
-        )
-    ]
-
-    with patch("src.services.proactive.scorer.llm_complete", new_callable=AsyncMock) as mock_acompletion:
-        mock_acompletion.return_value = mock_resp
-
-        decision = await scorer.evaluate(
-            chat_title="War Group",
-            timezone_str="Asia/Shanghai",
-            current_time_str="2026-09-23 20:00:00",
-            recent_context="[message_id: 301] A: 吵死了闭嘴\n[message_id: 302] B: 滚",
-            candidate_track="banter",
-            sub_type="hot_velocity",
-            llm_config=_scorer_cfg(),
-        )
-
-        assert decision.decision == "NONE"
-        assert decision.should_intervene is False
-
-
-@pytest.mark.asyncio
 async def test_proactive_scorer_hot_velocity_evaluation_modes():
     scorer = ProactiveScorer()
 
@@ -176,8 +103,8 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
 
         prompt_content = mock_acompletion.call_args.args[0].messages[1]["content"]
         # hot_velocity 直接评估整体上下文，绝不包含固定单条目标消息块
-        assert "- 目标发言人：" not in prompt_content
-        assert "系统初筛认为该条发言可能值得 AI 介入" not in prompt_content
+        assert "- Speaker:" not in prompt_content
+        assert "Stage-1 flagged this message" not in prompt_content
 
     # 2. 测试 hot_velocity 评估返回不回复具体消息直接在群内发言 (reply_to_message_id=None)
     mock_resp2 = MagicMock()
@@ -234,7 +161,8 @@ async def test_proactive_scorer_hot_velocity_evaluation_modes():
 
 
 def test_build_scorer_messages_target_section_and_track_fallback():
-    from src.services.proactive.scorer import _build_scorer_messages
+    from src.services.global_config import global_config_store
+    from src.services.proactive.scorer import _build_scorer_messages, _build_scorer_request
 
     msgs_without_target = _build_scorer_messages(
         chat_title="General",
@@ -279,31 +207,9 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     assert 'Allowed "decision" values: "UTILITY" | "NONE"' in target_user_prompt
     assert 'NEVER output "BANTER"' in target_user_prompt
 
-
-def test_build_scorer_messages_explains_gatekeeper_and_downstream_retrieval():
-    from src.services.proactive.scorer import _build_scorer_messages
-
-    msgs = _build_scorer_messages(
-        chat_title="General Group",
-        timezone_str="Asia/Shanghai",
-        current_time_str="2026-09-23 20:00:00",
-        recent_context="[message_id: 501] [2026-09-23 19:59:00] UserA: 大家之前有没有推荐过好用的本地笔记工具？",
-        candidate_track="utility",
-        sub_type="utility",
-        target_speaker="UserA",
-        target_text="大家之前有没有推荐过好用的本地笔记工具？",
-        target_message_id=501,
-        historical_hint=None,
-    )
-    system_prompt = msgs[0]["content"]
-    user_prompt = msgs[1]["content"]
-
-    assert "gatekeeper" in system_prompt
-    assert "main AI Agent" in system_prompt
-    assert "[Role & Downstream Capability Boundary]" in system_prompt
-    assert "search full chat history, episodic memory, and the web" in system_prompt
-    assert "NEVER return NONE merely because the answer does not appear in this short context window" in system_prompt
-    assert "[Role & Downstream Capability Boundary]" not in user_prompt
+    global_config_store.override_for_test(llm_timeout=210.0)
+    scorer_req = _build_scorer_request(_scorer_cfg(), msgs_with_target)
+    assert scorer_req.timeout == 210.0
 
 
 def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():

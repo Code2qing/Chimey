@@ -7,7 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 
+from src.config import settings
 from src.db.models import ChatLLMConfig, LLMModel, LLMProvider
 from src.db.user_memory_models import ChatMemoryCursor, UserMemorySetting
 from src.services.llm_config import resolve_chat_llm_config
@@ -30,8 +32,9 @@ from tests.test_user_memory_service import _InMemoryUMRepo
 
 
 @pytest.mark.asyncio
-async def test_memory_llm_slot_fallback_chain():
+async def test_memory_llm_slot_fallback_chain(monkeypatch):
     """验证 memory 模型槽位解析顺序：单群 memory -> 全局 memory -> scorer -> main。"""
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
     prov = LLMProvider(
         id=1, name="OpenAI", protocol="openai_compat",
         api_base="https://api.example.com/v1", api_key_enc=encrypt_secret("sk-key"),

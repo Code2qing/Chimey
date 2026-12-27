@@ -1,6 +1,8 @@
-import subprocess
+import ast
 import sys
+import types
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,7 +11,15 @@ from src.userbot.listener import TelethonUserbotListener
 
 
 @pytest.mark.asyncio
-async def test_userbot_listener_routing(fake_redis):
+async def test_userbot_listener_routing(fake_redis, monkeypatch):
+    # Stub telethon.events 以避免单测加载庞大的 Telethon TL Schema
+    fake_events = types.ModuleType("telethon.events")
+    fake_events.NewMessage = object()
+    fake_telethon = types.ModuleType("telethon")
+    fake_telethon.events = fake_events
+    monkeypatch.setitem(sys.modules, "telethon", fake_telethon)
+    monkeypatch.setitem(sys.modules, "telethon.events", fake_events)
+
     # 模拟 Telethon 客户端
     mock_client = MagicMock()
     mock_client.is_connected.return_value = True
@@ -111,17 +121,23 @@ async def test_userbot_listener_routing(fake_redis):
 
 
 def test_telethon_lazy_import():
-    """导入 src.main 与 src.userbot.listener 时不应提前加载 telethon。"""
-    code = (
-        "import sys; "
-        "import src.main; "
-        "import src.userbot; "
-        "assert 'telethon' not in sys.modules, 'telethon should be lazily imported'"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
+    """静态检查 src/main.py 与 src/userbot/*.py 在模块顶层（TYPE_CHECKING 之外）不得导入 telethon。"""
+    root = Path(__file__).resolve().parents[1]
+    targets = [root / "src" / "main.py", *sorted((root / "src" / "userbot").glob("*.py"))]
+
+    def _is_telethon_import(node: ast.AST) -> bool:
+        if isinstance(node, ast.Import):
+            return any(alias.name == "telethon" or alias.name.startswith("telethon.") for alias in node.names)
+        if isinstance(node, ast.ImportFrom):
+            return bool(node.module and (node.module == "telethon" or node.module.startswith("telethon.")))
+        return False
+
+    for path in targets:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for stmt in tree.body:
+            if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Name) and stmt.test.id == "TYPE_CHECKING":
+                continue
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            for node in ast.walk(stmt):
+                assert not _is_telethon_import(node), f"{path} imports telethon eagerly at top level"

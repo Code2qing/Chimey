@@ -10,7 +10,6 @@ from sqlalchemy.exc import IntegrityError
 
 from src.bot.handlers.admin.keyboards import (
     _build_chat_menu_keyboard,
-    _build_root_keyboard,
     _render_chat_menu_text,
 )
 from src.bot.handlers.admin.personas import (
@@ -28,13 +27,11 @@ from src.bot.handlers.admin.personas import (
     handle_edit_persona_field,
 )
 from src.bot.handlers.admin.prompt import (
-    cb_prompt_clear,
     cb_prompt_menu,
     cb_prompt_preset_list,
     cb_prompt_set_preset,
 )
 from src.bot.handlers.admin.proxy import cb_select_proxy_chat, handle_proxy_chat_message
-from src.bot.handlers.admin.timezone import cb_timezone_menu
 from src.bot.handlers.admin.utils import _edit_panel
 from src.bot.handlers.chat_helpers import load_chat_agent_context
 from src.bot.states import AdminPersonaPresetState
@@ -283,9 +280,6 @@ async def test_effective_prompt_resolved_across_all_consumers_including_live_pro
 
 @pytest.mark.asyncio
 async def test_admin_preset_crud_flow_and_html_escaping(mock_bot):
-    root_cbs = [b.callback_data for row in _build_root_keyboard().inline_keyboard for b in row]
-    assert "adm:personas:0" in root_cbs
-
     tricky_prompt = "[角色](说明) <tg-spoiler attr=1>x</tg-spoiler> ||secret||\n第二行"
     preset = make_preset(
         preset_id=10, name="猫娘 <A&B>", description="简介 ||C||", prompt=tricky_prompt
@@ -421,7 +415,7 @@ async def test_admin_group_prompt_preset_assignment_and_integrity_error():
 
 
 @pytest.mark.asyncio
-async def test_edit_panel_plaintext_fallback_and_fsm_cleanup():
+async def test_edit_panel_plaintext_fallback():
     # _edit_panel 遇到 Telegram HTML 解析错误时自动降级纯文本
     cb = make_callback("adm:test")
     cb.message.edit_text.side_effect = [
@@ -432,24 +426,6 @@ async def test_edit_panel_plaintext_fallback_and_fsm_cleanup():
     assert cb.message.edit_text.await_count == 2
     assert cb.message.edit_text.call_args_list[1].args[0] == "标题"
     assert cb.message.edit_text.call_args_list[1].kwargs.get("parse_mode") is None
-
-    # cb_timezone_menu 与 cb_prompt_clear 均清理残留 FSM 状态
-    tz_state = AsyncMock()
-    await cb_timezone_menu(make_callback("adm:tzmenu:-100456"), state=tz_state)
-    tz_state.clear.assert_awaited_once()
-
-    pm_state = AsyncMock()
-    mock_repo = AsyncMock()
-    mock_repo.get_chat.return_value = make_chat()
-    mock_repo.get_chat_message_counts.return_value = {"message_count": 0, "chunk_count": 0}
-    mock_repo.get_llm_config.return_value = None
-    await cb_prompt_clear(
-        make_callback("adm:prompt_clear:-100456"),
-        FakeSessionFactory(),
-        state=pm_state,
-        chat_repo=mock_repo,
-    )
-    pm_state.clear.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -516,13 +492,98 @@ async def test_persona_prompt_4000_cap_and_system_prompt_isolation(mock_bot):
     assert "z" * 4001 not in sys_prompt
 
 
+def _install_sqlite_async_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+    import sys
+    import types
+
+    class _MiniAsyncCursor:
+        def __init__(self, cur: sqlite3.Cursor) -> None:
+            self._cur = cur
+
+        def __getattr__(self, name: str):
+            return getattr(self._cur, name)
+
+        async def execute(self, *args, **kwargs):
+            return self._cur.execute(*args, **kwargs)
+
+        async def executemany(self, *args, **kwargs):
+            return self._cur.executemany(*args, **kwargs)
+
+        async def fetchone(self):
+            return self._cur.fetchone()
+
+        async def fetchall(self):
+            return self._cur.fetchall()
+
+        async def fetchmany(self, *args, **kwargs):
+            return self._cur.fetchmany(*args, **kwargs)
+
+        async def close(self):
+            return self._cur.close()
+
+    class _MiniAsyncConn:
+        def __init__(self, raw: sqlite3.Connection) -> None:
+            self._raw = raw
+            self._thread = types.SimpleNamespace(daemon=False)
+
+        def __getattr__(self, name: str):
+            return getattr(self._raw, name)
+
+        async def create_function(self, *args, **kwargs):
+            return self._raw.create_function(*args, **kwargs)
+
+        async def cursor(self):
+            return _MiniAsyncCursor(self._raw.cursor())
+
+        async def execute(self, *args, **kwargs):
+            return _MiniAsyncCursor(self._raw.execute(*args, **kwargs))
+
+        async def commit(self):
+            return self._raw.commit()
+
+        async def rollback(self):
+            return self._raw.rollback()
+
+        async def close(self):
+            return self._raw.close()
+
+        def stop(self) -> None:
+            pass
+
+        def __await__(self):
+            async def _ready():
+                return self
+
+            return _ready().__await__()
+
+    mod = types.ModuleType("aiosqlite")
+    for attr in dir(sqlite3):
+        if "Error" in attr or attr in (
+            "Warning",
+            "sqlite_version",
+            "sqlite_version_info",
+            "paramstyle",
+            "Binary",
+        ):
+            setattr(mod, attr, getattr(sqlite3, attr))
+    mod.Connection = _MiniAsyncConn
+    mod.Cursor = _MiniAsyncCursor
+    mod.connect = lambda database, **kw: _MiniAsyncConn(
+        sqlite3.connect(database, check_same_thread=False)
+    )
+    monkeypatch.setitem(sys.modules, "aiosqlite", mod)
+
+
 @pytest.mark.asyncio
 async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatch, tmp_path):
     from sqlalchemy import create_engine, select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.orm.exc import DetachedInstanceError
 
+    from src.bot.handlers.admin.utils import _get_chat_or_alert
     from src.db.models import Base, Chat, PersonaPreset
-    from tests.test_sqlalchemy_session_semantics import _install_sqlite_async_module
+    from src.db.repositories.chat import ChatRepository
 
     _install_sqlite_async_module(monkeypatch)
     db_path = tmp_path / "persona_s3_m14.db"
@@ -537,6 +598,7 @@ async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatc
     async with factory.begin() as session:
         session.add(PersonaPreset(id=1, name="猫娘", prompt="你是猫娘"))
         session.add(Chat(chat_id=-100777, title="真实群", persona_preset_id=1))
+        session.add(Chat(chat_id=-100778, title="回归群", timezone="Asia/Shanghai"))
 
     # M14: 非空 CheckConstraint 阻止空字符串及纯空格 prompt 入库
     for blank_prompt in ("", "   "):
@@ -551,6 +613,20 @@ async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatc
     state = resolve_chat_persona(chat_row)
     assert state.mode == "default"
     assert state.prompt is None
+
+    # M8: _get_chat_or_alert 返回脱离会话的 Chat，列属性可读、未预加载关系抛 DetachedInstanceError
+    cb = MagicMock(answer=AsyncMock())
+    detached_chat = await _get_chat_or_alert(cb, factory, -100778, ChatRepository())
+    assert detached_chat is not None
+    assert (detached_chat.chat_id, detached_chat.title, detached_chat.timezone) == (
+        -100778,
+        "回归群",
+        "Asia/Shanghai",
+    )
+    cb.answer.assert_not_called()
+    for rel in ("messages", "chunks"):
+        with pytest.raises(DetachedInstanceError):
+            getattr(detached_chat, rel)
     await engine.dispose()
 
 

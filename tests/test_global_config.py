@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from cryptography.fernet import Fernet
 
-from src.config import Settings, settings
+from src.config import settings
 from src.db.models import Chat, SystemConfig
 from src.services.embedding import EmbeddingService
 from src.services.global_config import GlobalConfigStore, get_global_config, global_config_store
@@ -14,6 +14,7 @@ from src.services.global_config_schema import (
     GLOBAL_CONFIG_SPECS,
     GlobalConfigValidationError,
     parse_and_validate_config_input,
+    validate_typed_config_value,
 )
 from src.services.proactive.radar import ProactiveRadar
 from src.services.proactive.state import ProactiveStateManager
@@ -28,51 +29,6 @@ from src.workers.proactive_stream import ProactiveStreamEvaluator
 from tests.conftest import FakeSessionFactory
 
 
-def test_startup_settings_pruned_runtime_fields():
-    """验证精简后的 Settings 不再包含已迁入全局配置/按群配置或废弃字段。"""
-    removed_fields = (
-        "INACTIVE_PROMPT_ADMIN_USERNAME",
-        "LLM_MAX_ITERATIONS",
-        "EMBEDDING_MODEL",
-        "EMBEDDING_API_BASE",
-        "EMBEDDING_API_KEY",
-        "EMBEDDING_QUERY_INSTRUCTION",
-        "RERANK_ENABLED",
-        "RERANK_MODEL",
-        "WEB_SEARCH_ENABLED",
-        "TAVILY_API_KEY",
-        "PROACTIVE_VELOCITY_WINDOW_SECONDS",
-        "PROACTIVE_VELOCITY_MSG_THRESHOLD",
-        "PROACTIVE_VELOCITY_USER_THRESHOLD",
-        "PROACTIVE_UTILITY_DELAY_SECONDS",
-        "PROACTIVE_BANTER_DELAY_SECONDS",
-        "PROACTIVE_DEFAULT_MIN_MESSAGE_GAP",
-        "PROACTIVE_DEFAULT_MAX_DAILY_BANTER",
-        "PROACTIVE_REJECTION_COOLDOWN_SECONDS",
-        "PROACTIVE_STAGE1_SYSTEMONE_ENABLED",
-        "VISION_MAX_DIMENSION",
-        "VISION_TIMEOUT",
-        "TTS_TIMEOUT",
-        "CHUNKER_RECENT_DAYS",
-        "REDIS_STREAM_RETENTION_DAYS",
-        "STREAM_PENDING_SWEEP_SECONDS",
-    )
-    for field_name in removed_fields:
-        assert field_name not in Settings.model_fields
-
-    # 必须保留的启动前置项
-    for kept in (
-        "TELEGRAM_BOT_TOKEN",
-        "SUPER_ADMIN_IDS",
-        "POSTGRES_HOST",
-        "REDIS_HOST",
-        "LLM_CONFIG_ENCRYPTION_KEY",
-        "EMBEDDING_DIMENSIONS",
-        "TELETHON_ENABLED",
-    ):
-        assert kept in Settings.model_fields
-
-
 def test_global_config_specs_validation_and_parsing():
     """验证各类型全局配置解析与边界校验规则。"""
     # 整数下界
@@ -80,7 +36,7 @@ def test_global_config_specs_validation_and_parsing():
     with pytest.raises(GlobalConfigValidationError):
         parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["llm_max_iterations"], "0")
 
-    # 浮点区间 [0, 1]
+    # 浮点区间 [0, 1] 与 llm_timeout (0, 600]
     assert (
         parse_and_validate_config_input(
             GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_threshold"], "0.75"
@@ -91,6 +47,11 @@ def test_global_config_specs_validation_and_parsing():
         parse_and_validate_config_input(
             GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_threshold"], "1.5"
         )
+    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["llm_timeout"], "180") == 180.0
+    assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["llm_timeout"], "600") == 600.0
+    for bad_timeout in ("0", "-10", "601", "nan", "inf"):
+        with pytest.raises(GlobalConfigValidationError):
+            parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["llm_timeout"], bad_timeout)
 
     # URL 协议校验
     assert (
@@ -134,6 +95,17 @@ def test_global_config_specs_validation_and_parsing():
         == ""
     )
 
+    # 必填 str 拒绝 CLEAR_TOKENS ('-', '无', 'none')
+    for token in ("-", "无", "none"):
+        with pytest.raises(GlobalConfigValidationError, match="必填项"):
+            parse_and_validate_config_input(
+                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
+            )
+        with pytest.raises(GlobalConfigValidationError, match="必填项"):
+            validate_typed_config_value(
+                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
+            )
+
     # optional_int 支持 '-' 清空
     assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_recent_days"], "30") == 30
     assert parse_and_validate_config_input(GLOBAL_CONFIG_SPECS["embedding_recent_days"], "-") is None
@@ -147,10 +119,16 @@ def test_global_config_specs_validation_and_parsing():
 
 @pytest.mark.asyncio
 async def test_global_config_store_load_encrypt_write_through_and_reset(monkeypatch):
-    """验证启动预热解密、敏感 Key 加密落库、写透内存刷新与恢复默认。"""
+    """验证启动预热解密、敏感 Key 加密落库、写透内存刷新、等默认删键与恢复默认。"""
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
     fake_db: dict[str, SystemConfig] = {
         "llm_max_iterations": SystemConfig(key="llm_max_iterations", value="6", is_secret=False),
+        "embedding_query_instruction": SystemConfig(
+            key="embedding_query_instruction", value="", is_secret=False
+        ),
+        "embedding_model": SystemConfig(
+            key="embedding_model", value="openai/@cf/qwen/qwen3-embedding-0.6b", is_secret=False
+        ),
         "embedding_api_key": SystemConfig(
             key="embedding_api_key",
             value=encrypt_secret("sk-preloaded-key"),
@@ -178,13 +156,15 @@ async def test_global_config_store_load_encrypt_write_through_and_reset(monkeypa
     store = GlobalConfigStore(repo=mock_repo)
     sf = FakeSessionFactory()
 
-    # 1. 启动预热：合法项生效、损坏密文自动回退默认值不崩
+    # 1. 启动预热：合法项生效、损坏密文自动回退默认值不崩、存量等于默认不标 overridden
     snap = await store.load(sf)
     assert store.is_loaded is True
     assert snap.llm_max_iterations == 6
     assert snap.embedding_api_key == "sk-preloaded-key"
     assert snap.rerank_api_key == ""
     assert store.is_overridden("llm_max_iterations")
+    assert store.is_overridden("embedding_model")
+    assert not store.is_overridden("embedding_query_instruction")
     assert not store.is_overridden("rerank_api_key")
 
     # 2. 写入新敏感 Key：DB 存密文，内存存明文
@@ -194,7 +174,19 @@ async def test_global_config_store_load_encrypt_write_through_and_reset(monkeypa
     assert fake_db["tavily_api_key"].value != "tvly-live-secret-999"
     assert fake_db["tavily_api_key"].is_secret is True
 
-    # 3. 恢复默认：删 DB 行并还原内存快照
+    # 3. set_value 写回默认值或传 '-' 清空可选字符串均自动删 DB 行
+    await store.set_value(sf, "llm_max_iterations", 8)
+    assert store.get().llm_max_iterations == 8
+    assert "llm_max_iterations" not in fake_db
+    assert not store.is_overridden("llm_max_iterations")
+
+    await store.set_value(sf, "embedding_model", "-")
+    assert store.get().embedding_model is None
+    assert "embedding_model" not in fake_db
+    assert not store.is_overridden("embedding_model")
+
+    # 4. reset_value 恢复默认：删 DB 行并还原内存快照
+    await store.set_value(sf, "llm_max_iterations", 6)
     await store.reset_value(sf, "llm_max_iterations")
     assert store.get().llm_max_iterations == 8
     assert "llm_max_iterations" not in fake_db
@@ -407,11 +399,11 @@ async def test_global_config_store_concurrency_rollback_and_url_bounds():
     mock_repo = AsyncMock()
 
     async def slow_upsert(_s, key: str, value: str | None, is_secret: bool = False):
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
         db_state[key] = value
 
     async def slow_delete(_s, key: str) -> bool:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
         return db_state.pop(key, None) is not None
 
     mock_repo.upsert_value.side_effect = slow_upsert
@@ -591,65 +583,3 @@ async def test_proactive_worker_stage2_aborts_and_invalidates_when_db_chat_disab
     res = await worker._load_execution_context(parsed, cfg, bot_id=1)
     assert res is None
     assert await fake_redis.get(f"tg:chat:{chat_id}:proactive_cfg") is None
-
-
-@pytest.mark.asyncio
-async def test_pr39_review_fixes_deprecated_env_required_str_default_delete_and_error_log(
-    tmp_path, caplog, monkeypatch
-):
-    """覆盖 PR #39 评审修复：废弃 env 检测、阈值 20 对齐、必填 str 拒 '-'、全类型回默认删键与解密失败 error 汇总。"""
-    import logging
-
-    from src.bot.handlers.admin.consts import ADVANCED_CONFIG_ITEMS
-    from src.bot.utils.chat_status import DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD
-    from src.config import find_deprecated_env_vars
-    from src.services.global_config_schema import validate_typed_config_value
-
-    # S2: 阈值 20 常量与文案统一
-    assert DEFAULT_PROACTIVE_VELOCITY_MSG_THRESHOLD == 20
-    assert "默认 20" in ADVANCED_CONFIG_ITEMS["velocity_msgs"][2]
-
-    # S1: 检测环境与 .env 中的废弃运行期变量（忽略空值和有效启动项）
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "TELEGRAM_BOT_TOKEN=abc\nEMBEDDING_API_KEY=sk-old\nTAVILY_API_KEY=\n",
-        encoding="utf-8",
-    )
-    hits = find_deprecated_env_vars(
-        env={"RERANK_ENABLED": "true", "POSTGRES_HOST": "localhost"},
-        env_file=env_file,
-    )
-    assert hits == ["EMBEDDING_API_KEY", "RERANK_ENABLED"]
-
-    # M1: 必填 str 项拒绝 CLEAR_TOKENS ('-', '无', 'none')
-    for token in ("-", "无", "none"):
-        with pytest.raises(GlobalConfigValidationError, match="必填项"):
-            parse_and_validate_config_input(
-                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
-            )
-        with pytest.raises(GlobalConfigValidationError, match="必填项"):
-            validate_typed_config_value(
-                GLOBAL_CONFIG_SPECS["proactive_stage1_systemone_model"], token
-            )
-
-    # M2: int 写回默认值 (8) 时自动删 DB 键并移除自定义标记
-    mock_repo = AsyncMock()
-    store = GlobalConfigStore(repo=mock_repo)
-    sf = FakeSessionFactory()
-    await store.set_value(sf, "llm_max_iterations", 6)
-    assert store.is_overridden("llm_max_iterations")
-    await store.set_value(sf, "llm_max_iterations", 8)
-    assert not store.is_overridden("llm_max_iterations")
-    mock_repo.delete_key.assert_awaited_once()
-
-    # M4: 启动预热敏感项解密失败时额外记录 ERROR 汇总
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    mock_repo.get_all.return_value = [
-        SystemConfig(key="embedding_api_key", value="bad-token", is_secret=True),
-    ]
-    with caplog.at_level(logging.ERROR, logger="chimey.global_config"):
-        await store.load(sf)
-    assert any(
-        r.levelno == logging.ERROR and "embedding_api_key" in r.getMessage()
-        for r in caplog.records
-    )

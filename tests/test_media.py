@@ -13,41 +13,26 @@ from src.bot.utils.media import (
 )
 
 
-def test_calculate_scaled_dimensions():
-    # 超大图缩放
+def test_resize_and_compress_image_and_scaling():
     assert calculate_scaled_dimensions(2560, 1440, 1280) == (1280, 720)
     assert calculate_scaled_dimensions(1000, 2000, 1280) == (640, 1280)
-    # 小于限制的不放大
     assert calculate_scaled_dimensions(800, 600, 1280) == (800, 600)
     assert calculate_scaled_dimensions(1280, 720, 1280) == (1280, 720)
-    # 边界情况
     assert calculate_scaled_dimensions(0, 0, 1280) == (0, 0)
 
+    # 透明通道 PNG 超尺寸缩放并转为 JPEG（用小尺寸 + 小上限避免大图编码耗时）
+    rgba_buf = io.BytesIO()
+    Image.new("RGBA", (64, 36), (255, 0, 0, 128)).save(rgba_buf, format="PNG")
+    out_rgba = Image.open(io.BytesIO(resize_and_compress_image(rgba_buf.getvalue(), max_dimension=32)))
+    assert out_rgba.format == "JPEG"
+    assert out_rgba.size == (32, 18)
 
-def test_resize_and_compress_image_png_rgba():
-    # 构造带有透明通道的 PNG 图像
-    img = Image.new("RGBA", (2560, 1440), (255, 0, 0, 128))
-    raw_buffer = io.BytesIO()
-    img.save(raw_buffer, format="PNG")
-
-    compressed = resize_and_compress_image(raw_buffer.getvalue(), max_dimension=1280)
-    out_img = Image.open(io.BytesIO(compressed))
-
-    assert out_img.format == "JPEG"
-    assert out_img.size == (1280, 720)
-
-
-def test_resize_and_compress_image_small_jpeg():
-    # 构造小尺寸 JPEG 图像
-    img = Image.new("RGB", (640, 480), (0, 255, 0))
-    raw_buffer = io.BytesIO()
-    img.save(raw_buffer, format="JPEG")
-
-    compressed = resize_and_compress_image(raw_buffer.getvalue(), max_dimension=1280)
-    out_img = Image.open(io.BytesIO(compressed))
-
-    assert out_img.format == "JPEG"
-    assert out_img.size == (640, 480)
+    # 小尺寸 JPEG 保持原尺寸不放大
+    small_buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (0, 255, 0)).save(small_buf, format="JPEG")
+    out_small = Image.open(io.BytesIO(resize_and_compress_image(small_buf.getvalue(), max_dimension=64)))
+    assert out_small.format == "JPEG"
+    assert out_small.size == (32, 24)
 
 
 def test_extract_target_photo():
@@ -57,10 +42,8 @@ def test_extract_target_photo():
     msg.photo = [p1, p2]
     msg.reply_to_message = None
 
-    # 优先从当前消息取最高清
     assert extract_target_photo(msg) == p2
 
-    # 当前无图但回复有图
     msg.photo = None
     r_msg = MagicMock()
     rp = MagicMock(file_id="rp")
@@ -68,45 +51,23 @@ def test_extract_target_photo():
     msg.reply_to_message = r_msg
     assert extract_target_photo(msg) == rp
 
-    # 两者均无图
     r_msg.photo = None
     assert extract_target_photo(msg) is None
 
 
 @pytest.mark.asyncio
-async def test_download_photo_as_base64_success():
+async def test_download_photo_as_base64_and_extract_fallback():
     bot = AsyncMock()
 
-    # 模拟下载写进 buffer
     async def fake_download(photo, destination):
-        img = Image.new("RGB", (100, 100), (0, 0, 255))
-        img.save(destination, format="JPEG")
+        Image.new("RGB", (16, 16), (0, 0, 255)).save(destination, format="JPEG")
 
     bot.download.side_effect = fake_download
-    photo = MagicMock(file_id="valid_photo")
+    result = await download_photo_as_base64(bot, MagicMock(file_id="valid_photo"))
+    assert result is not None and result.startswith("data:image/jpeg;base64,")
 
-    result = await download_photo_as_base64(bot, photo)
-    assert result is not None
-    assert result.startswith("data:image/jpeg;base64,")
-
-
-@pytest.mark.asyncio
-async def test_download_photo_as_base64_failure():
-    bot = AsyncMock()
     bot.download.side_effect = RuntimeError("Network error")
-    photo = MagicMock(file_id="bad_photo")
+    assert await download_photo_as_base64(bot, MagicMock(file_id="bad_photo")) is None
 
-    result = await download_photo_as_base64(bot, photo)
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_extract_and_download_photo():
-    bot = AsyncMock()
-    msg = MagicMock()
-    msg.photo = None
-    msg.reply_to_message = None
-
-    # 无图直接返回 None
-    res = await extract_and_download_photo(bot, msg)
-    assert res is None
+    empty_msg = MagicMock(photo=None, reply_to_message=None)
+    assert await extract_and_download_photo(bot, empty_msg) is None

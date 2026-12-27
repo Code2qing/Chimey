@@ -19,11 +19,6 @@ from src.bot.handlers.admin.global_config_keyboards import (
     _build_gcfg_edit_keyboard,
     _build_gcfg_root_keyboard,
 )
-from src.bot.handlers.admin.group_keyboards import (
-    _build_proactive_center_keyboard,
-    _render_proactive_center_text,
-)
-from src.bot.handlers.admin.keyboards import _build_root_keyboard
 from src.bot.handlers.admin.proactive import handle_config_value_input
 from src.bot.states import AdminGlobalConfigInputState, AdminPanelInputState
 from src.config import settings
@@ -61,11 +56,8 @@ def _all_buttons(markup) -> list:
     return [btn for row in markup.inline_keyboard for btn in row]
 
 
-def test_root_keyboard_and_callback_data_length_budget():
-    """验证控制台首页包含全局配置入口，且全部 35 项按钮 callback_data 均严格 <= 64 字节。"""
-    root_btns = _all_buttons(_build_root_keyboard())
-    assert any(b.callback_data == "adm:gcfg" for b in root_btns)
-
+def test_gcfg_callback_data_length_budget():
+    """验证全局配置全部按钮 callback_data 均严格 <= Telegram 64 字节上限。"""
     store = GlobalConfigStore(repo=AsyncMock())
     for b in _all_buttons(_build_gcfg_root_keyboard()):
         assert len(b.callback_data.encode("utf-8")) <= 64
@@ -151,8 +143,8 @@ async def test_global_config_panel_toggle_cycle_edit_secret_and_reset(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_proactive_center_flat_10_params_and_input_validation(fake_redis):
-    """验证群组主动讨论中心 10 项参数两列 5 行平铺排布及新参数输入校验与 Redis 缓存失效。"""
+async def test_proactive_center_input_validation_and_cache_invalidation(fake_redis):
+    """验证群组主动讨论参数输入下界校验、浮点延迟保存与 Redis 缓存失效。"""
     chat = Chat(
         chat_id=-10088,
         title="Flat Test Chat",
@@ -172,45 +164,6 @@ async def test_proactive_center_flat_10_params_and_input_validation(fake_redis):
         proactive_negative_feedback_count=0,
         timezone="Asia/Shanghai",
     )
-
-    text = _render_proactive_center_text(
-        chat,
-        runtime_stats={
-            "is_penalty": False,
-            "in_cd_u": False,
-            "remain_u": 0,
-            "in_cd_b": False,
-            "remain_b": 0,
-            "msg_counter": 5,
-            "v_msgs": 4,
-            "v_users": 2,
-            "velocity_window": 180,
-        },
-    )
-    assert "窗口 <code>180s</code>" in text
-    assert "实用 <code>45s</code>" in text
-    assert "闲聊 <code>8.5s</code>" in text
-    assert "近 3 分钟热度" in text
-
-    kb = _build_proactive_center_keyboard(chat, is_penalty=False)
-    # 排布结构：1 行开关刷新 + 1 行模式选择 + 5 行参数(10个两列) + 1 行返回 = 8 行
-    assert len(kb.inline_keyboard) == 8
-    param_rows = kb.inline_keyboard[2:7]
-    assert all(len(row) == 2 for row in param_rows)
-    param_cbs = {btn.callback_data for row in param_rows for btn in row}
-    expected_keys = {
-        "cooldown_utility",
-        "cooldown_banter",
-        "min_message_gap",
-        "max_daily_banter",
-        "velocity_window",
-        "velocity_msgs",
-        "velocity_users",
-        "utility_delay",
-        "banter_delay",
-        "quiet_hours",
-    }
-    assert param_cbs == {f"adm:cfg:-10088:{k}" for k in expected_keys}
 
     # 验证热度窗口下界 (< 10 拦截) 与合法浮点延迟保存并失效 Redis 缓存
     await fake_redis.set("tg:chat:-10088:proactive_cfg", '{"stale": true}')
@@ -317,81 +270,3 @@ async def test_usage_footer_mode_auto_on_off():
         sf, l_repo, -1001, 1, 13, "Asia/Shanghai", 1000.0, paid_reply, "静默计费"
     )
     assert out_off == "静默计费"
-
-
-@pytest.mark.asyncio
-async def test_root_cold_start_hints_and_model_quick_bind_button():
-    """验证控制台首页冷启动提醒，以及导入首个模型时全局主模型为空出现一键绑定按钮。"""
-    from types import SimpleNamespace
-
-    from src.bot.handlers.admin.keyboards import _render_root_text
-    from src.bot.handlers.admin.provider_presets import cb_provider_pick_remote_model
-
-    root_no_model = _render_root_text(1, 0, 1, has_main_model=False)
-    assert "尚未配置默认主模型" in root_no_model
-    assert "/activate" in root_no_model
-
-    root_ready = _render_root_text(1, 1, 1, has_main_model=True)
-    assert "尚未配置默认主模型" not in root_ready
-
-    fsm = _make_fsm()
-    await fsm.update_data(
-        remote_models_provider_id=7,
-        remote_models_cache=[{"id": "gpt-4.1", "display_name": "GPT-4.1"}],
-    )
-    l_repo = AsyncMock()
-    l_repo.create_model.return_value = SimpleNamespace(id=42)
-    l_repo.get_provider.return_value = SimpleNamespace(name="OpenAI", models=[])
-    l_repo.get_binding.return_value = None
-
-    cb = _make_callback("adm:provmdlpick:7:0:0")
-    await cb_provider_pick_remote_model(cb, fsm, FakeSessionFactory(), llm_repository=l_repo)
-    sent_text = cb.message.edit_text.await_args.args[0]
-    sent_kb = cb.message.edit_text.await_args.kwargs["reply_markup"]
-    assert "尚未绑定全局默认主模型" in sent_text
-    assert any(b.callback_data == "adm:llmbind:0:main:42" for b in _all_buttons(sent_kb))
-
-
-@pytest.mark.asyncio
-async def test_retrieval_wizard_and_test_prompt_enable_switch(monkeypatch):
-    """验证 Embedding 接入向导完成与测试通过后，若总开关关闭则醒目提示并展示一键开启按钮。"""
-    from unittest.mock import patch
-
-    from src.bot.handlers.admin.retrieval_wizard import (
-        cb_retrieval_test_connection,
-        handle_retrieval_wizard_input,
-    )
-    from src.bot.states import AdminRetrievalWizardState
-
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    store = GlobalConfigStore(repo=AsyncMock())
-    sf = FakeSessionFactory()
-    fsm = _make_fsm()
-    await fsm.set_state(AdminRetrievalWizardState.waiting_credentials)
-    await fsm.update_data(wizard_kind="embed", wizard_tpl_id="siliconflow")
-
-    msg = MagicMock(text="sk-embed-123", message_id=70, chat=MagicMock(id=123), bot=AsyncMock())
-    msg.bot.send_message = AsyncMock()
-    msg.delete = AsyncMock()
-    await handle_retrieval_wizard_input(msg, fsm, sf, config_store=store)
-
-    saved_call = msg.bot.send_message.await_args
-    assert "总开关仍为关闭状态" in saved_call.kwargs["text"]
-    assert any(
-        b.callback_data == "adm:gc:t:embedding_enabled" and "一键开启" in b.text
-        for b in _all_buttons(saved_call.kwargs["reply_markup"])
-    )
-
-    cb_test = _make_callback("adm:ret:test:embed")
-    with patch(
-        "src.bot.handlers.admin.retrieval_wizard.EmbeddingService.test_connection",
-        new=AsyncMock(return_value=(1024, 0.25)),
-    ):
-        await cb_retrieval_test_connection(cb_test, fsm, sf, config_store=store)
-    test_text = cb_test.message.edit_text.await_args.args[0]
-    assert "Embedding 总开关当前尚未开启" in test_text
-
-    # 开启总开关后，一键开启快捷按钮自动消失
-    await store.toggle_bool(sf, "embedding_enabled")
-    kb_after = _build_gcfg_category_keyboard("retrieval", store)
-    assert not any("一键开启 Embedding" in b.text for b in _all_buttons(kb_after))

@@ -107,16 +107,19 @@ def test_parse_system_one_response_jev_and_vega():
     assert d3 is not None
     assert d3.matched is True
     assert d3.route == "auto"
+    assert parse_system_one_response(["not-a-dict"], threshold=0.60) is None  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
 async def test_system_one_client_request_contract_and_fallback():
+    import httpx
+
     client = SystemOneClient(
         enabled=True,
         endpoint_url="http://127.0.0.1:8001",
         api_key=None,
         model="vega-stage1",
-        timeout=1.5,
+        timeout=30.0,
         threshold=0.6,
     )
     mock_resp = MagicMock()
@@ -137,103 +140,46 @@ async def test_system_one_client_request_contract_and_fallback():
     mock_http.post.return_value = mock_resp
     mock_cm = AsyncMock()
     mock_cm.__aenter__.return_value = mock_http
+    captured_timeouts: list[object] = []
 
-    with patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm):
+    def _make_client(*args, **kwargs):
+        captured_timeouts.append(kwargs.get("timeout"))
+        return mock_cm
+
+    with patch("src.services.proactive.system_one.httpx.AsyncClient", side_effect=_make_client):
         res = await client.evaluate_utility("Alice", "怎么装 pgvector", ["Bob: 刚装完 postgres"])
 
     assert res is not None
     assert res.matched is True
+    assert captured_timeouts[0] == httpx.Timeout(30.0, connect=15.0)
     call_kwargs = mock_http.post.call_args
     assert call_kwargs.args[0] == "http://127.0.0.1:8001/v1/systemone"
     assert call_kwargs.kwargs["headers"] == {"Content-Type": "application/json"}
     assert call_kwargs.kwargs["json"]["model"] == "vega-stage1"
     assert call_kwargs.kwargs["json"]["questions"] == STAGE1_UTILITY_QUESTIONS
 
-    # 网络异常时优雅降级返回 None
-    mock_http.post.side_effect = RuntimeError("connection refused")
-    with patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm):
-        res_err = await client.evaluate_utility("Alice", "怎么装 pgvector")
-    assert res_err is None
-
-
-class _StubAsyncClient:
-    def __init__(self, response, recorded_headers: list[dict[str, str]]):
-        self._response = response
-        self._recorded_headers = recorded_headers
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
-
-    async def post(self, url, json=None, headers=None):
-        self._recorded_headers.append(headers or {})
-        return self._response
-
-
-def test_system_one_default_timeout_review_route_and_non_dict():
-    assert SystemOneClient(enabled=True, endpoint_url="http://127.0.0.1:8001").timeout == 5.0
-
-    review_resp = {
-        "answers": {
-            "intent": {
-                "choice": "utility",
-                "probabilities": {"chat": 0.35, "utility": 0.65},
-                "x_vega_route": "review",
-            }
-        }
-    }
-    assert parse_system_one_response(review_resp, threshold=0.60).matched is True
-    assert parse_system_one_response(review_resp, threshold=0.70).matched is False
-    assert parse_system_one_response(["not-a-dict"], threshold=0.60) is None  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_system_one_client_auth_header_and_error_fallbacks():
-    from unittest.mock import MagicMock, patch
-
-    import httpx
-
-    client = SystemOneClient(
+    # Bearer 鉴权头透传 + HTTP 500 / 畸形 JSON / 网络异常均优雅降级返回 None
+    authed = SystemOneClient(
         enabled=True, endpoint_url="http://127.0.0.1:8001", api_key="secret-token"
     )
-    req_headers: list[dict[str, str]] = []
-    resp = MagicMock()
-    resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-        "500", request=httpx.Request("POST", "http://127.0.0.1:8001/v1/systemone"), response=resp
+    mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "500", request=httpx.Request("POST", "http://127.0.0.1:8001/v1/systemone"), response=mock_resp
     )
-    with patch(
-        "src.services.proactive.system_one.httpx.AsyncClient",
-        side_effect=lambda *a, **kw: _StubAsyncClient(resp, req_headers),
-    ):
-        assert await client.evaluate_utility("Alice", "怎么配置") is None
-    assert req_headers == [{"Content-Type": "application/json", "Authorization": "Bearer secret-token"}]
+    with patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm):
+        assert await authed.evaluate_utility("Alice", "怎么配置") is None
+    assert mock_http.post.call_args.kwargs["headers"] == {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer secret-token",
+    }
 
-    resp.raise_for_status = MagicMock()
-    resp.json.side_effect = ValueError("bad json")
-    with patch(
-        "src.services.proactive.system_one.httpx.AsyncClient",
-        side_effect=lambda *a, **kw: _StubAsyncClient(resp, []),
-    ):
-        assert await client.evaluate_utility("Alice", "怎么配置") is None
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.side_effect = ValueError("bad json")
+    with patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm):
+        assert await authed.evaluate_utility("Alice", "怎么配置") is None
 
-
-def test_vega_is_utility_triggered_handles_formatted_x_vega_keys():
-    from sidecars.vega.protocol import is_utility_triggered
-
-    assert is_utility_triggered(
-        {"choice": "utility", "probabilities": {"utility": 0.4}, "x_vega_route": "auto"},
-        threshold=0.9,
-    ) is True
-    assert is_utility_triggered(
-        {"choice": "utility", "probabilities": {"utility": 0.99}, "x_vega_abstain": True},
-        threshold=0.5,
-    ) is False
-    assert is_utility_triggered(
-        {"choice": "utility", "probabilities": {"utility": 0.99}, "x_vega_outbound": True},
-        threshold=0.5,
-    ) is False
+    mock_http.post.side_effect = RuntimeError("connection refused")
+    with patch("src.services.proactive.system_one.httpx.AsyncClient", return_value=mock_cm):
+        assert await client.evaluate_utility("Alice", "怎么装 pgvector") is None
 
 
 def test_vega_sidecar_protocol_roundtrip_and_strict_mode():

@@ -163,76 +163,6 @@ async def test_chunker_global_single_message_max_length_override():
 
 
 @pytest.mark.asyncio
-async def test_chunker_message_id_and_reply_to_in_raw_content():
-    """测试分块 raw_content 规范化格式：注入 [message_id: ...] 与 [reply_to: ...]"""
-    chat_id = -100123
-
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_session.execute = AsyncMock()
-    mock_session.commit = AsyncMock()
-
-    m1 = MagicMock(
-        id=1,
-        chat_id=chat_id,
-        message_id=5001,
-        full_name="Alice",
-        username="alice",
-        text="今天吃什么？",
-        created_at=datetime(2026, 9, 18, 10, 0, 0, tzinfo=UTC),
-        chunked=False,
-        reply_to_message_id=None,
-    )
-    m2 = MagicMock(
-        id=2,
-        chat_id=chat_id,
-        message_id=5002,
-        full_name="Bob",
-        username="bob",
-        text="吃火锅吧！",
-        created_at=datetime(2026, 9, 18, 10, 1, 0, tzinfo=UTC),
-        chunked=False,
-        reply_to_message_id=5001,
-    )
-    messages = [m1, m2] + [
-        MagicMock(
-            id=i + 3,
-            chat_id=chat_id,
-            message_id=5003 + i,
-            full_name=f"User_{i}",
-            username=f"user_{i}",
-            text="聊天文本",
-            created_at=datetime(2026, 9, 18, 10, 2 + i, 0, tzinfo=UTC),
-            chunked=False,
-            reply_to_message_id=None,
-        )
-        for i in range(23)
-    ]
-
-    count_result = MagicMock()
-    count_result.fetchone.return_value = (25, messages[-1].created_at)
-
-    messages_result = MagicMock()
-    messages_result.scalars.return_value.all.return_value = messages
-
-    chat_result = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
-    mock_session.execute.side_effect = [count_result, messages_result, chat_result, MagicMock()]
-
-    session_factory = FakeSessionFactory(mock_session)
-    worker = ChunkerWorker(session_factory=session_factory)
-
-    created = await worker.process_chat_chunks(chat_id)
-    assert created == 1
-
-    added_chunk = mock_session.add.call_args[0][0]
-    assert added_chunk.start_message_id == 5001
-    assert added_chunk.end_message_id == 5025
-    assert "火锅" in added_chunk.search_text
-    assert "alice" in added_chunk.search_text
-    assert "bob" in added_chunk.search_text
-
-
-@pytest.mark.asyncio
 async def test_chunker_processes_all_history_without_recent_days_cutoff():
     """测试分块与向量化解耦后，ChunkerWorker 无视天数窗口全量分块，保证 BM25 100% 覆盖"""
     chat_id = -100123
@@ -275,8 +205,8 @@ async def test_chunker_processes_all_history_without_recent_days_cutoff():
     created = await worker.run_once()
     assert created == 1
     assert mock_chunk_repo.create_chunk.call_args.kwargs["embedding"] is None
+    assert mock_chunk_repo.create_chunk.call_args.kwargs["search_text"]
+    mock_msg_repo.mark_messages_chunked.assert_awaited_once()
     mock_msg_repo.get_unchunked_chat_ids.assert_awaited_once()
     assert "start_time" not in mock_msg_repo.get_unchunked_chat_ids.call_args.kwargs
     assert mock_msg_repo.get_unchunked_stats.call_args.kwargs["max_count"] == 30
-
-

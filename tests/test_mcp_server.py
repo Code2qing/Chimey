@@ -167,8 +167,6 @@ def test_validate_auth_token_and_config_paths():
     with pytest.raises(MCPConfigError):
         MCPServerConfig(path="/healthz", health_path="/healthz", auth_token="tok")
 
-
-def test_create_mcp_http_app_requires_non_empty_token():
     ctx, *_ = _build_test_context()
     with pytest.raises(MCPConfigError):
         create_mcp_http_app(MCPServerConfig(auth_token=None), ctx)
@@ -269,19 +267,11 @@ def test_auth_middleware_and_healthz_and_reverse_proxy_host():
         assert head_resp.status_code == 401
         assert head_resp.content == b""
 
-        # 带自定义反代 Host 头与正确 Token 可无状态连续请求（不会触发 421）
+        # 带自定义反代 Host 头与正确 Token 可无状态连续请求（不会触发 421），且仅暴露预期只读工具
         res1 = _rpc(client, "tools/list", req_id=1)
         res2 = _rpc(client, "tools/list", req_id=2)
-        assert res1["result"]["tools"] == res2["result"]["tools"]
-
-
-def test_mcp_exposes_strictly_five_readonly_tools_without_web_search():
-    ctx, *_ = _build_test_context()
-    app = create_mcp_http_app(MCPServerConfig(auth_token="test-secret-token"), ctx)
-
-    with TestClient(app) as client:
-        data = _rpc(client, "tools/list")
-        tools = data["result"]["tools"]
+        tools = res1["result"]["tools"]
+        assert tools == res2["result"]["tools"]
         names = {t["name"] for t in tools}
         assert names == {
             "list_chats",
@@ -293,7 +283,6 @@ def test_mcp_exposes_strictly_five_readonly_tools_without_web_search():
             "get_group_memory",
         }
         assert "web_search" not in names
-
         for tool in tools:
             assert tool["annotations"]["readOnlyHint"] is True
             if tool["name"] != "list_chats":
