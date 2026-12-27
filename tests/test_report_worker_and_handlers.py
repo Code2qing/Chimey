@@ -19,10 +19,11 @@ from src.bot.handlers.admin.reports import (
     cb_admin_report_toggle,
     handle_admin_report_min_input,
 )
-from src.bot.handlers.report import ReportCommandFilter, cb_group_report_switch, cmd_group_report
+from src.bot.handlers.report import ReportCommandFilter, cb_group_report_pick, cmd_group_report
 from src.bot.states import AdminReportInputState
 from src.db.report_models import ChatReportConfig
 from src.services.report.constants import (
+    REPORT_CMD_COOLDOWN_SECONDS,
     REPORT_DELIVERY_LOCK_PERSIST_TTL_SECONDS,
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
@@ -436,11 +437,19 @@ async def test_report_command_filter_routing_and_permissions():
     with patch("src.bot.handlers.report.bot_manager.is_bot_active", return_value=True):
         assert await flt(_msg("/report"), bot, redis_client=redis_fake) is True
         assert await flt(_msg("/report@chimey_bot"), bot, redis_client=redis_fake) is True
+        assert await flt(_msg("/report@CHIMEY_BOT\nfoo"), bot, redis_client=redis_fake) is True
         assert await flt(_msg("/report anything"), bot, redis_client=redis_fake) is True
+        assert await flt(_msg("/reportfoo"), bot, redis_client=redis_fake) is False
+        assert await flt(_msg("/report_extra"), bot, redis_client=redis_fake) is False
         assert await flt(_msg("/report@other_bot"), bot, redis_client=redis_fake) is False
         assert await flt(_msg("/report", is_bot=True), bot, redis_client=redis_fake) is False
         assert await flt(_msg("/report", anon=True), bot, redis_client=redis_fake) is True
         assert await flt(_msg("/report", chat_type="private"), bot, redis_client=redis_fake) is False
+        # 与 /persona、/memory 一致：显式 @本Bot 时即使群主责为其他 Bot 也直接响应
+        other_assigned = FakeRedis()
+        other_assigned.data["tg:chat:-1001:is_active"] = "1"
+        other_assigned.data["tg:chat:-1001:bot_id"] = "9999"
+        assert await flt(_msg("/report@chimey_bot"), bot, redis_client=other_assigned) is True
 
 
 @pytest.mark.asyncio
@@ -455,7 +464,7 @@ async def test_group_report_command_picker_and_period_cooldown():
     chat_repo = AsyncMock()
     chat_repo.get_chat.return_value = SimpleNamespace(chat_id=-1001, language="zh-CN")
 
-    # 1. 发送 /report（即使误带参数）直接回复选择菜单与三个按钮
+    # 1. 发送 /report（即使误带参数）直接回复纯文本选择菜单与三个按钮
     msg = MagicMock(
         chat=MagicMock(id=-1001, username="demo"),
         message_id=70,
@@ -465,6 +474,8 @@ async def test_group_report_command_picker_and_period_cooldown():
     await cmd_group_report(msg, bot, FakeSessionFactory(AsyncMock()), chat_repo=chat_repo)
     bot.send_photo.assert_not_awaited()
     bot.send_message.assert_awaited_once()
+    assert bot.send_message.await_args.kwargs["parse_mode"] is None
+    assert bot.send_message.await_args.kwargs["reply_to_message_id"] == 70
     picker_kb = bot.send_message.await_args.kwargs["reply_markup"]
     assert [b.callback_data for b in picker_kb.inline_keyboard[0]] == [
         "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
@@ -485,72 +496,92 @@ async def test_group_report_command_picker_and_period_cooldown():
     redis_fake.data["tg:chat:-1001:is_active"] = "1"
     redis_fake.data["tg:chat:-1001:bot_id"] = "7001"
 
-    with patch("src.bot.handlers.report.bot_manager.is_bot_active", return_value=True):
-        # 2. 点击日报 -> current_period=True、卡片无按钮、删除菜单、设置日报独立冷却
-        agg_d = _make_mock_aggregator(_make_sample_report(-1001, total_messages=25, report_type=REPORT_TYPE_DAILY))
-        cb_d = _make_cb("rpt:gen:daily", msg_id=88)
-        await cb_group_report_switch(cb_d, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_d)
-        assert agg_d.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_DAILY
-        assert agg_d.build_report.await_args.kwargs["current_period"] is True
-        bot.send_photo.assert_awaited_once()
-        assert "reply_markup" not in bot.send_photo.await_args.kwargs
-        assert bot.send_photo.await_args.kwargs["reply_to_message_id"] is None
-        bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=88)
-        assert "tg:report:cmd_cd:-1001:daily" in redis_fake.data
+    # 2. 点击日报 -> current_period=True、卡片无按钮、删除菜单、设置日报 30s 独立冷却
+    agg_d = _make_mock_aggregator(_make_sample_report(-1001, total_messages=25, report_type=REPORT_TYPE_DAILY))
+    cb_d = _make_cb("rpt:gen:daily", msg_id=88)
+    await cb_group_report_pick(cb_d, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_d)
+    assert agg_d.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_DAILY
+    assert agg_d.build_report.await_args.kwargs["current_period"] is True
+    bot.send_photo.assert_awaited_once()
+    assert "reply_markup" not in bot.send_photo.await_args.kwargs
+    assert bot.send_photo.await_args.kwargs["reply_to_message_id"] is None
+    bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=88)
+    assert redis_fake.ttls["tg:report:cmd_cd:-1001:daily"] == REPORT_CMD_COOLDOWN_SECONDS
 
-        # 3. 同周期 30s 内重复点击 -> 弹窗拦截且不删菜单
-        bot.delete_message.reset_mock()
-        cb_d_again = _make_cb("rpt:gen:daily", msg_id=89)
-        await cb_group_report_switch(cb_d_again, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_d)
-        assert cb_d_again.answer.await_args.kwargs["show_alert"] is True
-        assert bot.send_photo.await_count == 1
-        bot.delete_message.assert_not_awaited()
+    # 3. 同周期 30s 内重复点击 -> 弹窗拦截且不删菜单
+    bot.delete_message.reset_mock()
+    cb_d_again = _make_cb("rpt:gen:daily", msg_id=89)
+    await cb_group_report_pick(cb_d_again, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_d)
+    assert cb_d_again.answer.await_args.kwargs["show_alert"] is True
+    assert bot.send_photo.await_count == 1
+    bot.delete_message.assert_not_awaited()
 
-        # 4. 立刻点击不同周期（周报） -> 不受日报冷却影响，且删除菜单失败时静默忽略
-        bot.delete_message.side_effect = RuntimeError("no delete permission")
-        agg_w = _make_mock_aggregator(_make_sample_report(-1001, total_messages=40, report_type=REPORT_TYPE_WEEKLY))
-        cb_w = _make_cb("rpt:gen:weekly", msg_id=90)
-        await cb_group_report_switch(cb_w, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_w)
-        assert agg_w.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_WEEKLY
-        assert agg_w.build_report.await_args.kwargs["current_period"] is True
-        assert bot.send_photo.await_count == 2
-        assert "tg:report:cmd_cd:-1001:weekly" in redis_fake.data
+    # 4. 立刻点击不同周期（周报） -> 不受日报冷却影响，且删除菜单失败时静默忽略
+    bot.delete_message.reset_mock()
+    bot.delete_message.side_effect = RuntimeError("no delete permission")
+    agg_w = _make_mock_aggregator(_make_sample_report(-1001, total_messages=40, report_type=REPORT_TYPE_WEEKLY))
+    cb_w = _make_cb("rpt:gen:weekly", msg_id=90)
+    await cb_group_report_pick(cb_w, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_w)
+    assert agg_w.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_WEEKLY
+    assert agg_w.build_report.await_args.kwargs["current_period"] is True
+    assert bot.send_photo.await_count == 2
+    assert "reply_markup" not in bot.send_photo.await_args.kwargs
+    bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=90)
+    assert redis_fake.ttls["tg:report:cmd_cd:-1001:weekly"] == REPORT_CMD_COOLDOWN_SECONDS
 
-        # 5. 多 Bot 重指派后旧 Bot 忽略回调不发卡
-        bot.delete_message.reset_mock()
-        bot.delete_message.side_effect = None
-        reassigned_redis = FakeRedis()
-        reassigned_redis.data["tg:chat:-1001:is_active"] = "1"
-        reassigned_redis.data["tg:chat:-1001:bot_id"] = "9999"
-        cb_old_bot = _make_cb("rpt:gen:monthly", msg_id=91)
-        await cb_group_report_switch(cb_old_bot, bot, FakeSessionFactory(AsyncMock()), redis_client=reassigned_redis, chat_repo=chat_repo, aggregator=agg_w)
-        cb_old_bot.answer.assert_awaited_once()
-        assert bot.send_photo.await_count == 2
+    # 5. 非法回调数据仅应答，不触发聚合/发图/删菜单
+    bot.delete_message.reset_mock()
+    bot.delete_message.side_effect = None
+    cb_bad = _make_cb("rpt:gen:invalid", msg_id=91)
+    agg_unused = AsyncMock()
+    await cb_group_report_pick(cb_bad, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=agg_unused)
+    cb_bad.answer.assert_awaited_once()
+    agg_unused.build_report.assert_not_awaited()
+    assert bot.send_photo.await_count == 2
+    bot.delete_message.assert_not_awaited()
 
-        # 6. 空周期弹窗提示并释放该周期冷却，不删除菜单
-        cb_empty = _make_cb("rpt:gen:monthly", msg_id=92)
-        await cb_group_report_switch(
-            cb_empty,
-            bot,
-            FakeSessionFactory(AsyncMock()),
-            redis_client=redis_fake,
-            chat_repo=chat_repo,
-            aggregator=_make_mock_aggregator(_make_sample_report(-1001, total_messages=0, report_type=REPORT_TYPE_MONTHLY)),
-        )
-        assert cb_empty.answer.await_args.kwargs["show_alert"] is True
-        assert "群聊月报" in cb_empty.answer.await_args.args[0]
-        assert "tg:report:cmd_cd:-1001:monthly" not in redis_fake.data
-        bot.delete_message.assert_not_awaited()
+    # 6. 空周期弹窗提示并释放该周期冷却，不删除菜单且不影响其他周期冷却
+    cb_empty = _make_cb("rpt:gen:monthly", msg_id=92)
+    await cb_group_report_pick(
+        cb_empty,
+        bot,
+        FakeSessionFactory(AsyncMock()),
+        redis_client=redis_fake,
+        chat_repo=chat_repo,
+        aggregator=_make_mock_aggregator(_make_sample_report(-1001, total_messages=0, report_type=REPORT_TYPE_MONTHLY)),
+    )
+    assert cb_empty.answer.await_args.kwargs["show_alert"] is True
+    assert "群聊月报" in cb_empty.answer.await_args.args[0]
+    assert "tg:report:cmd_cd:-1001:monthly" not in redis_fake.data
+    assert "tg:report:cmd_cd:-1001:daily" in redis_fake.data
+    assert "tg:report:cmd_cd:-1001:weekly" in redis_fake.data
+    assert bot.send_photo.await_count == 2
+    bot.delete_message.assert_not_awaited()
 
-        # 7. 聚合异常时结束 spinner、释放该周期冷却且不删除菜单
-        err_agg = AsyncMock()
-        err_agg.build_report.side_effect = RuntimeError("db boom")
-        cb_err = _make_cb("rpt:gen:monthly", msg_id=93)
-        with pytest.raises(RuntimeError, match="db boom"):
-            await cb_group_report_switch(cb_err, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=err_agg)
-        cb_err.answer.assert_awaited_once()
-        assert "tg:report:cmd_cd:-1001:monthly" not in redis_fake.data
-        bot.delete_message.assert_not_awaited()
+    # 7. 聚合异常时结束 spinner、释放该周期冷却且不删除菜单
+    err_agg = AsyncMock()
+    err_agg.build_report.side_effect = RuntimeError("db boom")
+    cb_err = _make_cb("rpt:gen:monthly", msg_id=93)
+    with pytest.raises(RuntimeError, match="db boom"):
+        await cb_group_report_pick(cb_err, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo, aggregator=err_agg)
+    cb_err.answer.assert_awaited_once()
+    assert "tg:report:cmd_cd:-1001:monthly" not in redis_fake.data
+    assert "tg:report:cmd_cd:-1001:daily" in redis_fake.data
+    assert "tg:report:cmd_cd:-1001:weekly" in redis_fake.data
+    assert bot.send_photo.await_count == 2
+    bot.delete_message.assert_not_awaited()
+
+    # 8. send_report_card 发送失败时保留 30s 冷却防风暴，且不删除菜单方便稍后重试
+    reassigned_redis = FakeRedis()
+    reassigned_redis.data["tg:chat:-1001:is_active"] = "1"
+    reassigned_redis.data["tg:chat:-1001:bot_id"] = "9999"  # 模拟 /report@bot_a 发出的菜单
+    cb_send_err = _make_cb("rpt:gen:monthly", msg_id=94)
+    agg_m = _make_mock_aggregator(_make_sample_report(-1001, total_messages=15, report_type=REPORT_TYPE_MONTHLY))
+    with patch("src.bot.handlers.report.send_report_card", new=AsyncMock(side_effect=RuntimeError("tg timeout"))):
+        with pytest.raises(RuntimeError, match="tg timeout"):
+            await cb_group_report_pick(cb_send_err, bot, FakeSessionFactory(AsyncMock()), redis_client=reassigned_redis, chat_repo=chat_repo, aggregator=agg_m)
+    assert "tg:report:cmd_cd:-1001:monthly" in reassigned_redis.data
+    bot.delete_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

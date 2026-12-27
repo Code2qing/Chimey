@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 import redis.asyncio as aioredis
@@ -28,6 +29,7 @@ from src.services.report.constants import (
 )
 from src.services.report.delivery import send_report_card
 
+logger = logging.getLogger("chimey.report.handler")
 report_router = Router(name="report_router")
 
 _REPORT_CMD_RE = re.compile(r"^/report(?:@([A-Za-z0-9_]+))?(?:\s|$)", re.IGNORECASE)
@@ -57,7 +59,7 @@ def build_report_picker_keyboard(locale: str | None = None) -> InlineKeyboardMar
 
 
 class ReportCommandFilter(Filter):
-    """匹配已激活群组中的 /report 命令（裸命令由负责 Bot 独占响应）。"""
+    """匹配已激活群组中的 /report 命令（裸命令由负责 Bot 独占响应，显式 @bot 由目标 Bot 响应）。"""
 
     async def __call__(
         self,
@@ -126,8 +128,8 @@ async def _safe_callback_answer(
 async def _delete_picker_quietly(bot: Bot, chat_id: int, message_id: int) -> None:
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("跳过删除 /report 选择菜单 (chat=%s, msg=%s): %s", chat_id, message_id, exc)
 
 
 @report_router.message(ReportCommandFilter())
@@ -137,7 +139,7 @@ async def cmd_group_report(
     session_factory: SessionFactory,
     chat_repo: ChatRepository = default_chat_repo,
 ) -> None:
-    """群内执行 /report 时直接回复三个周期按钮供用户选择，不预生成也不占冷却。"""
+    """群内执行 /report 时直接回复三个周期按钮供用户选择；菜单本身不加冷却以免阻塞选周期。"""
     async with session_factory() as session:
         chat = await chat_repo.get_chat(session, message.chat.id)
     raw_lang = getattr(chat, "language", None) if chat else None
@@ -159,7 +161,7 @@ async def cmd_group_report(
     F.data.startswith(_REPORT_GEN_CB_PREFIX),
     F.message.chat.type.in_({"group", "supergroup"}),
 )
-async def cb_group_report_switch(
+async def cb_group_report_pick(
     callback: CallbackQuery,
     bot: Bot,
     session_factory: SessionFactory,
@@ -180,21 +182,8 @@ async def cb_group_report_switch(
         return
 
     r = redis_client or get_redis_client()
+    # Telegram 仅将回调投递给发出菜单的 Bot，故与 persona 面板一致，不再额外拦截非主责 Bot（兼容 /report@bot_a）
     if not await is_chat_active(r, chat_id, session_factory=session_factory):
-        await _safe_callback_answer(callback)
-        return
-    if not bot_manager.is_bot_active(bot.id):
-        await _safe_callback_answer(callback)
-        return
-    assigned = await get_or_elect_chat_bot(
-        r,
-        chat_id,
-        bot.id,
-        session_factory=session_factory,
-        title=getattr(callback.message.chat, "title", None) or "Telegram Group",
-        is_active_fn=bot_manager.is_bot_active,
-    )
-    if assigned != bot.id:
         await _safe_callback_answer(callback)
         return
 
@@ -244,6 +233,7 @@ async def cb_group_report_switch(
         return
 
     await _safe_callback_answer(callback)
+    # 若发送失败则保留 30s 冷却防重试风暴，并保留菜单方便稍后重试
     await send_report_card(
         bot,
         chat_id,
