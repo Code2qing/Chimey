@@ -157,10 +157,7 @@ async def test_report_worker_delivers_at_midnight_and_dedupes():
     assert sent == 1
     bot.send_photo.assert_awaited_once()
     assert bot.send_photo.await_args.kwargs["disable_notification"] is True
-    sent_kb = bot.send_photo.await_args.kwargs["reply_markup"]
-    assert [b.callback_data for b in sent_kb.inline_keyboard[0]] == [
-        "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
-    ]
+    assert "reply_markup" not in bot.send_photo.await_args.kwargs
     r_repo.mark_period_delivered.assert_awaited_once()
 
     # 同一窗口再次轮询被 Redis 锁拦截，绝不重复发送

@@ -29,11 +29,7 @@ from src.services.report.constants import (
     REPORT_ENABLED_ATTR_MAP,
     REPORT_PERIOD_ATTR_MAP,
 )
-from src.services.report.delivery import (
-    build_report_switcher_keyboard,
-    resolve_chat_username_safe,
-    send_report_card,
-)
+from src.services.report.delivery import resolve_chat_username_safe, send_report_card
 from src.services.report.period import evaluate_due_scheduled_reports
 from src.services.report.types import GroupReportData, ReportPeriod
 from src.utils.timezone import get_safe_zone_info
@@ -218,7 +214,6 @@ class ReportWorker(StoppableWorkerMixin):
                 data,
                 chat_username=chat_username,
                 disable_notification=True,
-                reply_markup=build_report_switcher_keyboard(data.locale),
             )
             delivered = True
             await self._mark_delivered(chat_id, period)
