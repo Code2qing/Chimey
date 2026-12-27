@@ -1,5 +1,5 @@
 {
-  "cmd.group.report": "生成零成本群聊统计卡片 (日/周/月报)",
+  "cmd.group.report": "生成群聊活跃报告卡片（日/周/月报）",
 
   "adm.chat.btn.report": "📊 报告：{status}",
   "adm.rpt.short.daily": "日",
@@ -82,7 +82,7 @@
   "report.card.badge_media_unit": "分享 {count} 条媒体",
   "report.card.hot_topic_meta": "最热被回复消息 · {author} · 收获 {count} 条回复",
 
-  "report.card.footer_left": "Chimey · 零成本本地统计引擎",
+  "report.card.footer_left": "水群有痕，摸鱼留档",
   "report.card.footer_right": "周期 {period_key}",
 
   "report.caption.body": "📊 <b>{report_name}</b> · {chat_title}\n🗓 <code>{date_range}</code>\n💬 <b>{messages}</b> 条消息{delta} ｜ 👥 <b>{members}</b> 人活跃 ｜ 🔥 峰值 <code>{peak}</code>",

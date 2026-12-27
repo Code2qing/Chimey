@@ -1,5 +1,5 @@
 {
-  "cmd.group.report": "Generate zero-cost group report card (daily/weekly/monthly)",
+  "cmd.group.report": "Generate group activity report card (daily/weekly/monthly)",
 
   "adm.chat.btn.report": "📊 Reports: {status}",
   "adm.rpt.short.daily": "D",
@@ -82,7 +82,7 @@
   "report.card.badge_media_unit": "{count} media items",
   "report.card.hot_topic_meta": "Most Replied · {author} · {count} replies",
 
-  "report.card.footer_left": "Chimey · Zero-Cost Local Analytics",
+  "report.card.footer_left": "Every tangent duly noted",
   "report.card.footer_right": "Period {period_key}",
 
   "report.caption.body": "📊 <b>{report_name}</b> · {chat_title}\n🗓 <code>{date_range}</code>\n💬 <b>{messages}</b> messages{delta} | 👥 <b>{members}</b> active | 🔥 Peak <code>{peak}</code>",

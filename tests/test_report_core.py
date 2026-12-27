@@ -432,3 +432,77 @@ async def test_aggregator_sanitizes_invalid_timezone_before_sql():
     assert data is not None
     assert data.timezone_str == "Asia/Shanghai"
     assert r_repo.get_activity_buckets.await_args.kwargs["timezone_str"] == "Asia/Shanghai"
+
+
+def test_footer_avatar_fallback_recovery_and_truncation(tmp_path, monkeypatch):
+    """验证页脚头像正常绘制、资源缺失/损坏降级且恢复后可重新加载，以及超长左文不会覆盖右侧周期。"""
+    from PIL import ImageColor, ImageDraw
+
+    from src.services.report import sections_renderer as sr
+    from src.services.report.themes import THEME_DAILY
+
+    period = resolve_report_period(REPORT_TYPE_DAILY, "Asia/Shanghai", now_utc=datetime(2026, 12, 27, 8, 0, tzinfo=UTC))
+    data = GroupReportData(
+        chat_id=-1001, chat_title="测试群", timezone_str="Asia/Shanghai", locale="zh-CN",
+        period=period, total_messages=10, prev_total_messages=5, delta_pct=100.0,
+        active_users=2, reply_count=2, reply_rate_pct=20.0, media_total=0,
+        photo_count=0, sticker_count=0, voice_count=0, video_count=0, document_count=0,
+        activity_buckets=(10,) + (0,) * 23, peak_bucket_index=0, peak_count=10, active_buckets=1,
+        top_speakers=(), hot_words=(), highlights=ReportHighlights(),
+    )
+
+    real_path = sr._FOOTER_AVATAR_PATH
+    bg_rgb = ImageColor.getrgb(THEME_DAILY.canvas_bg)
+    solid_bg = bytes(bg_rgb) * (24 * 24)
+
+    def _render_foot() -> Image.Image:
+        img = Image.new("RGB", (320, 60), THEME_DAILY.canvas_bg)
+        sr.draw_footer(ImageDraw.Draw(img), data, THEME_DAILY, width=320, y=10, margin=20, canvas=img)
+        return img
+
+    monkeypatch.setattr(sr, "_FOOTER_AVATAR_CACHE", {})
+    monkeypatch.setattr(sr, "_FOOTER_AVATAR_LAST_ERROR", None)
+
+    # 1. 正常资源：左侧头像区域存在非背景像素
+    rendered_ok = _render_foot()
+    assert rendered_ok.crop((20, 14, 44, 38)).tobytes() != solid_bg
+
+    # 2. 资源缺失：优雅降级不抛异常，左侧不绘头像，且不永久缓存 None
+    monkeypatch.setattr(sr, "_FOOTER_AVATAR_PATH", tmp_path / "missing.png")
+    rendered_missing = _render_foot()
+    assert rendered_missing.crop((20, 14, 44, 38)).tobytes() != rendered_ok.crop((20, 14, 44, 38)).tobytes()
+
+    # 3. 资源损坏：同样降级不抛异常
+    corrupt_path = tmp_path / "corrupt.png"
+    corrupt_path.write_bytes(b"not a valid png")
+    monkeypatch.setattr(sr, "_FOOTER_AVATAR_PATH", corrupt_path)
+    rendered_corrupt = _render_foot()
+    assert rendered_corrupt.crop((20, 14, 44, 38)).tobytes() != rendered_ok.crop((20, 14, 44, 38)).tobytes()
+
+    # 4. 资源恢复：立即恢复绘制头像
+    monkeypatch.setattr(sr, "_FOOTER_AVATAR_PATH", real_path)
+    rendered_recovered = _render_foot()
+    assert rendered_recovered.crop((20, 14, 44, 38)).tobytes() != solid_bg
+
+    # 5. 超长左侧文案截断，不破坏右侧周期绘制区域
+    long_text = "这是一段非常非常长的测试页脚文案" * 6
+    captured: list[str] = []
+    orig_t = sr.t
+
+    def _fake_t(key, locale, **kwargs):
+        if key == "report.card.footer_left":
+            return long_text
+        return orig_t(key, locale, **kwargs)
+
+    monkeypatch.setattr(sr, "t", _fake_t)
+    orig_truncate = sr.truncate_to_width
+
+    def _spy_truncate(text, font, max_width):
+        res = orig_truncate(text, font, max_width)
+        captured.append(res)
+        return res
+
+    monkeypatch.setattr(sr, "truncate_to_width", _spy_truncate)
+    _render_foot()
+    assert captured and captured[0].endswith("…") and len(captured[0]) < len(long_text)
+

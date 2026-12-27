@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PIL import ImageDraw
+import logging
+from pathlib import Path
+
+from PIL import Image, ImageDraw
 
 from src.i18n import t
 from src.services.report.fonts import (
@@ -14,6 +17,63 @@ from src.services.report.fonts import (
 )
 from src.services.report.themes import ReportTheme, draw_card, draw_pill, draw_section_header
 from src.services.report.types import GroupReportData
+
+logger = logging.getLogger("chimey.report.renderer")
+
+_FOOTER_AVATAR_PATH = Path(__file__).resolve().parents[2] / "assets" / "chimey_avatar.png"
+_FOOTER_AVATAR_SIZE = 24
+_FOOTER_AVATAR_GAP = 8
+_FOOTER_AVATAR_CACHE_MAX = 8
+_FOOTER_AVATAR_CACHE: dict[tuple[int, str, int], Image.Image] = {}
+_FOOTER_AVATAR_LAST_ERROR: str | None = None
+
+
+def _load_footer_avatar(size: int, border_color: str) -> Image.Image | None:
+    """加载内置圆形 Chimey 头像 PNG 并按主题描边缩放；不缓存失败结果，调用方禁止原地修改返回图像。"""
+    global _FOOTER_AVATAR_LAST_ERROR
+    if size <= 0:
+        return None
+    try:
+        mtime_ns = _FOOTER_AVATAR_PATH.stat().st_mtime_ns
+    except FileNotFoundError:
+        err_key = f"missing:{_FOOTER_AVATAR_PATH}"
+        if _FOOTER_AVATAR_LAST_ERROR != err_key:
+            logger.warning("未找到页脚头像资源 %s，降级为纯文字页脚", _FOOTER_AVATAR_PATH)
+            _FOOTER_AVATAR_LAST_ERROR = err_key
+        return None
+    except OSError as exc:
+        err_key = f"stat:{exc}"
+        if _FOOTER_AVATAR_LAST_ERROR != err_key:
+            logger.warning("无法读取页脚头像资源 %s (%s)，降级为纯文字页脚", _FOOTER_AVATAR_PATH, exc)
+            _FOOTER_AVATAR_LAST_ERROR = err_key
+        return None
+
+    cache_key = (size, border_color, mtime_ns)
+    cached = _FOOTER_AVATAR_CACHE.get(cache_key)
+    if cached is not None:
+        _FOOTER_AVATAR_LAST_ERROR = None
+        return cached
+
+    try:
+        with Image.open(_FOOTER_AVATAR_PATH) as raw:
+            base = raw.convert("RGBA")
+        w, h = base.size
+        ImageDraw.Draw(base).ellipse(
+            (1, 1, w - 2, h - 2), outline=border_color, width=max(1, round(w / size))
+        )
+        result = base.resize((size, size), Image.Resampling.LANCZOS)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        err_key = f"decode:{mtime_ns}:{exc}"
+        if _FOOTER_AVATAR_LAST_ERROR != err_key:
+            logger.warning("页脚头像资源 %s 加载失败 (%s)，降级为纯文字页脚", _FOOTER_AVATAR_PATH, exc)
+            _FOOTER_AVATAR_LAST_ERROR = err_key
+        return None
+
+    if len(_FOOTER_AVATAR_CACHE) >= _FOOTER_AVATAR_CACHE_MAX:
+        _FOOTER_AVATAR_CACHE.pop(next(iter(_FOOTER_AVATAR_CACHE)))
+    _FOOTER_AVATAR_CACHE[cache_key] = result
+    _FOOTER_AVATAR_LAST_ERROR = None
+    return result
 
 
 def draw_speakers_card(
@@ -430,12 +490,28 @@ def draw_footer(
     width: int,
     y: int,
     margin: int,
+    canvas: Image.Image | None = None,
 ) -> int:
-    """绘制底部轻量品牌注脚与周期编码。"""
+    """绘制底部轻量品牌注脚（迷你圆形头像 + 结语）与周期编码。"""
     foot_font = load_font(15, bold=False)
     left_txt = t("report.card.footer_left", data.locale)
     right_txt = t("report.card.footer_right", data.locale, period_key=data.period.period_key)
-    draw.text((margin, y + 4), left_txt, font=foot_font, fill=theme.ink_muted)
+
+    cy = y + 16
+    left_x = margin
+    if canvas is not None:
+        avatar = _load_footer_avatar(_FOOTER_AVATAR_SIZE, theme.card_border)
+        if avatar is not None:
+            canvas.paste(avatar, (margin, cy - _FOOTER_AVATAR_SIZE // 2), avatar)
+            left_x = margin + _FOOTER_AVATAR_SIZE + _FOOTER_AVATAR_GAP
+
     rw = int(round(measure_text_width(right_txt, foot_font)))
-    draw.text((width - margin - rw, y + 4), right_txt, font=foot_font, fill=theme.ink_muted)
-    return y + 34
+    max_left_w = max(0, width - margin - rw - left_x - 16)
+    left_txt = truncate_to_width(left_txt, foot_font, max_left_w)
+    try:
+        draw.text((left_x, cy), left_txt, font=foot_font, fill=theme.ink_muted, anchor="lm")
+        draw.text((width - margin - rw, cy), right_txt, font=foot_font, fill=theme.ink_muted, anchor="lm")
+    except ValueError:
+        draw.text((left_x, y + 6), left_txt, font=foot_font, fill=theme.ink_muted)
+        draw.text((width - margin - rw, y + 6), right_txt, font=foot_font, fill=theme.ink_muted)
+    return y + 36

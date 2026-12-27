@@ -183,6 +183,9 @@ def test_html_locale_templates_escape_bare_ampersands():
         "adm.llm.hub.body",
         "admin_tts.hub.title",
         "start.user.welcome",
+        "umem.dm.header",
+        "umem.dm.empty",
+        "umem.dm.confirm_clear_text",
     ):
         assert not bare_amp_re.search(en_catalog[html_key]), (
             f"Unescaped '&' in HTML template {html_key}: {en_catalog[html_key]}"
