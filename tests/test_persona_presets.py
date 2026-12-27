@@ -579,8 +579,11 @@ def _install_sqlite_async_module(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatch, tmp_path):
     from sqlalchemy import create_engine, select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.orm.exc import DetachedInstanceError
 
+    from src.bot.handlers.admin.utils import _get_chat_or_alert
     from src.db.models import Base, Chat, PersonaPreset
+    from src.db.repositories.chat import ChatRepository
 
     _install_sqlite_async_module(monkeypatch)
     db_path = tmp_path / "persona_s3_m14.db"
@@ -595,6 +598,7 @@ async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatc
     async with factory.begin() as session:
         session.add(PersonaPreset(id=1, name="猫娘", prompt="你是猫娘"))
         session.add(Chat(chat_id=-100777, title="真实群", persona_preset_id=1))
+        session.add(Chat(chat_id=-100778, title="回归群", timezone="Asia/Shanghai"))
 
     # M14: 非空 CheckConstraint 阻止空字符串及纯空格 prompt 入库
     for blank_prompt in ("", "   "):
@@ -609,6 +613,20 @@ async def test_resolve_chat_persona_unloaded_orm_and_check_constraint(monkeypatc
     state = resolve_chat_persona(chat_row)
     assert state.mode == "default"
     assert state.prompt is None
+
+    # M8: _get_chat_or_alert 返回脱离会话的 Chat，列属性可读、未预加载关系抛 DetachedInstanceError
+    cb = MagicMock(answer=AsyncMock())
+    detached_chat = await _get_chat_or_alert(cb, factory, -100778, ChatRepository())
+    assert detached_chat is not None
+    assert (detached_chat.chat_id, detached_chat.title, detached_chat.timezone) == (
+        -100778,
+        "回归群",
+        "Asia/Shanghai",
+    )
+    cb.answer.assert_not_called()
+    for rel in ("messages", "chunks"):
+        with pytest.raises(DetachedInstanceError):
+            getattr(detached_chat, rel)
     await engine.dispose()
 
 
