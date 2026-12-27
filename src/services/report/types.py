@@ -10,7 +10,7 @@ from datetime import datetime
 class ReportPeriod:
     """一次报告统计覆盖的精确时间窗口（UTC 查询边界 + 群本地展示标签）。"""
 
-    report_type: str  # daily | today | weekly | monthly
+    report_type: str  # daily | weekly | monthly
     period_key: str  # 2026-12-26 | 2026-12-27-live | 2026-W52 | 2026-11
     start_utc: datetime
     end_utc: datetime

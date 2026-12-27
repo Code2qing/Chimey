@@ -12,16 +12,9 @@ from src.db.report_models import (
 REPORT_TYPE_DAILY = "daily"
 REPORT_TYPE_WEEKLY = "weekly"
 REPORT_TYPE_MONTHLY = "monthly"
-REPORT_TYPE_TODAY = "today"
 
 SCHEDULED_REPORT_TYPES: tuple[str, ...] = (
     REPORT_TYPE_DAILY,
-    REPORT_TYPE_WEEKLY,
-    REPORT_TYPE_MONTHLY,
-)
-ALL_REPORT_TYPES: tuple[str, ...] = (
-    REPORT_TYPE_DAILY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
     REPORT_TYPE_MONTHLY,
 )

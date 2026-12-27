@@ -16,7 +16,6 @@ from src.services.report.aggregator import ReportAggregatorService
 from src.services.report.constants import (
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.delivery import send_report_card
@@ -84,9 +83,53 @@ def test_resolve_periods_across_timezones_and_year_rollover():
     assert dst_daily.period_key == "2026-03-08"
     assert (dst_daily.end_utc - dst_daily.start_utc).total_seconds() == 23 * 3600
 
-    today = resolve_report_period(REPORT_TYPE_TODAY, "UTC", now_utc=datetime(2026, 6, 1, 14, 30, tzinfo=UTC))
-    assert today.period_key == "2026-06-01-live"
-    assert today.end_utc == datetime(2026, 6, 1, 14, 30, tzinfo=UTC)
+    # current_period=True：日/周/月均取当前进行中周期（report_type 保持原值，period_key 带 -live）
+    cur_ref = datetime(2026, 12, 27, 15, 20, tzinfo=UTC)
+    cur_d = resolve_report_period(REPORT_TYPE_DAILY, "UTC", now_utc=cur_ref, current_period=True)
+    assert cur_d.report_type == REPORT_TYPE_DAILY
+    assert cur_d.period_key == "2026-12-27-live"
+    assert cur_d.start_utc == datetime(2026, 12, 27, 0, 0, tzinfo=UTC)
+    assert cur_d.end_utc == cur_ref
+    assert cur_d.prev_start_utc == datetime(2026, 12, 26, 0, 0, tzinfo=UTC)
+    assert cur_d.prev_end_utc == datetime(2026, 12, 26, 15, 20, tzinfo=UTC)
+    assert cur_d.date_range_label == "2026-12-27 00:00–15:20"
+
+    cur_w = resolve_report_period(REPORT_TYPE_WEEKLY, "UTC", now_utc=cur_ref, current_period=True)
+    assert cur_w.report_type == REPORT_TYPE_WEEKLY
+    assert cur_w.period_key == "2026-W52-live"
+    assert cur_w.start_utc == datetime(2026, 12, 21, 0, 0, tzinfo=UTC)
+    assert cur_w.end_utc == cur_ref
+    assert cur_w.prev_start_utc == datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    assert cur_w.prev_end_utc == datetime(2026, 12, 20, 15, 20, tzinfo=UTC)
+    assert cur_w.date_range_label == "2026-12-21 ~ 12-27 15:20"
+
+    # 3 月 31 日当前月报对比 2 月时，prev_end 必须截断在 3 月 1 日 00:00（不越界进入本月）
+    mar31 = datetime(2026, 3, 31, 10, 0, tzinfo=UTC)
+    cur_m = resolve_report_period(REPORT_TYPE_MONTHLY, "UTC", now_utc=mar31, current_period=True)
+    assert cur_m.report_type == REPORT_TYPE_MONTHLY
+    assert cur_m.period_key == "2026-03-live"
+    assert cur_m.bucket_count == 31
+    assert cur_m.start_utc == datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+    assert cur_m.prev_start_utc == datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
+    assert cur_m.prev_end_utc == datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+
+    # 跨年当前周报（2025-01-01 周三，周一在 2024-12-30）结束日期带年份且 key 为 2025-W01-live
+    jan1 = datetime(2025, 1, 1, 12, 0)  # 顺带验证 naive now_utc 按 UTC 处理
+    cur_w_ny = resolve_report_period(REPORT_TYPE_WEEKLY, "UTC", now_utc=jan1, current_period=True)
+    assert cur_w_ny.period_key == "2025-W01-live"
+    assert cur_w_ny.date_range_label == "2024-12-30 ~ 2025-01-01 12:00"
+
+    # America/New_York 夏令时春跳日 (2026-03-08) 当日 12:00 EDT 实际已过 11 小时，同比昨日应按真实秒数对齐
+    dst_cur = resolve_report_period(
+        REPORT_TYPE_DAILY, "America/New_York", now_utc=datetime(2026, 3, 8, 16, 0, tzinfo=UTC), current_period=True
+    )
+    assert (dst_cur.end_utc - dst_cur.start_utc) == (dst_cur.prev_end_utc - dst_cur.prev_start_utc)
+
+    # America/New_York 夏令时秋退日 (2026-11-01 23:30 EST 实际已过 24.5h)，同比昨日 24h 应钳位在当日 00:00
+    dst_fall = resolve_report_period(
+        REPORT_TYPE_DAILY, "America/New_York", now_utc=datetime(2026, 11, 2, 4, 30, tzinfo=UTC), current_period=True
+    )
+    assert dst_fall.prev_end_utc == dst_fall.start_utc
 
 
 def test_evaluate_due_scheduled_reports_midnight_window_and_triple_overlap():

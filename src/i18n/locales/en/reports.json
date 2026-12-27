@@ -1,5 +1,5 @@
 {
-  "cmd.group.report": "Generate group activity report card (daily/weekly/monthly)",
+  "cmd.group.report": "Group activity report",
 
   "adm.chat.btn.report": "📊 Reports: {status}",
   "adm.rpt.short.daily": "D",
@@ -8,7 +8,7 @@
   "adm.rpt.short.off": "Off",
   "adm.rpt.never_sent": "Never",
 
-  "adm.rpt.panel.body": "📊 <b>Zero-Cost Scheduled Report Cards</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>Schedule Timezone</b>: <code>{tz}</code> (silent delivery at 00:00 local)\n- <b>Daily</b> (00:00 daily): {daily} | Last: <code>{last_daily}</code>\n- <b>Weekly</b> (Mon 00:00): {weekly} | Last: <code>{last_weekly}</code>\n- <b>Monthly</b> (1st 00:00): {monthly} | Last: <code>{last_monthly}</code>\n- <b>Quiet Threshold</b>: skip if fewer than <code>{min_msgs}</code> member messages\n\n💡 Powered purely by local SQL + jieba + Pillow with <b>zero LLM cost</b>. Toggle schedules or preview cards in DM below:",
+  "adm.rpt.panel.body": "📊 <b>Zero-Cost Scheduled Report Cards</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>Schedule Timezone</b>: <code>{tz}</code> (silent delivery at 00:00 local)\n- <b>Daily</b> (00:00 daily): {daily} | Last: <code>{last_daily}</code>\n- <b>Weekly</b> (Mon 00:00): {weekly} | Last: <code>{last_weekly}</code>\n- <b>Monthly</b> (1st 00:00): {monthly} | Last: <code>{last_monthly}</code>\n- <b>Quiet Threshold</b>: skip if fewer than <code>{min_msgs}</code> member messages\n\n💡 Powered purely by local SQL + jieba + Pillow with <b>zero LLM cost</b>. Toggle schedules or preview in DM below (previews show current period; scheduled sends cover the previous completed period):",
 
   "adm.rpt.btn.daily_on": "📅 Daily: 🟢On",
   "adm.rpt.btn.daily_off": "📅 Daily: 🔴Off",
@@ -29,22 +29,24 @@
   "adm.rpt.toast.preview_sending": "Rendering report card to your DM…",
 
   "report.name.daily": "Daily Report",
-  "report.name.today": "Today Live Digest",
   "report.name.weekly": "Weekly Report",
   "report.name.monthly": "Monthly Report",
+  "report.btn.daily": "📅 Daily",
+  "report.btn.weekly": "📆 Weekly",
+  "report.btn.monthly": "🗓 Monthly",
 
-  "report.cmd.usage": "📊 <b>Group Report Card Usage</b>\n- <code>/report</code> or <code>/report daily</code>: Yesterday's daily report\n- <code>/report today</code>: Today's live snapshot\n- <code>/report weekly</code>: Last week's report\n- <code>/report monthly</code>: Last month's report",
-  "report.cmd.cooldown": "⏳ A report card was just generated. Please retry in {seconds}s.",
+  "report.cmd.pick": "📊 Choose a report period (current period so far):",
+  "report.cmd.cooldown": "⏳ This period's report was just generated. Please retry in {seconds}s.",
   "report.cmd.empty": "📭 No member messages recorded for <b>{report_name}</b> (<code>{date_range}</code>).",
 
   "report.card.badge.daily": "DAILY DIGEST",
-  "report.card.badge.today": "TODAY LIVE",
   "report.card.badge.weekly": "WEEKLY DIGEST",
   "report.card.badge.monthly": "MONTHLY DIGEST",
   "report.card.delta_new": "NEW",
 
   "report.card.kpi_messages": "MESSAGES",
   "report.card.kpi_prev": "Prev {count} msgs",
+  "report.card.kpi_prev_live": "Prev same span {count}",
   "report.card.kpi_members": "ACTIVE MEMBERS",
   "report.card.kpi_avg_user": "Avg {avg} / user",
   "report.card.kpi_peak": "PEAK TIME",

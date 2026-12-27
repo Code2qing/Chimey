@@ -9,7 +9,6 @@ from PIL import ImageDraw
 from src.services.report.constants import (
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.fonts import FontType, load_font, measure_text_width
@@ -116,7 +115,6 @@ THEME_MONTHLY = ReportTheme(
 
 _THEME_BY_TYPE: dict[str, ReportTheme] = {
     REPORT_TYPE_DAILY: THEME_DAILY,
-    REPORT_TYPE_TODAY: THEME_DAILY,
     REPORT_TYPE_WEEKLY: THEME_WEEKLY,
     REPORT_TYPE_MONTHLY: THEME_MONTHLY,
 }

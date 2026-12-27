@@ -262,10 +262,12 @@ async def cb_admin_report_preview(
     await _safe_callback_answer(callback, t("adm.rpt.toast.preview_sending", locale))
     dm_chat_id = callback.message.chat.id if callback.message else callback.from_user.id
 
+    # 手动预览统一统计当前进行中周期（零点定时 ReportWorker 仍结算上一完整周期）
     data = await aggregator.build_report(
         session_factory,
         chat_id=chat_id,
         report_type=report_type,
+        current_period=True,
     )
     if data is None or data.total_messages == 0:
         await _send_panel_message(

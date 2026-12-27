@@ -379,6 +379,7 @@ class ReportAggregatorService:
         chat_id: int,
         report_type: str,
         now_utc: datetime | None = None,
+        current_period: bool = False,
         period_override: ReportPeriod | None = None,
         locale_override: str | None = None,
     ) -> GroupReportData | None:
@@ -395,7 +396,7 @@ class ReportAggregatorService:
                 raw_lang if isinstance(raw_lang, str) else None
             )
             period = period_override or resolve_report_period(
-                report_type, safe_tz, now_utc=now_utc
+                report_type, safe_tz, now_utc=now_utc, current_period=current_period
             )
             snapshot = await self.fetch_raw_snapshot_in_session(
                 session,

@@ -1,17 +1,19 @@
-"""群聊内 /report 命令：零成本即时生成并发送群聊日报 / 今日简报 / 周报 / 月报卡片。"""
+"""群聊内 /report 命令：零成本即时生成并发送群聊日报 / 周报 / 月报卡片。"""
 
 from __future__ import annotations
 
+import logging
 import re
 
 import redis.asyncio as aioredis
-from aiogram import Bot, Router
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Filter
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
-from src.bot.utils.sender import safe_send_message
+from src.bot.utils.sender import html_to_plain_text, safe_send_message
 from src.db.redis import get_redis_client
 from src.db.repositories import ChatRepository
 from src.db.repositories import chat_repo as default_chat_repo
@@ -22,53 +24,42 @@ from src.services.report.constants import (
     REPORT_CMD_COOLDOWN_SECONDS,
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
+    SCHEDULED_REPORT_TYPES,
 )
 from src.services.report.delivery import send_report_card
 
+logger = logging.getLogger("chimey.report.handler")
 report_router = Router(name="report_router")
 
-_REPORT_CMD_RE = re.compile(r"^/report(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?$", re.IGNORECASE)
-
-_ARG_ALIAS_MAP: dict[str, str] = {
-    "": REPORT_TYPE_DAILY,
-    "daily": REPORT_TYPE_DAILY,
-    "day": REPORT_TYPE_DAILY,
-    "d": REPORT_TYPE_DAILY,
-    "yesterday": REPORT_TYPE_DAILY,
-    "日": REPORT_TYPE_DAILY,
-    "日报": REPORT_TYPE_DAILY,
-    "昨日": REPORT_TYPE_DAILY,
-    "昨天": REPORT_TYPE_DAILY,
-    "today": REPORT_TYPE_TODAY,
-    "live": REPORT_TYPE_TODAY,
-    "今": REPORT_TYPE_TODAY,
-    "今日": REPORT_TYPE_TODAY,
-    "今天": REPORT_TYPE_TODAY,
-    "weekly": REPORT_TYPE_WEEKLY,
-    "week": REPORT_TYPE_WEEKLY,
-    "w": REPORT_TYPE_WEEKLY,
-    "周": REPORT_TYPE_WEEKLY,
-    "周报": REPORT_TYPE_WEEKLY,
-    "上周": REPORT_TYPE_WEEKLY,
-    "monthly": REPORT_TYPE_MONTHLY,
-    "month": REPORT_TYPE_MONTHLY,
-    "m": REPORT_TYPE_MONTHLY,
-    "月": REPORT_TYPE_MONTHLY,
-    "月报": REPORT_TYPE_MONTHLY,
-    "上月": REPORT_TYPE_MONTHLY,
-}
+_REPORT_CMD_RE = re.compile(r"^/report(?:@([A-Za-z0-9_]+))?(?:\s|$)", re.IGNORECASE)
+_REPORT_GEN_CB_PREFIX = "rpt:gen:"
 
 
-def parse_report_type_arg(raw_arg: str) -> str | None:
-    """将 /report 后置中英文参数归一化为报告类型；非法参数返回 None。"""
-    token = (raw_arg or "").strip().lower().split()[0] if (raw_arg or "").strip() else ""
-    return _ARG_ALIAS_MAP.get(token)
+def build_report_picker_keyboard(locale: str | None = None) -> InlineKeyboardMarkup:
+    """构建 /report 周期选择内联按钮（日报 / 周报 / 月报，点击生成当前周期卡片）。"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("report.btn.daily", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_DAILY}",
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.weekly", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_WEEKLY}",
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.monthly", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_MONTHLY}",
+                ),
+            ]
+        ]
+    )
 
 
 class ReportCommandFilter(Filter):
-    """匹配已激活群组中的 /report 命令（裸命令由负责 Bot 独占响应）。"""
+    """匹配已激活群组中的 /report 命令（裸命令由负责 Bot 独占响应，显式 @bot 由目标 Bot 响应）。"""
 
     async def __call__(
         self,
@@ -105,12 +96,40 @@ class ReportCommandFilter(Filter):
         return assigned == bot.id
 
 
-async def _acquire_cmd_cooldown(r: aioredis.Redis, chat_id: int) -> bool:
-    key = f"tg:report:cmd_cd:{chat_id}"
+def _cooldown_key(chat_id: int, report_type: str) -> str:
+    return f"tg:report:cmd_cd:{chat_id}:{report_type}"
+
+
+async def _acquire_cmd_cooldown(r: aioredis.Redis, chat_id: int, report_type: str) -> bool:
     try:
-        return bool(await r.set(key, "1", ex=REPORT_CMD_COOLDOWN_SECONDS, nx=True))
+        return bool(
+            await r.set(_cooldown_key(chat_id, report_type), "1", ex=REPORT_CMD_COOLDOWN_SECONDS, nx=True)
+        )
     except Exception:
         return True
+
+
+async def _release_cmd_cooldown(r: aioredis.Redis, chat_id: int, report_type: str) -> None:
+    try:
+        await r.delete(_cooldown_key(chat_id, report_type))
+    except Exception:
+        pass
+
+
+async def _safe_callback_answer(
+    callback: CallbackQuery, text: str | None = None, *, show_alert: bool = False
+) -> None:
+    try:
+        await callback.answer(text, show_alert=show_alert)
+    except TelegramBadRequest:
+        pass
+
+
+async def _delete_picker_quietly(bot: Bot, chat_id: int, message_id: int) -> None:
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception as exc:
+        logger.debug("跳过删除 /report 选择菜单 (chat=%s, msg=%s): %s", chat_id, message_id, exc)
 
 
 @report_router.message(ReportCommandFilter())
@@ -118,11 +137,9 @@ async def cmd_group_report(
     message: Message,
     bot: Bot,
     session_factory: SessionFactory,
-    redis_client: aioredis.Redis | None = None,
     chat_repo: ChatRepository = default_chat_repo,
-    aggregator: ReportAggregatorService = report_aggregator,
 ) -> None:
-    """群内执行 /report [daily|today|weekly|monthly] 即时发送零成本报告卡片。"""
+    """群内执行 /report 时直接回复三个周期按钮供用户选择；菜单本身不加冷却以免阻塞选周期。"""
     async with session_factory() as session:
         chat = await chat_repo.get_chat(session, message.chat.id)
     raw_lang = getattr(chat, "language", None) if chat else None
@@ -130,59 +147,98 @@ async def cmd_group_report(
         raw_lang if isinstance(raw_lang, str) else None,
         client_language_code=extract_telegram_language_code(message),
     )
+    await safe_send_message(
+        bot,
+        message.chat.id,
+        t("report.cmd.pick", locale),
+        reply_to_message_id=message.message_id,
+        parse_mode=None,
+        reply_markup=build_report_picker_keyboard(locale),
+    )
 
-    match = _REPORT_CMD_RE.match((message.text or "").strip())
-    raw_arg = (match.group(2) or "").strip() if match else ""
-    report_type = parse_report_type_arg(raw_arg)
-    if report_type is None:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t("report.cmd.usage", locale),
-            reply_to_message_id=message.message_id,
-            parse_mode="HTML",
-            is_html=True,
-        )
+
+@report_router.callback_query(
+    F.data.startswith(_REPORT_GEN_CB_PREFIX),
+    F.message.chat.type.in_({"group", "supergroup"}),
+)
+async def cb_group_report_pick(
+    callback: CallbackQuery,
+    bot: Bot,
+    session_factory: SessionFactory,
+    redis_client: aioredis.Redis | None = None,
+    chat_repo: ChatRepository = default_chat_repo,
+    aggregator: ReportAggregatorService = report_aggregator,
+) -> None:
+    """点击 /report 选择菜单按钮，按群+周期冷却生成并发送当前周期卡片，完成后清理临时菜单消息。"""
+    if not callback.from_user or callback.from_user.is_bot or not callback.message:
+        await _safe_callback_answer(callback)
+        return
+
+    chat_id = callback.message.chat.id
+    parts = (callback.data or "").split(":")
+    report_type = parts[2] if len(parts) == 3 else ""
+    if report_type not in SCHEDULED_REPORT_TYPES:
+        await _safe_callback_answer(callback)
         return
 
     r = redis_client or get_redis_client()
-    if not await _acquire_cmd_cooldown(r, message.chat.id):
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t("report.cmd.cooldown", locale, seconds=REPORT_CMD_COOLDOWN_SECONDS),
-            reply_to_message_id=message.message_id,
-            parse_mode=None,
-        )
+    # Telegram 仅将回调投递给发出菜单的 Bot，故与 persona 面板一致，不再额外拦截非主责 Bot（兼容 /report@bot_a）
+    if not await is_chat_active(r, chat_id, session_factory=session_factory):
+        await _safe_callback_answer(callback)
         return
 
-    data = await aggregator.build_report(
-        session_factory,
-        chat_id=message.chat.id,
-        report_type=report_type,
-        locale_override=locale,
+    async with session_factory() as session:
+        chat = await chat_repo.get_chat(session, chat_id)
+    raw_lang = getattr(chat, "language", None) if chat else None
+    locale = resolve_chat_locale(
+        raw_lang if isinstance(raw_lang, str) else None,
+        client_language_code=extract_telegram_language_code(callback),
     )
-    if data is None or data.total_messages == 0:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t(
-                "report.cmd.empty",
-                locale,
-                report_name=t(f"report.name.{report_type}", locale),
-                date_range=data.period.date_range_label if data else "-",
-            ),
-            reply_to_message_id=message.message_id,
-            parse_mode="HTML",
-            is_html=True,
+
+    if not await _acquire_cmd_cooldown(r, chat_id, report_type):
+        await _safe_callback_answer(
+            callback,
+            t("report.cmd.cooldown", locale, seconds=REPORT_CMD_COOLDOWN_SECONDS),
+            show_alert=True,
         )
         return
 
+    # 聚合后应答以便空周期直接弹窗提示；异常时务必释放冷却并结束 spinner
+    try:
+        data = await aggregator.build_report(
+            session_factory,
+            chat_id=chat_id,
+            report_type=report_type,
+            current_period=True,
+            locale_override=locale,
+        )
+    except Exception:
+        await _release_cmd_cooldown(r, chat_id, report_type)
+        await _safe_callback_answer(callback)
+        raise
+
+    if data is None or data.total_messages == 0:
+        await _release_cmd_cooldown(r, chat_id, report_type)
+        empty_html = t(
+            "report.cmd.empty",
+            locale,
+            report_name=t(f"report.name.{report_type}", locale),
+            date_range=data.period.date_range_label if data else "-",
+        )
+        await _safe_callback_answer(
+            callback,
+            html_to_plain_text(empty_html)[:200],
+            show_alert=True,
+        )
+        return
+
+    await _safe_callback_answer(callback)
+    # 若发送失败则保留 30s 冷却防重试风暴，并保留菜单方便稍后重试
     await send_report_card(
         bot,
-        message.chat.id,
+        chat_id,
         data,
-        chat_username=getattr(message.chat, "username", None),
-        reply_to_message_id=message.message_id,
+        chat_username=getattr(callback.message.chat, "username", None),
         disable_notification=False,
     )
+    await _delete_picker_quietly(bot, chat_id, callback.message.message_id)
