@@ -144,4 +144,5 @@ class LLMCompletionRequest:
     temperature: float | None = None
     max_tokens: int | None = None
     timeout: float = DEFAULT_LLM_TIMEOUT
+    max_retries: int | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)

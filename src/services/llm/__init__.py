@@ -4,8 +4,12 @@ from src.services.llm.base import BaseLLMProtocol, build_http_timeout
 from src.services.llm.errors import (
     LLMAuthError,
     LLMError,
+    LLMNetworkError,
     LLMRateLimitError,
     LLMRequestError,
+    LLMResponseError,
+    LLMServerError,
+    LLMTimeoutError,
 )
 from src.services.llm.factory import (
     close_llm_http_clients,
@@ -14,6 +18,15 @@ from src.services.llm.factory import (
     llm_complete,
     llm_list_models,
     llm_test_connection,
+)
+from src.services.llm.retry import (
+    DEFAULT_LIST_MODELS_MAX_RETRIES,
+    DEFAULT_LLM_MAX_RETRIES,
+    DEFAULT_SCORER_MAX_RETRIES,
+    DEFAULT_TEST_CONNECTION_MAX_RETRIES,
+    NO_RETRY_POLICY,
+    LLMRetryPolicy,
+    build_retry_policy,
 )
 from src.services.llm.types import (
     DEFAULT_LLM_CONNECT_TIMEOUT,
@@ -34,10 +47,15 @@ from src.services.llm.types import (
 )
 
 __all__ = [
+    "DEFAULT_LIST_MODELS_MAX_RETRIES",
     "DEFAULT_LLM_CONNECT_TIMEOUT",
+    "DEFAULT_LLM_MAX_RETRIES",
     "DEFAULT_LLM_PROTOCOL",
     "DEFAULT_LLM_TIMEOUT",
+    "DEFAULT_SCORER_MAX_RETRIES",
+    "DEFAULT_TEST_CONNECTION_MAX_RETRIES",
     "LLM_PROTOCOL_LABELS",
+    "NO_RETRY_POLICY",
     "SUPPORTED_LLM_PROTOCOLS",
     "BaseLLMProtocol",
     "LLMAuthError",
@@ -45,14 +63,20 @@ __all__ = [
     "LLMCompletionRequest",
     "LLMError",
     "LLMMessage",
+    "LLMNetworkError",
     "LLMRateLimitError",
     "LLMRequestError",
     "LLMResponse",
+    "LLMResponseError",
+    "LLMRetryPolicy",
+    "LLMServerError",
+    "LLMTimeoutError",
     "LLMToolCall",
     "LLMUsage",
     "RemoteModelInfo",
     "ToolCallFunction",
     "build_http_timeout",
+    "build_retry_policy",
     "close_llm_http_clients",
     "get_llm_protocol",
     "get_llm_protocol_label",

@@ -210,6 +210,7 @@ def test_build_scorer_messages_target_section_and_track_fallback():
     global_config_store.override_for_test(llm_timeout=210.0)
     scorer_req = _build_scorer_request(_scorer_cfg(), msgs_with_target)
     assert scorer_req.timeout == 210.0
+    assert scorer_req.max_retries == 2
 
 
 def test_parse_scorer_decision_rejects_bool_and_strips_whitespace():

@@ -99,40 +99,30 @@ class VisionService:
         vision_config: ResolvedVisionConfig,
         user_query: str | None = None,
     ) -> VisionResult:
-        """调用独立视觉模型获取图片描述，支持 1 次失败重试，并随结果返回用量明细。"""
+        """调用独立视觉模型获取图片描述（瞬时重试统一交由 llm_complete 处理），并随结果返回用量明细。"""
         messages = _build_vision_messages(image_data_url, user_query)
         req = _build_vision_request(vision_config, messages)
         target_model = req.model
 
-        last_error = None
-        for attempt in range(2):
-            try:
-                response = await llm_complete(req)
-                usage = build_call_usage(
-                    response,
-                    vision_config.pricing,
-                    model_fallback=target_model,
-                    scene="agent_chat",
-                )
-                content = response.choices[0].message.content or ""
-                return VisionResult(
-                    content_block=format_image_content_block(content),
-                    usage=usage,
-                )
-            except Exception as exc:
-                last_error = exc
-                if attempt == 0:
-                    logger.warning(
-                        "独立视觉模型第1次调用失败，准备重试 (model=%s): %s",
-                        target_model,
-                        exc,
-                    )
-
-        logger.warning("独立视觉模型重试后仍解析失败 (model=%s): %s", target_model, last_error)
-        return VisionResult(
-            content_block=format_image_content_block("[Notice: Vision model analysis is temporarily unavailable]"),
-            usage=None,
-        )
+        try:
+            response = await llm_complete(req)
+            usage = build_call_usage(
+                response,
+                vision_config.pricing,
+                model_fallback=target_model,
+                scene="agent_chat",
+            )
+            content = response.choices[0].message.content or ""
+            return VisionResult(
+                content_block=format_image_content_block(content),
+                usage=usage,
+            )
+        except Exception as exc:
+            logger.warning("独立视觉模型解析失败 (model=%s): %s", target_model, exc)
+            return VisionResult(
+                content_block=format_image_content_block("[Notice: Vision model analysis is temporarily unavailable]"),
+                usage=None,
+            )
 
 
 vision_service = VisionService()

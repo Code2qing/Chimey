@@ -11,8 +11,15 @@ from src.services.llm.base import (
     build_http_timeout,
     extract_text_from_content,
     parse_data_url,
+    parse_llm_json_object,
 )
-from src.services.llm.errors import LLMRequestError, raise_for_llm_status
+from src.services.llm.errors import (
+    HTTPX_REQUEST_ERRORS,
+    LLMResponseError,
+    map_httpx_error,
+    raise_for_llm_status,
+)
+from src.services.llm.retry import LLMRetryPolicy, execute_with_llm_retry
 from src.services.llm.types import (
     LLMChoice,
     LLMCompletionRequest,
@@ -210,7 +217,11 @@ def _build_payload(req: LLMCompletionRequest) -> dict[str, Any]:
 def _parse_response(data: dict[str, Any], fallback_model: str) -> LLMResponse:
     candidates = data.get("candidates")
     if not isinstance(candidates, list) or not candidates:
-        raise LLMRequestError("Gemini 接口响应缺少有效的 candidates 字段")
+        raise LLMResponseError(
+            "Gemini 接口响应缺少有效的 candidates 字段",
+            status_code=200,
+            retryable=False,
+        )
     first = candidates[0] if isinstance(candidates[0], dict) else {}
     parts = (first.get("content") or {}).get("parts") or []
     text_parts: list[str] = []
@@ -268,27 +279,35 @@ class GeminiProtocol(BaseLLMProtocol):
     protocol_name = "gemini"
 
     async def complete(
-        self, client: httpx.AsyncClient, request: LLMCompletionRequest
+        self,
+        client: httpx.AsyncClient,
+        request: LLMCompletionRequest,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> LLMResponse:
         base = _normalize_gemini_base(request.api_base)
         model_id = _strip_model_prefix(request.model)
         endpoint = f"{base}/models/{model_id}:generateContent"
         headers = _build_headers(request.api_key, request.extra_headers)
         payload = _build_payload(request)
-        try:
-            resp = await client.post(
-                endpoint, json=payload, headers=headers, timeout=build_http_timeout(request.timeout)
-            )
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"Gemini 接口网络异常: {exc}") from exc
-        raise_for_llm_status(resp, "Gemini 接口")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"Gemini 接口返回非 JSON 响应: {exc}") from exc
-        if not isinstance(data, dict):
-            raise LLMRequestError("Gemini 接口响应格式异常")
-        return _parse_response(data, model_id)
+        req_timeout = build_http_timeout(request.timeout)
+
+        async def _attempt() -> LLMResponse:
+            try:
+                resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
+            except HTTPX_REQUEST_ERRORS as exc:
+                raise map_httpx_error(exc, "Gemini 接口") from exc
+            raise_for_llm_status(resp, "Gemini 接口")
+            data = parse_llm_json_object(resp, "Gemini 接口", result_keys=("candidates",))
+            return _parse_response(data, model_id)
+
+        return await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            model=model_id,
+            operation_name="complete",
+        )
 
     async def list_models(
         self,
@@ -296,24 +315,33 @@ class GeminiProtocol(BaseLLMProtocol):
         api_base: str,
         api_key: str,
         timeout: float = 15.0,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> list[RemoteModelInfo]:
         endpoint = f"{_normalize_gemini_base(api_base)}/models"
         headers = _build_headers(api_key)
-        try:
-            resp = await client.get(
-                endpoint,
-                params={"pageSize": 1000},
-                headers=headers,
-                timeout=build_http_timeout(timeout),
-            )
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"Gemini 拉取模型列表异常: {exc}") from exc
-        raise_for_llm_status(resp, "Gemini 模型列表")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"Gemini 模型列表返回非 JSON 响应: {exc}") from exc
-        raw_list = data.get("models", []) if isinstance(data, dict) else []
+        req_timeout = build_http_timeout(timeout)
+
+        async def _attempt() -> dict[str, Any]:
+            try:
+                resp = await client.get(
+                    endpoint,
+                    params={"pageSize": 1000},
+                    headers=headers,
+                    timeout=req_timeout,
+                )
+            except HTTPX_REQUEST_ERRORS as exc:
+                raise map_httpx_error(exc, "Gemini 拉取模型列表") from exc
+            raise_for_llm_status(resp, "Gemini 模型列表")
+            return parse_llm_json_object(resp, "Gemini 模型列表", result_keys=("models",))
+
+        data = await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            operation_name="list_models",
+        )
+        raw_list = data.get("models", [])
         models: list[RemoteModelInfo] = []
         for item in raw_list:
             if not isinstance(item, dict):

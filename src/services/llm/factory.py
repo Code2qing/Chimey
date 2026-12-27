@@ -8,6 +8,7 @@ from src.services.llm.anthropic import AnthropicProtocol
 from src.services.llm.base import BaseLLMProtocol, build_http_timeout
 from src.services.llm.gemini import GeminiProtocol
 from src.services.llm.openai_compat import OpenAICompatProtocol
+from src.services.llm.retry import DEFAULT_LIST_MODELS_MAX_RETRIES, build_retry_policy
 from src.services.llm.types import (
     DEFAULT_LLM_TIMEOUT,
     LLMCompletionRequest,
@@ -66,10 +67,11 @@ async def close_llm_http_clients() -> None:
 
 
 async def llm_complete(request: LLMCompletionRequest) -> LLMResponse:
-    """统一入口：按 request.protocol 路由并执行一次对话补全。"""
+    """统一入口：按 request.protocol 路由并执行带重试策略的对话补全。"""
     adapter = get_llm_protocol(request.protocol)
     client = get_shared_http_client()
-    return await adapter.complete(client, request)
+    policy = build_retry_policy(request.max_retries)
+    return await adapter.complete(client, request, retry_policy=policy)
 
 
 async def llm_list_models(
@@ -77,11 +79,16 @@ async def llm_list_models(
     api_base: str,
     api_key: str,
     timeout: float = 15.0,
+    *,
+    max_retries: int = DEFAULT_LIST_MODELS_MAX_RETRIES,
 ) -> list[RemoteModelInfo]:
-    """统一入口：拉取指定供应商的远端可用模型列表。"""
+    """统一入口：拉取指定供应商的远端可用模型列表（默认最多重试 1 次）。"""
     adapter = get_llm_protocol(protocol)
     client = get_shared_http_client()
-    return await adapter.list_models(client, api_base=api_base, api_key=api_key, timeout=timeout)
+    policy = build_retry_policy(max_retries)
+    return await adapter.list_models(
+        client, api_base=api_base, api_key=api_key, timeout=timeout, retry_policy=policy
+    )
 
 
 async def llm_test_connection(
