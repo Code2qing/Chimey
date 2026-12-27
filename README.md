@@ -231,7 +231,7 @@ uv run python -m src.main
 | **Switch Group Persona** | `/persona` | Anyone can view; group owners and admins with "Change Group Info" can switch presets. |
 | **Personal Memory & Privacy** | `/memory`<br>or *"Remember I prefer dark roast"* / *"Forget that"* | `/memory` opens a private DM panel (via deep link from groups) to browse, delete, clear, or toggle personal memory & auto-capture per group; explicit save/delete also works naturally in chat. |
 | **Group Shared Knowledge** | `/groupmemory` (list / `add` / `del`) | Anyone can list group facts; group owners, admins with "Change Group Info", and Super Admins can add/delete up to 5 facts per group (300 chars max, normalized dedup). |
-| **Zero-Cost Report Cards** | `/report` (`daily` / `weekly` / `monthly`) | Generates a mobile-portrait Bento analytics card locally (KPI deltas, activity bar chart, Top 5 speakers, hot keywords, community badges & hottest-thread deep link) with a 30s per-group cooldown. |
+| **Zero-Cost Report Cards** | `/report` | Shows Daily / Weekly / Monthly buttons to generate the current-period mobile-portrait Bento analytics card locally (KPI deltas, activity bar chart, Top 5 speakers, hot keywords, community badges & hottest-thread deep link) with a 30s per-group-per-period cooldown. |
 | **Anti-Spam & Silence** | Empty `@bot` / `/ask`<br>Reply *"shut up / be quiet / 闭嘴"* | Empty pings short-circuit at 0 tokens (30s cooldown); negative feedback pauses proactive replies for 4h (auto-disables after 3 strikes in 7 days). |
 
 ### 2. Super Admin DM Commands

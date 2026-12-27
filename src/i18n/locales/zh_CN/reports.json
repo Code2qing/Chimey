@@ -35,8 +35,8 @@
   "report.btn.weekly": "📆 周报",
   "report.btn.monthly": "🗓 月报",
 
-  "report.cmd.usage": "📊 <b>群聊报告用法</b>\n- <code>/report</code> 或 <code>/report daily</code>：本日日报\n- <code>/report weekly</code>：本周周报\n- <code>/report monthly</code>：本月月报",
-  "report.cmd.cooldown": "⏳ 报告卡片刚刚生成过，请 {seconds} 秒后再试。",
+  "report.cmd.pick": "📊 请选择要生成的当前周期报告：",
+  "report.cmd.cooldown": "⏳ 该周期报告刚刚生成过，请 {seconds} 秒后再试。",
   "report.cmd.empty": "📭 <b>{report_name}</b>（<code>{date_range}</code>）期间暂无群友发言记录。",
 
   "report.card.badge.daily": "群聊日报",

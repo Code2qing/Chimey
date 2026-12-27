@@ -8,7 +8,7 @@ import redis.asyncio as aioredis
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Filter
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from src.bot.manager import bot_manager
 from src.bot.utils.chat_status import get_or_elect_chat_bot, is_chat_active
@@ -26,24 +26,34 @@ from src.services.report.constants import (
     REPORT_TYPE_WEEKLY,
     SCHEDULED_REPORT_TYPES,
 )
-from src.services.report.delivery import build_report_switcher_keyboard, send_report_card
+from src.services.report.delivery import send_report_card
 
 report_router = Router(name="report_router")
 
-_REPORT_CMD_RE = re.compile(r"^/report(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?$", re.IGNORECASE)
-
-_ARG_ALIAS_MAP: dict[str, str] = {
-    "": REPORT_TYPE_DAILY,
-    "daily": REPORT_TYPE_DAILY,
-    "weekly": REPORT_TYPE_WEEKLY,
-    "monthly": REPORT_TYPE_MONTHLY,
-}
+_REPORT_CMD_RE = re.compile(r"^/report(?:@([A-Za-z0-9_]+))?(?:\s|$)", re.IGNORECASE)
+_REPORT_GEN_CB_PREFIX = "rpt:gen:"
 
 
-def parse_report_type_arg(raw_arg: str) -> str | None:
-    """将 /report 后置参数归一化为报告类型（仅支持无参数 / daily / weekly / monthly，拒绝多余参数）。"""
-    token = (raw_arg or "").strip().lower()
-    return _ARG_ALIAS_MAP.get(token)
+def build_report_picker_keyboard(locale: str | None = None) -> InlineKeyboardMarkup:
+    """构建 /report 周期选择内联按钮（日报 / 周报 / 月报，点击生成当前周期卡片）。"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("report.btn.daily", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_DAILY}",
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.weekly", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_WEEKLY}",
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.monthly", locale),
+                    callback_data=f"{_REPORT_GEN_CB_PREFIX}{REPORT_TYPE_MONTHLY}",
+                ),
+            ]
+        ]
+    )
 
 
 class ReportCommandFilter(Filter):
@@ -84,17 +94,22 @@ class ReportCommandFilter(Filter):
         return assigned == bot.id
 
 
-async def _acquire_cmd_cooldown(r: aioredis.Redis, chat_id: int) -> bool:
-    key = f"tg:report:cmd_cd:{chat_id}"
+def _cooldown_key(chat_id: int, report_type: str) -> str:
+    return f"tg:report:cmd_cd:{chat_id}:{report_type}"
+
+
+async def _acquire_cmd_cooldown(r: aioredis.Redis, chat_id: int, report_type: str) -> bool:
     try:
-        return bool(await r.set(key, "1", ex=REPORT_CMD_COOLDOWN_SECONDS, nx=True))
+        return bool(
+            await r.set(_cooldown_key(chat_id, report_type), "1", ex=REPORT_CMD_COOLDOWN_SECONDS, nx=True)
+        )
     except Exception:
         return True
 
 
-async def _release_cmd_cooldown(r: aioredis.Redis, chat_id: int) -> None:
+async def _release_cmd_cooldown(r: aioredis.Redis, chat_id: int, report_type: str) -> None:
     try:
-        await r.delete(f"tg:report:cmd_cd:{chat_id}")
+        await r.delete(_cooldown_key(chat_id, report_type))
     except Exception:
         pass
 
@@ -108,16 +123,21 @@ async def _safe_callback_answer(
         pass
 
 
+async def _delete_picker_quietly(bot: Bot, chat_id: int, message_id: int) -> None:
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
+
+
 @report_router.message(ReportCommandFilter())
 async def cmd_group_report(
     message: Message,
     bot: Bot,
     session_factory: SessionFactory,
-    redis_client: aioredis.Redis | None = None,
     chat_repo: ChatRepository = default_chat_repo,
-    aggregator: ReportAggregatorService = report_aggregator,
 ) -> None:
-    """群内执行 /report [daily|weekly|monthly] 即时发送当前周期报告卡片。"""
+    """群内执行 /report 时直接回复三个周期按钮供用户选择，不预生成也不占冷却。"""
     async with session_factory() as session:
         chat = await chat_repo.get_chat(session, message.chat.id)
     raw_lang = getattr(chat, "language", None) if chat else None
@@ -125,78 +145,18 @@ async def cmd_group_report(
         raw_lang if isinstance(raw_lang, str) else None,
         client_language_code=extract_telegram_language_code(message),
     )
-
-    match = _REPORT_CMD_RE.match((message.text or "").strip())
-    raw_arg = (match.group(2) or "").strip() if match else ""
-    report_type = parse_report_type_arg(raw_arg)
-    if report_type is None:
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t("report.cmd.usage", locale),
-            reply_to_message_id=message.message_id,
-            parse_mode="HTML",
-            is_html=True,
-            reply_markup=build_report_switcher_keyboard(locale),
-        )
-        return
-
-    r = redis_client or get_redis_client()
-    if not await _acquire_cmd_cooldown(r, message.chat.id):
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t("report.cmd.cooldown", locale, seconds=REPORT_CMD_COOLDOWN_SECONDS),
-            reply_to_message_id=message.message_id,
-            parse_mode=None,
-        )
-        return
-
-    try:
-        data = await aggregator.build_report(
-            session_factory,
-            chat_id=message.chat.id,
-            report_type=report_type,
-            current_period=True,
-            locale_override=locale,
-        )
-    except Exception:
-        await _release_cmd_cooldown(r, message.chat.id)
-        raise
-
-    switcher_kb = build_report_switcher_keyboard(locale)
-    if data is None or data.total_messages == 0:
-        # 空周期不锁群 30s，方便群友立即改点周报/月报按钮
-        await _release_cmd_cooldown(r, message.chat.id)
-        await safe_send_message(
-            bot,
-            message.chat.id,
-            t(
-                "report.cmd.empty",
-                locale,
-                report_name=t(f"report.name.{report_type}", locale),
-                date_range=data.period.date_range_label if data else "-",
-            ),
-            reply_to_message_id=message.message_id,
-            parse_mode="HTML",
-            is_html=True,
-            reply_markup=switcher_kb,
-        )
-        return
-
-    await send_report_card(
+    await safe_send_message(
         bot,
         message.chat.id,
-        data,
-        chat_username=getattr(message.chat, "username", None),
+        t("report.cmd.pick", locale),
         reply_to_message_id=message.message_id,
-        disable_notification=False,
-        reply_markup=switcher_kb,
+        parse_mode=None,
+        reply_markup=build_report_picker_keyboard(locale),
     )
 
 
 @report_router.callback_query(
-    F.data.startswith("rpt:gen:"),
+    F.data.startswith(_REPORT_GEN_CB_PREFIX),
     F.message.chat.type.in_({"group", "supergroup"}),
 )
 async def cb_group_report_switch(
@@ -207,7 +167,7 @@ async def cb_group_report_switch(
     chat_repo: ChatRepository = default_chat_repo,
     aggregator: ReportAggregatorService = report_aggregator,
 ) -> None:
-    """点击群聊报告卡片下方按钮，新发对应周期的当前实时报告卡片。"""
+    """点击 /report 选择菜单按钮，按群+周期冷却生成并发送当前周期卡片，完成后清理临时菜单消息。"""
     if not callback.from_user or callback.from_user.is_bot or not callback.message:
         await _safe_callback_answer(callback)
         return
@@ -246,7 +206,7 @@ async def cb_group_report_switch(
         client_language_code=extract_telegram_language_code(callback),
     )
 
-    if not await _acquire_cmd_cooldown(r, chat_id):
+    if not await _acquire_cmd_cooldown(r, chat_id, report_type):
         await _safe_callback_answer(
             callback,
             t("report.cmd.cooldown", locale, seconds=REPORT_CMD_COOLDOWN_SECONDS),
@@ -264,12 +224,12 @@ async def cb_group_report_switch(
             locale_override=locale,
         )
     except Exception:
-        await _release_cmd_cooldown(r, chat_id)
+        await _release_cmd_cooldown(r, chat_id, report_type)
         await _safe_callback_answer(callback)
         raise
 
     if data is None or data.total_messages == 0:
-        await _release_cmd_cooldown(r, chat_id)
+        await _release_cmd_cooldown(r, chat_id, report_type)
         empty_html = t(
             "report.cmd.empty",
             locale,
@@ -290,5 +250,5 @@ async def cb_group_report_switch(
         data,
         chat_username=getattr(callback.message.chat, "username", None),
         disable_notification=False,
-        reply_markup=build_report_switcher_keyboard(locale),
     )
+    await _delete_picker_quietly(bot, chat_id, callback.message.message_id)

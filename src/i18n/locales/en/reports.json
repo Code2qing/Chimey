@@ -35,8 +35,8 @@
   "report.btn.weekly": "📆 Weekly",
   "report.btn.monthly": "🗓 Monthly",
 
-  "report.cmd.usage": "📊 <b>Group Report Usage</b>\n- <code>/report</code> or <code>/report daily</code>: Today's daily report\n- <code>/report weekly</code>: This week's report\n- <code>/report monthly</code>: This month's report",
-  "report.cmd.cooldown": "⏳ A report card was just generated. Please retry in {seconds}s.",
+  "report.cmd.pick": "📊 Choose a report period (current period so far):",
+  "report.cmd.cooldown": "⏳ This period's report was just generated. Please retry in {seconds}s.",
   "report.cmd.empty": "📭 No member messages recorded for <b>{report_name}</b> (<code>{date_range}</code>).",
 
   "report.card.badge.daily": "DAILY DIGEST",

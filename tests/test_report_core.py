@@ -424,37 +424,31 @@ async def test_concurrent_render_thread_safety_and_delivery_html_fallback():
         assert len(c.caption_html) <= 1024
         assert "&lt;script&gt;" in c.caption_html
 
-    from src.services.report.delivery import build_report_switcher_keyboard
-
-    kb = build_report_switcher_keyboard("zh-CN")
-
-    # 1. 渲染异常降级发送原生 HTML，不得把 <b> 二次转义为 &lt;b&gt;，且保留切换按钮
+    # 1. 渲染异常降级发送原生 HTML，不得把 <b> 二次转义为 &lt;b&gt;
     bot = AsyncMock()
     bot.send_message = AsyncMock()
     with patch("src.services.report.delivery.render_report_card", side_effect=RuntimeError("boom")):
-        await send_report_card(bot, -100999, data, disable_notification=True, reply_markup=kb)
+        await send_report_card(bot, -100999, data, disable_notification=True)
     bot.send_message.assert_awaited_once()
     sent_text = bot.send_message.await_args.kwargs["text"]
     assert "<b>群聊日报</b>" in sent_text
     assert "&lt;b&gt;群聊日报" not in sent_text
     assert "&amp;lt;" not in sent_text
     assert bot.send_message.await_args.kwargs["disable_notification"] is True
-    assert bot.send_message.await_args.kwargs["reply_markup"] is kb
 
-    # 2. 群禁发图时自动降级发送 fallback_html（复用已渲染卡片，避免重复 Pillow 耗时，且保留切换按钮）
+    # 2. 群禁发图时自动降级发送 fallback_html（复用已渲染卡片，避免重复 Pillow 耗时）
     bot2 = AsyncMock()
     bot2.send_photo = AsyncMock(
         side_effect=TelegramBadRequest(method=AsyncMock(), message="Bad Request: not enough rights to send photos")
     )
     bot2.send_message = AsyncMock()
     with patch("src.services.report.delivery.render_report_card", return_value=cards[0]):
-        await send_report_card(bot2, -100999, data, reply_markup=kb)
+        await send_report_card(bot2, -100999, data)
     bot2.send_message.assert_awaited_once()
     fb_text = bot2.send_message.await_args.kwargs["text"]
     assert "<b>群聊日报</b>" in fb_text
     assert "&lt;b&gt;群聊日报" not in fb_text
     assert "&amp;lt;" not in fb_text
-    assert bot2.send_message.await_args.kwargs["reply_markup"] is kb
 
 
 @pytest.mark.asyncio
