@@ -26,7 +26,6 @@ from src.services.report.constants import (
     REPORT_DELIVERY_LOCK_PERSIST_TTL_SECONDS,
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.period import resolve_report_period
@@ -158,6 +157,10 @@ async def test_report_worker_delivers_at_midnight_and_dedupes():
     assert sent == 1
     bot.send_photo.assert_awaited_once()
     assert bot.send_photo.await_args.kwargs["disable_notification"] is True
+    sent_kb = bot.send_photo.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for b in sent_kb.inline_keyboard[0]] == [
+        "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
+    ]
     r_repo.mark_period_delivered.assert_awaited_once()
 
     # 同一窗口再次轮询被 Redis 锁拦截，绝不重复发送
@@ -417,11 +420,11 @@ async def test_report_worker_backoff_on_failure_and_stops_promptly():
 
 def test_parse_report_type_arg_aliases():
     assert parse_report_type_arg("") == REPORT_TYPE_DAILY
-    assert parse_report_type_arg("日报") == REPORT_TYPE_DAILY
-    assert parse_report_type_arg("today") == REPORT_TYPE_TODAY
-    assert parse_report_type_arg("今日") == REPORT_TYPE_TODAY
-    assert parse_report_type_arg("周报") == REPORT_TYPE_WEEKLY
+    assert parse_report_type_arg("daily") == REPORT_TYPE_DAILY
+    assert parse_report_type_arg("DAILY") == REPORT_TYPE_DAILY
+    assert parse_report_type_arg("weekly") == REPORT_TYPE_WEEKLY
     assert parse_report_type_arg("monthly") == REPORT_TYPE_MONTHLY
+    assert parse_report_type_arg("daily extra") is None
     assert parse_report_type_arg("unknown_arg") is None
 
 
@@ -453,9 +456,12 @@ async def test_report_command_filter_routing_and_permissions():
 
 
 @pytest.mark.asyncio
-async def test_group_report_command_html_usage_empty_and_cooldown():
-    """P0 回归：用法提示与空数据提示不得被二次 HTML 转义，正常请求走冷却防刷。"""
+async def test_group_report_command_html_usage_empty_cooldown_and_switcher():
+    """回归：用法提示与空数据不二次转义、手动命令统一 current_period=True 且附切换按钮回调。"""
+    from src.bot.handlers.report import cb_group_report_switch
+
     bot = AsyncMock()
+    bot.id = 7001
     bot.send_photo = AsyncMock()
     bot.send_message = AsyncMock()
 
@@ -463,38 +469,137 @@ async def test_group_report_command_html_usage_empty_and_cooldown():
     chat_repo.get_chat.return_value = SimpleNamespace(chat_id=-1001, language="zh-CN")
     redis_fake = FakeRedis()
 
-    # 1. 非法参数 -> 原生 HTML <b>/<code> 完整透传
+    # 1. 非法参数 -> 原生 HTML 用法提示 + 快捷按钮
     bad_msg = MagicMock(chat=MagicMock(id=-1001, username="demo"), message_id=70, text="/report invalid", from_user=MagicMock(id=10, language_code="zh-CN"))
     await cmd_group_report(bad_msg, bot, FakeSessionFactory(AsyncMock()), redis_client=redis_fake, chat_repo=chat_repo)
     usage_sent = bot.send_message.await_args.kwargs["text"]
-    assert "<b>群聊统计卡片用法</b>" in usage_sent
+    assert "<b>群聊报告用法</b>" in usage_sent
     assert "&lt;b&gt;" not in usage_sent
+    usage_kb = bot.send_message.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for b in usage_kb.inline_keyboard[0]] == [
+        "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
+    ]
 
-    # 2. 空时段 -> 原生 HTML 完整透传
-    empty_msg = MagicMock(chat=MagicMock(id=-1001, username="demo"), message_id=71, text="/report daily", from_user=MagicMock(id=10, language_code="zh-CN"))
+    # 2. 空时段 -> 原生 HTML + 快捷按钮，且释放冷却不锁群
+    empty_redis = FakeRedis()
+    empty_msg = MagicMock(chat=MagicMock(id=-1001, username="demo"), message_id=71, text="/report weekly", from_user=MagicMock(id=10, language_code="zh-CN"))
+    empty_agg = _make_mock_aggregator(_make_sample_report(-1001, total_messages=0, report_type=REPORT_TYPE_WEEKLY))
     await cmd_group_report(
         empty_msg,
         bot,
         FakeSessionFactory(AsyncMock()),
-        redis_client=FakeRedis(),
+        redis_client=empty_redis,
         chat_repo=chat_repo,
-        aggregator=_make_mock_aggregator(_make_sample_report(-1001, total_messages=0)),
+        aggregator=empty_agg,
     )
+    assert empty_agg.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_WEEKLY
+    assert empty_agg.build_report.await_args.kwargs["current_period"] is True
+    assert "tg:report:cmd_cd:-1001" not in empty_redis.data
     empty_sent = bot.send_message.await_args.kwargs["text"]
-    assert "<b>群聊日报</b>" in empty_sent
+    assert "<b>群聊周报</b>" in empty_sent
     assert "&lt;b&gt;" not in empty_sent
+    empty_kb = bot.send_message.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for b in empty_kb.inline_keyboard[0]] == [
+        "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
+    ]
 
-    # 3. 正常请求发图 + 冷却拦截
+    # 3. 正常请求发图（附切换按钮） + 冷却拦截
     ok_msg = MagicMock(chat=MagicMock(id=-1001, username="demo"), message_id=77, text="/report daily", from_user=MagicMock(id=10, language_code="zh-CN"))
-    agg = _make_mock_aggregator(_make_sample_report(-1001, total_messages=25))
+    agg = _make_mock_aggregator(_make_sample_report(-1001, total_messages=25, report_type=REPORT_TYPE_DAILY))
     cd_redis = FakeRedis()
     await cmd_group_report(ok_msg, bot, FakeSessionFactory(AsyncMock()), redis_client=cd_redis, chat_repo=chat_repo, aggregator=agg)
+    assert agg.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_DAILY
+    assert agg.build_report.await_args.kwargs["current_period"] is True
     bot.send_photo.assert_awaited_once()
+    sent_kb = bot.send_photo.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for b in sent_kb.inline_keyboard[0]] == [
+        "rpt:gen:daily", "rpt:gen:weekly", "rpt:gen:monthly"
+    ]
 
     bot.send_message.reset_mock()
     await cmd_group_report(ok_msg, bot, FakeSessionFactory(AsyncMock()), redis_client=cd_redis, chat_repo=chat_repo, aggregator=agg)
     assert bot.send_photo.await_count == 1
     bot.send_message.assert_awaited_once()
+
+    # 4. 点击切换按钮 -> 冷却中弹窗拦截；无冷却时新发当前月报卡片；空数据弹窗提示并释放冷却；异常结束 spinner 并释放冷却
+    with patch("src.bot.handlers.report.bot_manager.is_bot_active", return_value=True):
+        cd_redis.data["tg:chat:-1001:is_active"] = "1"
+        cd_redis.data["tg:chat:-1001:bot_id"] = "7001"
+        cb_cd = MagicMock(
+            data="rpt:gen:monthly",
+            from_user=SimpleNamespace(id=10, is_bot=False, language_code="zh-CN"),
+            message=MagicMock(chat=MagicMock(id=-1001, type="supergroup", username="demo", title="Demo")),
+            answer=AsyncMock(),
+        )
+        await cb_group_report_switch(cb_cd, bot, FakeSessionFactory(AsyncMock()), redis_client=cd_redis, chat_repo=chat_repo, aggregator=agg)
+        assert cb_cd.answer.await_args.kwargs["show_alert"] is True
+        assert bot.send_photo.await_count == 1
+
+        # 多 Bot 重指派后旧 Bot 忽略回调不发卡
+        reassigned_redis = FakeRedis()
+        reassigned_redis.data["tg:chat:-1001:is_active"] = "1"
+        reassigned_redis.data["tg:chat:-1001:bot_id"] = "9999"
+        cb_old_bot = MagicMock(
+            data="rpt:gen:monthly",
+            from_user=SimpleNamespace(id=10, is_bot=False, language_code="zh-CN"),
+            message=MagicMock(chat=MagicMock(id=-1001, type="supergroup", username="demo", title="Demo")),
+            answer=AsyncMock(),
+        )
+        await cb_group_report_switch(cb_old_bot, bot, FakeSessionFactory(AsyncMock()), redis_client=reassigned_redis, chat_repo=chat_repo, aggregator=agg)
+        cb_old_bot.answer.assert_awaited_once()
+        assert bot.send_photo.await_count == 1
+
+        fresh_redis = FakeRedis()
+        fresh_redis.data["tg:chat:-1001:is_active"] = "1"
+        fresh_redis.data["tg:chat:-1001:bot_id"] = "7001"
+        agg_m = _make_mock_aggregator(_make_sample_report(-1001, total_messages=30, report_type=REPORT_TYPE_MONTHLY))
+        cb_ok = MagicMock(
+            data="rpt:gen:monthly",
+            from_user=SimpleNamespace(id=10, is_bot=False, language_code="zh-CN"),
+            message=MagicMock(chat=MagicMock(id=-1001, type="supergroup", username="demo", title="Demo")),
+            answer=AsyncMock(),
+        )
+        await cb_group_report_switch(cb_ok, bot, FakeSessionFactory(AsyncMock()), redis_client=fresh_redis, chat_repo=chat_repo, aggregator=agg_m)
+        assert agg_m.build_report.await_args.kwargs["report_type"] == REPORT_TYPE_MONTHLY
+        assert agg_m.build_report.await_args.kwargs["current_period"] is True
+        assert bot.send_photo.await_count == 2
+        assert bot.send_photo.await_args.kwargs["reply_to_message_id"] is None
+
+        empty_redis.data["tg:chat:-1001:is_active"] = "1"
+        empty_redis.data["tg:chat:-1001:bot_id"] = "7001"
+        cb_empty = MagicMock(
+            data="rpt:gen:daily",
+            from_user=SimpleNamespace(id=10, is_bot=False, language_code="zh-CN"),
+            message=MagicMock(chat=MagicMock(id=-1001, type="supergroup", username="demo", title="Demo")),
+            answer=AsyncMock(),
+        )
+        await cb_group_report_switch(
+            cb_empty,
+            bot,
+            FakeSessionFactory(AsyncMock()),
+            redis_client=empty_redis,
+            chat_repo=chat_repo,
+            aggregator=_make_mock_aggregator(_make_sample_report(-1001, total_messages=0, report_type=REPORT_TYPE_DAILY)),
+        )
+        assert cb_empty.answer.await_args.kwargs["show_alert"] is True
+        assert "群聊日报" in cb_empty.answer.await_args.args[0]
+        assert "tg:report:cmd_cd:-1001" not in empty_redis.data
+
+        err_redis = FakeRedis()
+        err_redis.data["tg:chat:-1001:is_active"] = "1"
+        err_redis.data["tg:chat:-1001:bot_id"] = "7001"
+        err_agg = AsyncMock()
+        err_agg.build_report.side_effect = RuntimeError("db boom")
+        cb_err = MagicMock(
+            data="rpt:gen:daily",
+            from_user=SimpleNamespace(id=10, is_bot=False, language_code="zh-CN"),
+            message=MagicMock(chat=MagicMock(id=-1001, type="supergroup", username="demo", title="Demo")),
+            answer=AsyncMock(),
+        )
+        with pytest.raises(RuntimeError, match="db boom"):
+            await cb_group_report_switch(cb_err, bot, FakeSessionFactory(AsyncMock()), redis_client=err_redis, chat_repo=chat_repo, aggregator=err_agg)
+        cb_err.answer.assert_awaited_once()
+        assert "tg:report:cmd_cd:-1001" not in err_redis.data
 
 
 @pytest.mark.asyncio
@@ -543,12 +648,23 @@ async def test_admin_report_panel_toggle_min_input_missing_chat_and_preview():
     assert r_repo.upsert_config.await_args.kwargs == {"min_messages": 25}
     assert await fsm.get_state() is None
 
-    # 超管私聊即时预览卡片
+    # 超管私聊即时预览日/周/月报 -> 统一传 current_period=True 且不挂群切换按钮
     bot_prev = AsyncMock()
     bot_prev.get_chat.return_value = SimpleNamespace(username="ops_group")
     bot_prev.send_photo = AsyncMock()
-    cb_prev = _make_callback("adm:rpt_prev:-1005:daily", bot=bot_prev)
-    agg = _make_mock_aggregator(_make_sample_report(-1005, total_messages=55))
-    await cb_admin_report_preview(cb_prev, fsm, FakeSessionFactory(AsyncMock()), chat_repo=chat_repo, aggregator=agg)
-    bot_prev.send_photo.assert_awaited_once()
-    assert bot_prev.send_photo.await_args.kwargs["chat_id"] == 999
+    bot_prev.send_message = AsyncMock()
+    for rtype in (REPORT_TYPE_DAILY, REPORT_TYPE_WEEKLY, REPORT_TYPE_MONTHLY):
+        cb_prev = _make_callback(f"adm:rpt_prev:-1005:{rtype}", bot=bot_prev)
+        agg = _make_mock_aggregator(_make_sample_report(-1005, total_messages=55, report_type=rtype))
+        await cb_admin_report_preview(cb_prev, fsm, FakeSessionFactory(AsyncMock()), chat_repo=chat_repo, aggregator=agg)
+        assert agg.build_report.await_args.kwargs["report_type"] == rtype
+        assert agg.build_report.await_args.kwargs["current_period"] is True
+        assert bot_prev.send_photo.await_args.kwargs["chat_id"] == 999
+        assert "reply_markup" not in bot_prev.send_photo.await_args.kwargs
+    assert bot_prev.send_photo.await_count == 3
+
+    # 空数据提示名称与类型一致
+    cb_empty = _make_callback("adm:rpt_prev:-1005:daily", bot=bot_prev)
+    agg_empty = _make_mock_aggregator(_make_sample_report(-1005, total_messages=0, report_type=REPORT_TYPE_DAILY))
+    await cb_admin_report_preview(cb_empty, fsm, FakeSessionFactory(AsyncMock()), chat_repo=chat_repo, aggregator=agg_empty)
+    assert "群聊日报" in bot_prev.send_message.await_args.kwargs["text"]

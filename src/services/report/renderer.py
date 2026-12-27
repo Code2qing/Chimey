@@ -29,7 +29,7 @@ from src.services.report.types import GroupReportData, RenderedReportCard
 CARD_WIDTH = 840
 CARD_MARGIN = 34
 _CANVAS_MAX_HEIGHT = 2200
-_CAPTION_TITLE_MAX_LEN = 80
+_CAPTION_TITLE_MAX_LEN = 76
 _CAPTION_NAME_MAX_LEN = 48
 
 # 串行化 Pillow/FreeType 绘图：规避全局缓存 FreeTypeFont 的 FT_Face 多线程竞态并封顶峰值内存

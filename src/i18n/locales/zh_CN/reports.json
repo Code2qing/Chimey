@@ -1,5 +1,5 @@
 {
-  "cmd.group.report": "生成群聊活跃报告卡片（日/周/月报）",
+  "cmd.group.report": "群聊活跃报告（日/周/月）",
 
   "adm.chat.btn.report": "📊 报告：{status}",
   "adm.rpt.short.daily": "日",
@@ -8,7 +8,7 @@
   "adm.rpt.short.off": "已关",
   "adm.rpt.never_sent": "尚未发送",
 
-  "adm.rpt.panel.body": "📊 <b>零成本群聊定时报告卡片</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>触发时区</b>：<code>{tz}</code>（按该时区 00:00 自动静音推送）\n- <b>日报</b>（每日 00:00）：{daily} ｜ 上次：<code>{last_daily}</code>\n- <b>周报</b>（周一 00:00）：{weekly} ｜ 上次：<code>{last_weekly}</code>\n- <b>月报</b>（月初 00:00）：{monthly} ｜ 上次：<code>{last_monthly}</code>\n- <b>静默跳过门槛</b>：少于 <code>{min_msgs}</code> 条人类消息时跳过不刷屏\n\n💡 全程纯本地 SQL + 分词统计与 Pillow 绘图，<b>零 LLM 费用</b>。点击下方按钮开关或私聊即时预览样张：",
+  "adm.rpt.panel.body": "📊 <b>零成本群聊定时报告卡片</b>\n<b>{title}</b> (<code>{chat_id}</code>)\n\n- <b>触发时区</b>：<code>{tz}</code>（按该时区 00:00 自动静音推送）\n- <b>日报</b>（每日 00:00）：{daily} ｜ 上次：<code>{last_daily}</code>\n- <b>周报</b>（周一 00:00）：{weekly} ｜ 上次：<code>{last_weekly}</code>\n- <b>月报</b>（月初 00:00）：{monthly} ｜ 上次：<code>{last_monthly}</code>\n- <b>静默跳过门槛</b>：少于 <code>{min_msgs}</code> 条人类消息时跳过不刷屏\n\n💡 全程纯本地 SQL + 分词统计与 Pillow 绘图，<b>零 LLM 费用</b>。点击下方按钮开关或私聊即时预览（预览为当前周期，定时推送为上一完整周期）：",
 
   "adm.rpt.btn.daily_on": "📅 日报：🟢开",
   "adm.rpt.btn.daily_off": "📅 日报：🔴关",
@@ -29,22 +29,24 @@
   "adm.rpt.toast.preview_sending": "正在渲染卡片并发送至私聊…",
 
   "report.name.daily": "群聊日报",
-  "report.name.today": "今日简报",
   "report.name.weekly": "群聊周报",
   "report.name.monthly": "群聊月报",
+  "report.btn.daily": "📅 日报",
+  "report.btn.weekly": "📆 周报",
+  "report.btn.monthly": "🗓 月报",
 
-  "report.cmd.usage": "📊 <b>群聊统计卡片用法</b>\n- <code>/report</code> 或 <code>/report daily</code>：昨日日报\n- <code>/report today</code>：今日实时简报\n- <code>/report weekly</code>：上周周报\n- <code>/report monthly</code>：上月月报",
+  "report.cmd.usage": "📊 <b>群聊报告用法</b>\n- <code>/report</code> 或 <code>/report daily</code>：本日日报\n- <code>/report weekly</code>：本周周报\n- <code>/report monthly</code>：本月月报",
   "report.cmd.cooldown": "⏳ 报告卡片刚刚生成过，请 {seconds} 秒后再试。",
   "report.cmd.empty": "📭 <b>{report_name}</b>（<code>{date_range}</code>）期间暂无群友发言记录。",
 
   "report.card.badge.daily": "群聊日报",
-  "report.card.badge.today": "今日简报",
   "report.card.badge.weekly": "群聊周报",
   "report.card.badge.monthly": "群聊月报",
   "report.card.delta_new": "NEW",
 
   "report.card.kpi_messages": "总消息数",
   "report.card.kpi_prev": "上周期 {count} 条",
+  "report.card.kpi_prev_live": "上周期同期 {count} 条",
   "report.card.kpi_members": "活跃群友",
   "report.card.kpi_avg_user": "人均 {avg} 条",
   "report.card.kpi_peak": "最热时段",

@@ -7,7 +7,6 @@ from PIL import ImageDraw
 from src.i18n import t
 from src.services.report.constants import (
     REPORT_TYPE_DAILY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.fonts import (
@@ -162,12 +161,17 @@ def draw_kpi_strip(
     else:
         delta_badge = (delta_text, theme.subtle_bg, theme.ink_muted)
 
+    prev_key = (
+        "report.card.kpi_prev_live"
+        if data.period.period_key.endswith("-live")
+        else "report.card.kpi_prev"
+    )
     avg_per_user = round(data.total_messages / data.active_users, 1) if data.active_users > 0 else 0.0
     items = [
         (
             t("report.card.kpi_messages", data.locale),
             f"{data.total_messages:,}",
-            t("report.card.kpi_prev", data.locale, count=f"{data.prev_total_messages:,}"),
+            t(prev_key, data.locale, count=f"{data.prev_total_messages:,}"),
             delta_badge,
         ),
         (
@@ -223,7 +227,7 @@ def _build_axis_labels(data: GroupReportData) -> list[tuple[int, str]]:
 
 
 def _chart_subtitle(data: GroupReportData) -> str:
-    if data.period.report_type in (REPORT_TYPE_DAILY, REPORT_TYPE_TODAY):
+    if data.period.report_type == REPORT_TYPE_DAILY:
         return t("report.card.chart_sub_daily", data.locale, active=data.active_buckets)
     if data.period.report_type == REPORT_TYPE_WEEKLY:
         return t("report.card.chart_sub_weekly", data.locale, active=data.active_buckets)

@@ -289,6 +289,7 @@ async def safe_send_message(
     *,
     is_html: bool = False,
     disable_notification: bool = False,
+    reply_markup: Any = None,
 ) -> list[Message]:
     """安全发送消息：
 
@@ -320,6 +321,8 @@ async def safe_send_message(
             }
             if disable_notification:
                 send_kwargs["disable_notification"] = True
+            if reply_markup is not None and idx == len(chunks) - 1:
+                send_kwargs["reply_markup"] = reply_markup
             try:
                 msg = await bot.send_message(**send_kwargs)
                 break

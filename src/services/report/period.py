@@ -11,7 +11,6 @@ from src.services.report.constants import (
     MIDNIGHT_TRIGGER_WINDOW_SECONDS,
     REPORT_TYPE_DAILY,
     REPORT_TYPE_MONTHLY,
-    REPORT_TYPE_TODAY,
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.types import ReportPeriod
@@ -27,8 +26,45 @@ def _prev_month_year_month(year: int, month: int) -> tuple[int, int]:
     return (year - 1, 12) if month == 1 else (year, month - 1)
 
 
-def _build_daily_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
+def _format_live_date_range(start_day: date, now_local: datetime) -> str:
+    """格式化当前进行中周期的时间区间（中英文通用、跨年自动补全年份）。"""
+    if start_day == now_local.date():
+        return f"{start_day.strftime('%Y-%m-%d')} 00:00–{now_local.strftime('%H:%M')}"
+    end_fmt = "%Y-%m-%d %H:%M" if start_day.year != now_local.year else "%m-%d %H:%M"
+    return f"{start_day.strftime('%Y-%m-%d')} ~ {now_local.strftime(end_fmt)}"
+
+
+def _live_prev_end_utc(
+    start_local: datetime, prev_start_local: datetime, now_local: datetime
+) -> datetime:
+    """计算当前周期同比上周期的截止 UTC（按真实已流逝秒数对齐，且不越过上周期终点）。"""
+    start_utc = start_local.astimezone(UTC)
+    prev_start_utc = prev_start_local.astimezone(UTC)
+    elapsed = max(timedelta(seconds=1), now_local.astimezone(UTC) - start_utc)
+    return min(start_utc, prev_start_utc + elapsed)
+
+
+def _build_daily_period(
+    now_local: datetime, tz: ZoneInfo, *, current_period: bool = False
+) -> ReportPeriod:
     today = now_local.date()
+    if current_period:
+        yesterday = today - timedelta(days=1)
+        start_local = _local_midnight(today, tz)
+        prev_start_local = _local_midnight(yesterday, tz)
+        return ReportPeriod(
+            report_type=REPORT_TYPE_DAILY,
+            period_key=f"{today.isoformat()}-live",
+            start_utc=start_local.astimezone(UTC),
+            end_utc=now_local.astimezone(UTC),
+            prev_start_utc=prev_start_local.astimezone(UTC),
+            prev_end_utc=_live_prev_end_utc(start_local, prev_start_local, now_local),
+            start_local=start_local,
+            end_local_inclusive=now_local,
+            date_range_label=_format_live_date_range(today, now_local),
+            bucket_kind="hour",
+            bucket_count=24,
+        )
     yesterday = today - timedelta(days=1)
     prev_day = yesterday - timedelta(days=1)
     start_local = _local_midnight(yesterday, tz)
@@ -49,32 +85,29 @@ def _build_daily_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
     )
 
 
-def _build_today_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
-    today = now_local.date()
-    yesterday = today - timedelta(days=1)
-    start_local = _local_midnight(today, tz)
-    prev_start_local = _local_midnight(yesterday, tz)
-    elapsed = max(timedelta(seconds=1), now_local - start_local)
-    prev_end_local = min(start_local, prev_start_local + elapsed)
-    return ReportPeriod(
-        report_type=REPORT_TYPE_TODAY,
-        period_key=f"{today.isoformat()}-live",
-        start_utc=start_local.astimezone(UTC),
-        end_utc=now_local.astimezone(UTC),
-        prev_start_utc=prev_start_local.astimezone(UTC),
-        prev_end_utc=prev_end_local.astimezone(UTC),
-        start_local=start_local,
-        end_local_inclusive=now_local,
-        date_range_label=f"{today.strftime('%Y-%m-%d')} 00:00–{now_local.strftime('%H:%M')}",
-        bucket_kind="hour",
-        bucket_count=24,
-    )
-
-
-def _build_weekly_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
+def _build_weekly_period(
+    now_local: datetime, tz: ZoneInfo, *, current_period: bool = False
+) -> ReportPeriod:
     today = now_local.date()
     this_monday = today - timedelta(days=today.weekday())
     last_monday = this_monday - timedelta(days=7)
+    if current_period:
+        iso_year, iso_week, _ = this_monday.isocalendar()
+        start_local = _local_midnight(this_monday, tz)
+        prev_start_local = _local_midnight(last_monday, tz)
+        return ReportPeriod(
+            report_type=REPORT_TYPE_WEEKLY,
+            period_key=f"{iso_year}-W{iso_week:02d}-live",
+            start_utc=start_local.astimezone(UTC),
+            end_utc=now_local.astimezone(UTC),
+            prev_start_utc=prev_start_local.astimezone(UTC),
+            prev_end_utc=_live_prev_end_utc(start_local, prev_start_local, now_local),
+            start_local=start_local,
+            end_local_inclusive=now_local,
+            date_range_label=_format_live_date_range(this_monday, now_local),
+            bucket_kind="isodow",
+            bucket_count=7,
+        )
     prev_monday = last_monday - timedelta(days=7)
     last_sunday = this_monday - timedelta(days=1)
     iso_year, iso_week, _ = last_monday.isocalendar()
@@ -97,25 +130,44 @@ def _build_weekly_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
     )
 
 
-def _build_monthly_period(now_local: datetime, tz: ZoneInfo) -> ReportPeriod:
+def _build_monthly_period(
+    now_local: datetime, tz: ZoneInfo, *, current_period: bool = False
+) -> ReportPeriod:
     today = now_local.date()
     this_month_first = date(today.year, today.month, 1)
-    target_y, target_m = _prev_month_year_month(today.year, today.month)
-    prev_y, prev_m = _prev_month_year_month(target_y, target_m)
-    days_in_target = calendar.monthrange(target_y, target_m)[1]
-    start_local = _local_midnight(date(target_y, target_m, 1), tz)
+    last_y, last_m = _prev_month_year_month(today.year, today.month)
+    if current_period:
+        days_in_this = calendar.monthrange(today.year, today.month)[1]
+        start_local = _local_midnight(this_month_first, tz)
+        prev_start_local = _local_midnight(date(last_y, last_m, 1), tz)
+        return ReportPeriod(
+            report_type=REPORT_TYPE_MONTHLY,
+            period_key=f"{today.year:04d}-{today.month:02d}-live",
+            start_utc=start_local.astimezone(UTC),
+            end_utc=now_local.astimezone(UTC),
+            prev_start_utc=prev_start_local.astimezone(UTC),
+            prev_end_utc=_live_prev_end_utc(start_local, prev_start_local, now_local),
+            start_local=start_local,
+            end_local_inclusive=now_local,
+            date_range_label=_format_live_date_range(this_month_first, now_local),
+            bucket_kind="day",
+            bucket_count=days_in_this,
+        )
+    prev_y, prev_m = _prev_month_year_month(last_y, last_m)
+    days_in_target = calendar.monthrange(last_y, last_m)[1]
+    start_local = _local_midnight(date(last_y, last_m, 1), tz)
     end_local_excl = _local_midnight(this_month_first, tz)
     prev_start_local = _local_midnight(date(prev_y, prev_m, 1), tz)
     return ReportPeriod(
         report_type=REPORT_TYPE_MONTHLY,
-        period_key=f"{target_y:04d}-{target_m:02d}",
+        period_key=f"{last_y:04d}-{last_m:02d}",
         start_utc=start_local.astimezone(UTC),
         end_utc=end_local_excl.astimezone(UTC),
         prev_start_utc=prev_start_local.astimezone(UTC),
         prev_end_utc=start_local.astimezone(UTC),
         start_local=start_local,
         end_local_inclusive=end_local_excl - timedelta(seconds=1),
-        date_range_label=f"{target_y:04d}-{target_m:02d} ({days_in_target}d)",
+        date_range_label=f"{last_y:04d}-{last_m:02d} ({days_in_target}d)",
         bucket_kind="day",
         bucket_count=days_in_target,
     )
@@ -125,8 +177,10 @@ def resolve_report_period(
     report_type: str,
     timezone_str: str,
     now_utc: datetime | None = None,
+    *,
+    current_period: bool = False,
 ) -> ReportPeriod:
-    """按群本地时区解析指定报告类型的起止窗口与对比周期。"""
+    """按群本地时区解析指定报告类型的起止窗口与对比周期（current_period=True 时取当前进行中周期）。"""
     tz = get_safe_zone_info(timezone_str)
     ref_utc = now_utc or datetime.now(UTC)
     if ref_utc.tzinfo is None:
@@ -135,14 +189,13 @@ def resolve_report_period(
 
     builders = {
         REPORT_TYPE_DAILY: _build_daily_period,
-        REPORT_TYPE_TODAY: _build_today_period,
         REPORT_TYPE_WEEKLY: _build_weekly_period,
         REPORT_TYPE_MONTHLY: _build_monthly_period,
     }
     builder = builders.get(report_type)
     if builder is None:
         raise ValueError(f"Unsupported report_type: {report_type}")
-    return builder(now_local, tz)
+    return builder(now_local, tz, current_period=current_period)
 
 
 def evaluate_due_scheduled_reports(

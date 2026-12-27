@@ -7,9 +7,10 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.bot.utils.sender import html_to_plain_text, safe_send_message
+from src.i18n import t
 from src.services.report.renderer import (
     build_report_fallback_html,
     render_report_card,
@@ -28,6 +29,25 @@ _PHOTO_FALLBACK_HINTS = (
     "image_process_failed",
     "caption is too long",
 )
+
+
+def build_report_switcher_keyboard(locale: str | None = None) -> InlineKeyboardMarkup:
+    """构建群聊报告卡片下方的快捷切换按钮（日报 / 周报 / 月报，点击新发当前周期卡片）。"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("report.btn.daily", locale), callback_data="rpt:gen:daily"
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.weekly", locale), callback_data="rpt:gen:weekly"
+                ),
+                InlineKeyboardButton(
+                    text=t("report.btn.monthly", locale), callback_data="rpt:gen:monthly"
+                ),
+            ]
+        ]
+    )
 
 
 async def resolve_chat_username_safe(bot: Bot, chat_id: int) -> str | None:
@@ -55,21 +75,25 @@ async def _send_photo_with_fallback(
     *,
     reply_to_message_id: int | None = None,
     disable_notification: bool = False,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> bool:
     """发送 PNG 卡片；遇 reply 失效/HTML 解析异常分步降级；遇禁发图权限返回 False 交由文本兜底。"""
     caption, pm = _prepare_caption(card.caption_html)
     rid = reply_to_message_id
 
     for attempt in range(_MAX_PHOTO_ATTEMPTS):
+        photo_kwargs: dict[str, object] = {
+            "chat_id": target_chat_id,
+            "photo": BufferedInputFile(card.png_bytes, filename=card.filename),
+            "caption": caption,
+            "parse_mode": pm,
+            "reply_to_message_id": rid,
+            "disable_notification": disable_notification,
+        }
+        if reply_markup is not None:
+            photo_kwargs["reply_markup"] = reply_markup
         try:
-            await bot.send_photo(
-                chat_id=target_chat_id,
-                photo=BufferedInputFile(card.png_bytes, filename=card.filename),
-                caption=caption,
-                parse_mode=pm,
-                reply_to_message_id=rid,
-                disable_notification=disable_notification,
-            )
+            await bot.send_photo(**photo_kwargs)
             return True
         except TelegramBadRequest as exc:
             err = str(exc).lower()
@@ -102,6 +126,7 @@ async def send_report_card(
     chat_username: str | None = None,
     reply_to_message_id: int | None = None,
     disable_notification: bool = False,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> bool:
     """在工作线程渲染 PNG 卡片并发送至目标会话；渲染异常或群禁发图时自动降级原生 HTML 文本。"""
     try:
@@ -122,6 +147,7 @@ async def send_report_card(
             parse_mode="HTML",
             is_html=True,
             disable_notification=disable_notification,
+            reply_markup=reply_markup,
         )
         return True
 
@@ -131,6 +157,7 @@ async def send_report_card(
         card,
         reply_to_message_id=reply_to_message_id,
         disable_notification=disable_notification,
+        reply_markup=reply_markup,
     )
     if not sent_photo:
         await safe_send_message(
@@ -141,5 +168,6 @@ async def send_report_card(
             parse_mode="HTML",
             is_html=True,
             disable_notification=disable_notification,
+            reply_markup=reply_markup,
         )
     return True
