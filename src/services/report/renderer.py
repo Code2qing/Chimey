@@ -142,7 +142,9 @@ def render_report_png(data: GroupReportData) -> bytes:
             draw, data, theme, x=CARD_MARGIN, y=cur_y, content_w=content_w
         )
         cur_y = draw_highlights_section(draw, data, theme, x=CARD_MARGIN, y=cur_y, content_w=content_w)
-        final_y = draw_footer(draw, data, theme, width=CARD_WIDTH, y=cur_y, margin=CARD_MARGIN)
+        final_y = draw_footer(
+            draw, data, theme, width=CARD_WIDTH, y=cur_y, margin=CARD_MARGIN, canvas=img
+        )
 
         crop_h = min(_CANVAS_MAX_HEIGHT, final_y + 24)
         cropped = img.crop((0, 0, CARD_WIDTH, crop_h))
