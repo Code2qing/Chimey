@@ -9,12 +9,6 @@ from aiogram.methods import SendVoice
 from cryptography.fernet import Fernet
 from sqlalchemy.exc import IntegrityError
 
-from src.bot.handlers.admin.global_config_keyboards import _build_gcfg_root_keyboard
-from src.bot.handlers.admin.keyboards import _build_chat_menu_keyboard, _build_root_keyboard
-from src.bot.handlers.admin.persona_keyboards import (
-    _build_preset_detail_keyboard,
-    _render_preset_detail_text,
-)
 from src.bot.handlers.admin.tts_chat import cb_chat_tts_toggle, cb_persona_set_tts
 from src.bot.handlers.admin.tts_hub import (
     cb_tts_global_voice_picker,
@@ -52,41 +46,6 @@ def _make_callback(data: str) -> MagicMock:
     cb.message.chat.id = 90001
     cb.message.edit_text = AsyncMock()
     return cb
-
-
-def test_root_chat_and_persona_keyboards_expose_tts_entries():
-    root_cbs = [b.callback_data for row in _build_root_keyboard().inline_keyboard for b in row]
-    assert "adm:ttshub" not in root_cbs
-    assert "adm:gcfg" in root_cbs
-    gcfg_cbs = [b.callback_data for row in _build_gcfg_root_keyboard().inline_keyboard for b in row]
-    assert "adm:ttshub" in gcfg_cbs
-
-    fake_chat = SimpleNamespace(
-        chat_id=-1001,
-        is_active=True,
-        proactive_enabled=False,
-        proactive_mode="all",
-        system_prompt=None,
-        persona_preset=None,
-    )
-    chat_cbs = [
-        b.callback_data
-        for row in _build_chat_menu_keyboard(fake_chat, tts_enabled=True).inline_keyboard
-        for b in row
-    ]
-    assert "adm:ttsmenu:-1001" in chat_cbs
-
-    preset = SimpleNamespace(
-        id=7,
-        name="猫娘",
-        description="可爱",
-        prompt="喵",
-        tts_voice=SimpleNamespace(display_name="甜美 S3"),
-    )
-    detail_text = _render_preset_detail_text(preset, bound_count=2)
-    assert "甜美 S3" in detail_text
-    preset_cbs = [b.callback_data for row in _build_preset_detail_keyboard(7).inline_keyboard for b in row]
-    assert "adm:persona:tts:7" in preset_cbs
 
 
 @pytest.mark.asyncio

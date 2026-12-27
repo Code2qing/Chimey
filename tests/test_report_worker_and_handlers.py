@@ -30,9 +30,28 @@ from src.services.report.constants import (
     REPORT_TYPE_WEEKLY,
 )
 from src.services.report.period import resolve_report_period
-from src.services.report.types import GroupReportData, ReportHighlights, SpeakerStat
+from src.services.report.types import (
+    GroupReportData,
+    RenderedReportCard,
+    ReportHighlights,
+    SpeakerStat,
+)
 from src.workers.report_worker import ReportWorker
 from tests.conftest import FakeRedis, FakeSessionFactory
+
+
+@pytest.fixture(autouse=True)
+def _stub_report_card_render(monkeypatch):
+    """Worker 与命令测试聚焦调度/去重/权限，跳过真实 Pillow 绘图以提速（渲染测试由 test_report_core.py 覆盖）。"""
+    monkeypatch.setattr(
+        "src.services.report.delivery.render_report_card",
+        lambda data, chat_username=None: RenderedReportCard(
+            png_bytes=b"\x89PNG\r\n\x1a\nstub",
+            filename=f"chimey_{data.period.report_type}_{data.period.period_key}.png",
+            caption_html="<b>stub</b>",
+            fallback_html="<b>stub fallback</b>",
+        ),
+    )
 
 
 def _make_sample_report(

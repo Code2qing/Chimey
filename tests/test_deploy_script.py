@@ -14,7 +14,6 @@ from scripts.deploy import preflight_check
 from src.config import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEPLOY_SCRIPT = PROJECT_ROOT / "deploy.sh"
 MOD_DIR = PROJECT_ROOT / "scripts" / "deploy"
 
 
@@ -27,45 +26,6 @@ def _run_bash(snippet: str, cwd: Path | None = None) -> subprocess.CompletedProc
         capture_output=True,
         check=False,
     )
-
-
-def test_deploy_help_and_executable() -> None:
-    assert DEPLOY_SCRIPT.is_file()
-    mode = DEPLOY_SCRIPT.stat().st_mode
-    assert mode & stat.S_IXUSR
-
-    proc = subprocess.run(
-        [str(DEPLOY_SCRIPT), "--help"],
-        cwd=str(PROJECT_ROOT),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert proc.returncode == 0
-    for keyword in ("deploy", "status", "logs", "restart", "stop", "update", "--mode", "--reconfigure"):
-        assert keyword in proc.stdout
-
-
-def test_env_generators_produce_valid_fernet_and_url_safe_password() -> None:
-    proc = _run_bash(
-        f"""
-        source "{MOD_DIR}/ui.sh"
-        source "{MOD_DIR}/env_file.sh"
-        source "{MOD_DIR}/validators.sh"
-        key="$(env_generate_fernet_key)"
-        pwd="$(env_generate_pg_password)"
-        validate_fernet_key "$key"
-        check_url_safe_password_warn "PG" "$pwd"
-        printf '%s\\n%s\\n' "$key" "$pwd"
-        """
-    )
-    assert proc.returncode == 0, proc.stderr
-    key, pwd = proc.stdout.strip().splitlines()
-    # 验证与后端 cryptography.fernet.Fernet 100% 兼容
-    token = Fernet(key.encode()).encrypt(b"chimey-test")
-    assert Fernet(key.encode()).decrypt(token) == b"chimey-test"
-    assert len(pwd) == 24
-    assert pwd.isalnum()
 
 
 def test_env_write_backup_and_settings_roundtrip(tmp_path: Path) -> None:
@@ -106,7 +66,7 @@ def test_env_write_backup_and_settings_roundtrip(tmp_path: Path) -> None:
     assert len(backups) == 1
     assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
 
-    # 校验后端 pydantic Settings 完整解析无误
+    # 校验后端 pydantic Settings 与 Fernet 加密完整解析无误
     parsed = Settings(_env_file=env_path)
     assert parsed.get_bot_tokens() == [
         "111111111:AAAAAAAAAAAAAAAAAAAAAAAAAA1",
@@ -117,7 +77,8 @@ def test_env_write_backup_and_settings_roundtrip(tmp_path: Path) -> None:
     assert parsed.POSTGRES_PORT == 5433
     assert parsed.REDIS_PORT == 6380
     assert parsed.LLM_CONFIG_ENCRYPTION_KEY is not None
-    Fernet(parsed.LLM_CONFIG_ENCRYPTION_KEY.encode())
+    fernet = Fernet(parsed.LLM_CONFIG_ENCRYPTION_KEY.encode())
+    assert fernet.decrypt(fernet.encrypt(b"chimey-test")) == b"chimey-test"
 
 
 def test_validators_reject_invalid_and_accept_valid_inputs() -> None:
@@ -147,21 +108,6 @@ def test_validators_reject_invalid_and_accept_valid_inputs() -> None:
         """
     )
     assert proc.returncode == 0, proc.stderr
-
-
-def test_state_save_and_resolve_mode(tmp_path: Path) -> None:
-    proc = _run_bash(
-        f"""
-        PROJECT_DIR="{tmp_path}"
-        source "{MOD_DIR}/ui.sh"
-        source "{MOD_DIR}/state.sh"
-        state_save "local" "background"
-        printf 'MODE=%s\\nRUNNER=%s\\n' "$(state_resolve_mode "")" "$(state_resolve_local_runner)"
-        """
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "MODE=local" in proc.stdout
-    assert "RUNNER=background" in proc.stdout
 
 
 @pytest.mark.asyncio

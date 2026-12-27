@@ -96,7 +96,14 @@ def test_parse_auto_tts_and_fallback_behavior():
     _, dec_code = parse_tts_directive("```python\nprint(1)\n```", cfg)
     assert dec_code.should_synthesize is False
 
-    # 4. auto_max_chars=0 时仅主动模式生效
+    # 4. auto 超出字数上限时静默跳过并标记 auto_over_limit
+    long_auto = "哈" * 35
+    display_over, dec_over = parse_tts_directive(f'正文\n<tts mode="auto">[happy] {long_auto}</tts>', cfg)
+    assert display_over == "正文"
+    assert dec_over.should_synthesize is False
+    assert dec_over.skip_reason == "auto_over_limit"
+
+    # 5. auto_max_chars=0 时仅主动模式生效
     cfg_explicit_only = _make_cfg(auto_max_chars=0, explicit_max_chars=200)
     _, dec_disabled = parse_tts_directive('早安！<tts mode="auto">[happy] 早安！</tts>', cfg_explicit_only)
     assert dec_disabled.should_synthesize is False

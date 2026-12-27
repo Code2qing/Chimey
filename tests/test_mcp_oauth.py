@@ -48,7 +48,6 @@ from src.mcp.oauth_constants import (
     OAUTH_DENY_PATH,
     OAUTH_SEND_OTP_PATH,
     OAUTH_VERIFY_OTP_PATH,
-    OTP_GLOBAL_MAX_SENDS,
     OTP_MAX_ATTEMPTS,
 )
 from src.mcp.oauth_crypto import (
@@ -850,7 +849,9 @@ def test_oauth_public_client_and_access_token_revoke_revokes_refresh():
         )
 
 
-def test_oauth_global_otp_limit_survives_deny_and_delivery_failure_compensates():
+def test_oauth_global_otp_limit_survives_deny_and_delivery_failure_compensates(monkeypatch):
+    limit = 3
+    monkeypatch.setattr("src.mcp.oauth_consent.OTP_GLOBAL_MAX_SENDS", limit)
     app, notifier, repo = _build_oauth_app()
     _, challenge = _pkce_pair()
 
@@ -859,7 +860,7 @@ def test_oauth_global_otp_limit_survives_deny_and_delivery_failure_compensates()
         cid = dcr["client_id"]
 
         # P0 #3 回归校验：循环 send-otp -> deny 绝不能重置全局限流计数
-        for idx in range(OTP_GLOBAL_MAX_SENDS):
+        for idx in range(limit):
             authz = client.get(
                 "/authorize",
                 params={
@@ -882,7 +883,7 @@ def test_oauth_global_otp_limit_survives_deny_and_delivery_failure_compensates()
             assert denied.status_code == 302
             assert parse_qs(urlparse(denied.headers["location"]).query)["error"] == ["access_denied"]
 
-        # 第 OTP_GLOBAL_MAX_SENDS + 1 次发送必须被 429 拦截
+        # 第 limit + 1 次发送必须被 429 拦截
         authz_over = client.get(
             "/authorize",
             params={
@@ -900,7 +901,7 @@ def test_oauth_global_otp_limit_survives_deny_and_delivery_failure_compensates()
         csrf_over = _extract_hidden_csrf(client.get(authz_over.headers["location"]).text)
         blocked = client.post(OAUTH_SEND_OTP_PATH, data={"txn": txn_over, "csrf_token": csrf_over})
         assert blocked.status_code == 429
-        assert len(notifier.sent) == OTP_GLOBAL_MAX_SENDS
+        assert len(notifier.sent) == limit
 
     # P1 #5 回归校验：Telegram 发送失败时补偿清理已预占的 otp_hash，且返回友好错误页
     failing_notifier = _RecordingOTPNotifier(fail_with="Telegram API 暂不可用")

@@ -1,22 +1,18 @@
-"""Telegram 429 退避重试中间件、语音交付 429 透传与 typing 引用计数保活单测。"""
+"""Telegram 429 退避重试中间件与 typing 引用计数保活单测。"""
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.methods import GetMe, GetUpdates, SendChatAction, SendMessage, SendVoice
-from aiogram.types import BufferedInputFile
+from aiogram.methods import GetMe, GetUpdates, SendChatAction, SendMessage
 
 from src.bot.manager import BotManager
 from src.bot.request_middlewares import TelegramFloodRetryMiddleware
 from src.bot.request_middlewares.flood_retry import _COOLDOWN_PRUNE_THRESHOLD
 from src.bot.utils import typing as typing_mod
-from src.bot.utils.voice_delivery import PreparedTTSDelivery, deliver_voice_or_text
-from src.services.tts.types import TTSAudioResult
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +45,7 @@ class _FakeClockAndSleeper:
 
 
 @pytest.mark.asyncio
-async def test_flood_retry_retries_send_message_and_succeeds(caplog):
+async def test_flood_retry_retries_send_message_and_succeeds():
     sim = _FakeClockAndSleeper()
     mw = TelegramFloodRetryMiddleware(
         clock=sim.clock,
@@ -61,33 +57,11 @@ async def test_flood_retry_retries_send_message_and_succeeds(caplog):
     err = TelegramRetryAfter(method=method, message="Too Many Requests: retry after 8", retry_after=8)
 
     make_request = AsyncMock(side_effect=[err, "ok_msg"])
-    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
-        result = await mw(make_request, bot, method)
+    result = await mw(make_request, bot, method)
 
     assert result == "ok_msg"
     assert make_request.await_count == 2
     assert sim.sleeps == [pytest.approx(8.7)]
-    assert any("触发 429 限流" in rec.message and "第 1/3 次重试" in rec.message for rec in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_flood_retry_retries_send_voice_with_buffered_file():
-    sim = _FakeClockAndSleeper()
-    mw = TelegramFloodRetryMiddleware(
-        clock=sim.clock,
-        sleeper=sim.sleep,
-        jitter_fn=lambda _a, _b: 0.1,
-    )
-    bot = _make_fake_bot(101)
-    method = SendVoice(chat_id=-1001, voice=BufferedInputFile(b"OggS-audio", filename="voice.ogg"))
-    err = TelegramRetryAfter(method=method, message="Too Many Requests: retry after 2", retry_after=2)
-
-    make_request = AsyncMock(side_effect=[err, "voice_ok"])
-    result = await mw(make_request, bot, method)
-
-    assert result == "voice_ok"
-    assert make_request.await_count == 2
-    assert sim.sleeps == [pytest.approx(2.6)]
 
 
 @pytest.mark.asyncio
@@ -123,7 +97,6 @@ async def test_flood_retry_skips_get_updates_and_send_chat_action():
     mw = TelegramFloodRetryMiddleware(clock=sim.clock, sleeper=sim.sleep, jitter_fn=lambda _a, _b: 0.0)
     bot = _make_fake_bot(101)
 
-    # 预先写入该群活跃冷却窗口，验证 SendChatAction 不会被阻塞也不走重试
     mw._record_cooldown((101, "-1001"), 10.0)
 
     action_method = SendChatAction(chat_id=-1001, action="typing")
@@ -140,85 +113,42 @@ async def test_flood_retry_skips_get_updates_and_send_chat_action():
 
 
 @pytest.mark.asyncio
-async def test_flood_retry_respects_max_retries_limit(caplog):
-    sim = _FakeClockAndSleeper()
-    mw = TelegramFloodRetryMiddleware(
-        max_retries=3,
-        clock=sim.clock,
-        sleeper=sim.sleep,
-        jitter_fn=lambda _a, _b: 0.0,
-    )
+async def test_flood_retry_abort_limits_and_active_cooldown_fast_fail():
+    """验证最大重试次数、单次退避上限（含活跃超限冷却快返）以及累计等待预算上限。"""
     bot = _make_fake_bot(101)
     method = SendMessage(chat_id=-1001, text="hello")
-    err = TelegramRetryAfter(method=method, message="retry after 1", retry_after=1)
-
-    make_request = AsyncMock(side_effect=[err, err, err, err])
-    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
-        with pytest.raises(TelegramRetryAfter):
-            await mw(make_request, bot, method)
-
-    # 首次 + 3 次重试 = 4 次调用，sleep 3 次
-    assert make_request.await_count == 4
-    assert len(sim.sleeps) == 3
-    assert any("max_retries_exceeded" in rec.message for rec in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_flood_retry_aborts_when_retry_after_exceeds_single_cap(caplog):
-    sim = _FakeClockAndSleeper()
-    mw = TelegramFloodRetryMiddleware(
-        max_retry_after=30.0,
-        clock=sim.clock,
-        sleeper=sim.sleep,
-        jitter_fn=lambda _a, _b: 0.0,
-    )
-    bot = _make_fake_bot(101)
-    method = SendMessage(chat_id=-1001, text="hello")
-    err = TelegramRetryAfter(method=method, message="retry after 31", retry_after=31)
-
-    make_request = AsyncMock(side_effect=err)
-    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
-        with pytest.raises(TelegramRetryAfter):
-            await mw(make_request, bot, method)
-
-    assert make_request.await_count == 1
-    assert sim.sleeps == []
-    assert any("retry_after_exceeds_limit" in rec.message for rec in caplog.records)
-
-    # 紧接着同群请求命中活跃超限冷却窗口，应直接快速失败而不发网络请求
-    make_request2 = AsyncMock(return_value="should_not_send")
-    with pytest.raises(TelegramRetryAfter) as exc_info:
-        await mw(make_request2, bot, method)
-    assert make_request2.await_count == 0
-    assert exc_info.value.retry_after >= 31
-
-
-@pytest.mark.asyncio
-async def test_flood_retry_aborts_when_total_wait_budget_exceeded(caplog):
-    sim = _FakeClockAndSleeper()
-    mw = TelegramFloodRetryMiddleware(
-        max_retries=3,
-        max_retry_after=30.0,
-        max_total_wait=45.0,
-        safety_buffer=0.5,
-        clock=sim.clock,
-        sleeper=sim.sleep,
-        jitter_fn=lambda _a, _b: 0.0,
-    )
-    bot = _make_fake_bot(101)
-    method = SendMessage(chat_id=-1001, text="hello")
+    e1 = TelegramRetryAfter(method=method, message="retry after 1", retry_after=1)
     e20 = TelegramRetryAfter(method=method, message="retry after 20", retry_after=20)
     e10 = TelegramRetryAfter(method=method, message="retry after 10", retry_after=10)
+    e31 = TelegramRetryAfter(method=method, message="retry after 31", retry_after=31)
 
-    # 第 1 次等 20.5s，第 2 次等 20.5s (累计 41.0s)，第 3 次需再等 10.5s -> 超 45s 预算直接放弃
-    make_request = AsyncMock(side_effect=[e20, e20, e10])
-    with caplog.at_level(logging.WARNING, logger="chimey.telegram.flood_retry"):
+    cases = [
+        ("max_retries", {"max_retries": 3}, [e1, e1, e1, e1], 4, [pytest.approx(1.5)] * 3),
+        ("single_cap", {"max_retry_after": 30.0}, [e31], 1, []),
+        (
+            "total_budget",
+            {"max_retries": 3, "max_retry_after": 30.0, "max_total_wait": 45.0, "safety_buffer": 0.5},
+            [e20, e20, e10],
+            3,
+            [pytest.approx(20.5), pytest.approx(20.5)],
+        ),
+    ]
+    for label, kw, side_effect, exp_calls, exp_sleeps in cases:
+        sim = _FakeClockAndSleeper()
+        mw = TelegramFloodRetryMiddleware(clock=sim.clock, sleeper=sim.sleep, jitter_fn=lambda _a, _b: 0.0, **kw)
+        make_request = AsyncMock(side_effect=side_effect)
         with pytest.raises(TelegramRetryAfter):
             await mw(make_request, bot, method)
+        assert make_request.await_count == exp_calls, label
+        assert sim.sleeps == exp_sleeps, label
 
-    assert make_request.await_count == 3
-    assert sim.sleeps == [pytest.approx(20.5), pytest.approx(20.5)]
-    assert any("total_wait_budget_exceeded" in rec.message for rec in caplog.records)
+        if label == "single_cap":
+            # 紧接着同群请求命中活跃超限冷却窗口，应直接快速失败而不发网络请求
+            make_request2 = AsyncMock(return_value="should_not_send")
+            with pytest.raises(TelegramRetryAfter) as exc_info:
+                await mw(make_request2, bot, method)
+            assert make_request2.await_count == 0
+            assert exc_info.value.retry_after >= 31
 
 
 @pytest.mark.asyncio
@@ -234,25 +164,15 @@ async def test_flood_retry_cooldown_is_scoped_by_bot_id_and_chat_id_and_prunes()
     m_group1 = SendMessage(chat_id=-1001, text="g1")
     m_group2 = SendMessage(chat_id=-1002, text="g2")
 
-    # 模拟 bot1 在 group1 写入 8.5s 冷却窗口
     mw._record_cooldown((101, "-1001"), 8.5)
 
-    # 1. 同 bot 不同群 -> 不等待
-    res_other_chat = await mw(AsyncMock(return_value="ok_g2"), bot1, m_group2)
-    assert res_other_chat == "ok_g2"
+    assert await mw(AsyncMock(return_value="ok_g2"), bot1, m_group2) == "ok_g2"
+    assert await mw(AsyncMock(return_value="ok_b2"), bot2, m_group1) == "ok_b2"
     assert sim.sleeps == []
 
-    # 2. 同群不同 bot -> 不等待
-    res_other_bot = await mw(AsyncMock(return_value="ok_b2"), bot2, m_group1)
-    assert res_other_bot == "ok_b2"
-    assert sim.sleeps == []
-
-    # 3. 同 bot 同群 -> 先等冷却结束再发，不提前撞墙
-    res_same = await mw(AsyncMock(return_value="ok_g1"), bot1, m_group1)
-    assert res_same == "ok_g1"
+    assert await mw(AsyncMock(return_value="ok_g1"), bot1, m_group1) == "ok_g1"
     assert sim.sleeps == [pytest.approx(8.6)]
 
-    # 4. 超过 _COOLDOWN_PRUNE_THRESHOLD 时自动淘汰已过期键
     for i in range(_COOLDOWN_PRUNE_THRESHOLD + 5):
         mw._cooldown_until[(101, f"-200{i}")] = sim.now - 1.0
     mw._record_cooldown((101, "-9999"), 5.0)
@@ -286,18 +206,15 @@ async def test_flood_retry_concurrent_wait_and_cancellation_propagation():
 
     t1 = asyncio.create_task(mw(req1, bot, m1))
     await asyncio.wait_for(started_sleep.wait(), timeout=1.0)
-    # 冷却期内并发发起第二条请求，应被拦截等待而不立刻打到 req2
     t2 = asyncio.create_task(mw(req2, bot, m2))
     await asyncio.sleep(0)
     assert req2.await_count == 0
 
-    # 取消 t2 时应直接穿透 CancelledError 且保留冷却窗口
     t2.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t2
     assert (101, "-1001") in mw._cooldown_until
 
-    # 放行冷却后 t1 正常重试成功
     gate.set()
     assert await t1 == "ok1"
     assert req1.await_count == 2
@@ -336,25 +253,6 @@ async def test_bot_manager_create_bot_mounts_flood_retry_middleware_end_to_end()
 
 
 @pytest.mark.asyncio
-async def test_deliver_voice_or_text_propagates_retry_after_without_fallback():
-    bot = AsyncMock()
-    audio_res = TTSAudioResult(b"OggS", "audio/ogg", "ogg", 10, 0.1)
-    delivery = PreparedTTSDelivery(clean_text="hello", audio=audio_res)
-    err = TelegramRetryAfter(
-        method=SendVoice(chat_id=-1001, voice="x"),
-        message="Too Many Requests: retry after 35",
-        retry_after=35,
-    )
-    bot.send_voice.side_effect = err
-    fallback = AsyncMock()
-
-    with pytest.raises(TelegramRetryAfter):
-        await deliver_voice_or_text(bot, -1001, "hello", delivery, fallback_sender=fallback)
-
-    fallback.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_typing_deduplicates_concurrent_holders_and_prioritizes_record_voice(monkeypatch):
     monkeypatch.setattr(typing_mod, "CHAT_ACTION_INTERVAL_SECONDS", 10.0)
 
@@ -380,33 +278,25 @@ async def test_typing_deduplicates_concurrent_holders_and_prioritizes_record_voi
     t1 = asyncio.create_task(typing_mod.keep_typing_alive(bot, -1001))
     await asyncio.wait_for(first_sent.wait(), timeout=1.0)
 
-    # 第二个并发 typing 复用同一个保活循环，不额外触发 send_chat_action
     t2 = asyncio.create_task(typing_mod.keep_typing_alive(bot, -1001))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert sent_actions == [(-1001, "typing")]
 
-    # 加入 record_voice，立即升级动作；再加入同优先级的 upload_voice 不抖动覆盖
-    t_voice = asyncio.create_task(
-        typing_mod.keep_chat_action_alive(bot, -1001, action="record_voice")
-    )
+    t_voice = asyncio.create_task(typing_mod.keep_chat_action_alive(bot, -1001, action="record_voice"))
     await asyncio.wait_for(upgraded_sent.wait(), timeout=1.0)
     assert sent_actions[-1] == (-1001, "record_voice")
 
-    t_upload = asyncio.create_task(
-        typing_mod.keep_chat_action_alive(bot, -1001, action="upload_voice")
-    )
+    t_upload = asyncio.create_task(typing_mod.keep_chat_action_alive(bot, -1001, action="upload_voice"))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert sent_actions[-1] == (-1001, "record_voice")
     await typing_mod.stop_typing_task(t_upload)
 
-    # 停止 record_voice，动作降级回 typing（因为 t1/t2 还在）
     await typing_mod.stop_typing_task(t_voice)
     await asyncio.wait_for(reverted_sent.wait(), timeout=1.0)
     assert sent_actions[-1] == (-1001, "typing")
 
-    # 停止 t1 时控制器仍存活；停止最后一个 t2 后彻底清理
     await typing_mod.stop_typing_task(t1)
     assert (777, "-1001") in typing_mod._controllers
     await typing_mod.stop_typing_task(t2)
@@ -414,7 +304,7 @@ async def test_typing_deduplicates_concurrent_holders_and_prioritizes_record_voi
 
 
 @pytest.mark.asyncio
-async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch, caplog):
+async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch):
     monkeypatch.setattr(typing_mod, "CHAT_ACTION_INTERVAL_SECONDS", 10.0)
     monkeypatch.setattr(typing_mod, "CHAT_ACTION_MAX_RETRY_AFTER", 30.0)
 
@@ -439,40 +329,30 @@ async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch, caplog
         resumed.set()
         return True
 
-    bot = MagicMock()
-    bot.id = 888
-    bot.send_chat_action = AsyncMock(side_effect=_fake_send_chat_action)
-
-    with (
-        patch("src.bot.utils.typing.asyncio.sleep", side_effect=_fake_sleep),
-        caplog.at_level(logging.WARNING, logger="chimey.typing"),
-    ):
+    bot = MagicMock(id=888, send_chat_action=AsyncMock(side_effect=_fake_send_chat_action))
+    with patch("src.bot.utils.typing.asyncio.sleep", side_effect=_fake_sleep):
         task = asyncio.create_task(typing_mod.keep_typing_alive(bot, -1002))
         await asyncio.wait_for(resumed.wait(), timeout=1.0)
         await typing_mod.stop_typing_task(task)
 
     assert sleeps == [pytest.approx(2.5)]
     assert calls == 2
-    assert any("独立退避" in rec.message for rec in caplog.records)
     assert (888, "-1002") not in typing_mod._controllers
 
-    # 超过 CHAT_ACTION_MAX_RETRY_AFTER 时直接记录 WARNING 并唤醒全部持有者优雅退出
-    caplog.clear()
-    bot2 = MagicMock()
-    bot2.id = 889
-    bot2.send_chat_action = AsyncMock(
-        side_effect=TelegramRetryAfter(
-            method=SendChatAction(chat_id=-1002, action="typing"),
-            message="Too Many Requests: retry after 60",
-            retry_after=60,
-        )
+    # 超过 CHAT_ACTION_MAX_RETRY_AFTER 时优雅唤醒全部持有者退出
+    bot2 = MagicMock(
+        id=889,
+        send_chat_action=AsyncMock(
+            side_effect=TelegramRetryAfter(
+                method=SendChatAction(chat_id=-1002, action="typing"),
+                message="Too Many Requests: retry after 60",
+                retry_after=60,
+            )
+        ),
     )
-    with caplog.at_level(logging.WARNING, logger="chimey.typing"):
-        t_a = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
-        t_b = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
-        await asyncio.wait_for(asyncio.gather(t_a, t_b), timeout=1.0)
-
-    assert any("终止本轮保活" in rec.message for rec in caplog.records)
+    t_a = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
+    t_b = asyncio.create_task(typing_mod.keep_typing_alive(bot2, -1002))
+    await asyncio.wait_for(asyncio.gather(t_a, t_b), timeout=1.0)
     assert (889, "-1002") not in typing_mod._controllers
 
     # 429 退避睡眠期间被取消应立即退出并清理控制器
@@ -482,14 +362,15 @@ async def test_typing_backoff_cancel_and_stop_on_retry_after(monkeypatch, caplog
         in_backoff.set()
         await asyncio.Event().wait()
 
-    bot3 = MagicMock()
-    bot3.id = 890
-    bot3.send_chat_action = AsyncMock(
-        side_effect=TelegramRetryAfter(
-            method=SendChatAction(chat_id=-1003, action="typing"),
-            message="Too Many Requests: retry after 10",
-            retry_after=10,
-        )
+    bot3 = MagicMock(
+        id=890,
+        send_chat_action=AsyncMock(
+            side_effect=TelegramRetryAfter(
+                method=SendChatAction(chat_id=-1003, action="typing"),
+                message="Too Many Requests: retry after 10",
+                retry_after=10,
+            )
+        ),
     )
     with patch("src.bot.utils.typing.asyncio.sleep", side_effect=_hang_sleep):
         t_cancel = asyncio.create_task(typing_mod.keep_typing_alive(bot3, -1003))

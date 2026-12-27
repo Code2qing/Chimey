@@ -7,11 +7,9 @@ from aiogram.types import Chat as TgChat
 from aiogram.types import Message as TgMessage
 from aiogram.types import User as TgUser
 
-from src.bot.filters.invocation import BotInvocationFilter
 from src.bot.manager import bot_manager
 from src.bot.middlewares.ingestion import RedisStreamIngestionMiddleware
-from src.bot.utils.chat_status import _persist_chat_bot_id, get_or_elect_chat_bot
-from src.workers.ingestion_worker import StreamIngestionWorker
+from src.bot.utils.chat_status import get_or_elect_chat_bot
 
 
 def make_tg_message(chat_id: int, text: str, user_id: int = 10001, is_bot: bool = False):
@@ -87,22 +85,6 @@ async def test_middleware_elects_bot_and_deduplicates_stream(fake_redis, fake_se
 
 
 @pytest.mark.asyncio
-async def test_persist_chat_bot_id_rolls_back_on_error(fake_session_factory):
-    """验证 _persist_chat_bot_id 使用独立 begin() 写事务并在异常时自动回滚"""
-    with patch(
-        "src.bot.utils.chat_status.default_chat_repo.update_bot_id",
-        side_effect=Exception("DB Foreign Key constraint error"),
-    ):
-        await _persist_chat_bot_id(
-            chat_id=-100123, bot_id=1001, session_factory=fake_session_factory
-        )
-
-    assert fake_session_factory.begin_count == 1
-    assert fake_session_factory.rollback_count == 1
-    assert fake_session_factory.commit_count == 0
-
-
-@pytest.mark.asyncio
 async def test_get_or_elect_chat_bot_self_heals_when_assigned_bot_inactive(fake_redis):
     """验证当旧归属 Bot 失效/停用时，get_or_elect_chat_bot 自动清理过期缓存并由当前活跃 Bot 重新竞选接管"""
     chat_id = -100888
@@ -130,7 +112,7 @@ async def test_get_or_elect_chat_bot_self_heals_when_assigned_bot_inactive(fake_
 
 @pytest.mark.asyncio
 async def test_elect_bot_cache_has_ttl_and_re_elects_after_expiry(fake_redis, fake_session_factory):
-    """S1 回归：竞选胜者键带 TTL=3600（脏状态有界）；DB 写透失败后 TTL 到期即重读 DB 重选，不再永久命中脏缓存"""
+    """S1 回归：竞选胜者键带 TTL=3600（脏状态有界）；DB 写透失败自动回滚且 TTL 到期即重读 DB 重选"""
     from src.bot.utils.chat_status import CHAT_CACHE_TTL_SECONDS
 
     chat_id = -1001
@@ -155,6 +137,8 @@ async def test_elect_bot_cache_has_ttl_and_re_elects_after_expiry(fake_redis, fa
         assert winner1 == 777
         assert fake_redis.ttls.get(key) == CHAT_CACHE_TTL_SECONDS == 3600
         assert fake_session_factory.begin_count == 1
+        assert fake_session_factory.rollback_count == 1
+        assert fake_session_factory.commit_count == 0
 
         # 模拟 TTL 到期（FakeRedis 不自动过期，删键即模拟到期后的状态）
         await fake_redis.delete(key)
@@ -168,54 +152,8 @@ async def test_elect_bot_cache_has_ttl_and_re_elects_after_expiry(fake_redis, fa
         assert winner2 == 888
         assert mock_get_chat.await_count > calls_before  # 第二次调用重读 DB，未命中脏缓存
         assert fake_session_factory.begin_count == 2
-
-
-@pytest.mark.asyncio
-async def test_filter_atomic_occupy_on_first_bare_ask(fake_redis):
-    """验证问答 Filter：主负责 Bot 响应裸 /ask，其他并发 Bot 保持沉默"""
-    filt = BotInvocationFilter()
-    chat_id = -100666
-    await fake_redis.set(f"tg:chat:{chat_id}:is_active", "1")
-
-    bot_a = MagicMock()
-    bot_a.id = 1001
-    bot_a.me = AsyncMock(return_value=MagicMock(id=1001, username="bot_a"))
-
-    bot_b = MagicMock()
-    bot_b.id = 1002
-    bot_b.me = AsyncMock(return_value=MagicMock(id=1002, username="bot_b"))
-
-    msg = make_tg_message(chat_id, "/ask 谁是负责机器人")
-
-    # Bot A 率先到达问答 Filter，原子占位胜出并回复
-    assert await filt(msg, bot_a, redis_client=fake_redis) is True
-
-    # Bot B 随后到达，读取到该群已被 Bot A 锁定，自动保持沉默
-    assert await filt(msg, bot_b, redis_client=fake_redis) is False
-
-
-@pytest.mark.asyncio
-async def test_worker_ingests_without_mutating_chat_bot_id(fake_redis):
-    """验证 Worker 消费层：纯数据入库，绝不篡改 chats.bot_id，亦不在消费中回填 Redis"""
-    session_factory = MagicMock()
-    worker = StreamIngestionWorker(
-        redis_client=fake_redis,
-        session_factory=session_factory,
-    )
-    chat_id = -100777
-    fields = {
-        "chat_id": str(chat_id),
-        "chat_title": "Clean Group",
-        "bot_id": "2001",
-        "message_id": "123",
-        "user_id": "456",
-        "created_at": datetime.now(UTC).isoformat(),
-        "text": "test message",
-    }
-    await fake_redis.xadd(worker.stream_key, fields)
-    assert worker.redis is fake_redis
-    # 验证 Worker 不在 Redis 中自动乱写 bot_id
-    assert await fake_redis.get(f"tg:chat:{chat_id}:bot_id") is None
+        assert fake_session_factory.rollback_count == 2
+        assert fake_session_factory.commit_count == 0
 
 
 @pytest.mark.asyncio

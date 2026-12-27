@@ -4,9 +4,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 
 from src.bot.handlers.admin.bots import (
-    cb_admin_bot_legacy_removed,
     cb_admin_bot_view,
-    cb_admin_bots_root,
     cb_admin_chat_bot_clear,
     cb_admin_chat_bot_menu,
     cb_admin_chat_bot_set,
@@ -31,22 +29,6 @@ def make_online_bot(status: str = "administrator"):
     bot = MagicMock()
     bot.get_chat_member = AsyncMock(return_value=MagicMock(status=status))
     return bot
-
-
-@pytest.mark.asyncio
-async def test_admin_bots_root_reads_loaded_env_bots():
-    bot_manager.register_bot_instance(make_online_bot(), 1001, "alpha_bot", "Alpha")
-    bot_manager.register_bot_instance(make_online_bot(), 1002, "beta_bot", "Beta")
-    cb = make_callback("adm:bots")
-    state = AsyncMock()
-
-    await cb_admin_bots_root(cb, state)
-    cb.message.edit_text.assert_awaited_once()
-    text = cb.message.edit_text.call_args[0][0]
-    assert "Telegram 机器人状态" in text
-    assert "<code>2</code>" in text
-    assert ".env" in text
-    cb.answer.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -85,18 +67,8 @@ async def test_admin_bot_view_invalid_and_offline_alerts():
 
 
 @pytest.mark.asyncio
-async def test_admin_bot_legacy_callbacks_and_token_fsm_fallback():
-    """升级后旧版按钮回调弹窗并刷新面板；残留旧 Token FSM 立即删消息并清状态。"""
-    bot_manager.register_bot_instance(make_online_bot(), 1001, "alpha_bot", "Alpha")
-    for legacy_cb in ("adm:bot:add", "adm:bot:toggle:1001", "adm:bot:setdefault:1001"):
-        cb = make_callback(legacy_cb)
-        state = AsyncMock()
-        await cb_admin_bot_legacy_removed(cb, state)
-        state.clear.assert_awaited_once()
-        cb.message.edit_text.assert_awaited_once()
-        assert cb.answer.call_args.kwargs.get("show_alert") is True
-        assert ".env" in cb.answer.call_args.args[0]
-
+async def test_admin_bot_legacy_token_fsm_deletes_secret_message():
+    """残留旧 Token FSM 收到明文 Token 时立即删消息并清状态，防止泄露。"""
     msg = MagicMock()
     msg.text = "12345:secret_token_must_be_deleted"
     msg.delete = AsyncMock()

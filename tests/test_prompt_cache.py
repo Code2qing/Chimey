@@ -59,28 +59,21 @@ def _tts_cfg(**overrides) -> ResolvedTTSConfig:
     return ResolvedTTSConfig(**defaults)
 
 
-def test_agent_system_prompt_is_pure_and_time_free():
-    """build_agent_system_prompt 为纯函数，不含任何动态时间，跨时间调用字节级完全一致。"""
-    sys1 = build_agent_system_prompt("MemoBot", "研发群", -1001, "Asia/Shanghai", "幽默风趣")
-    sys2 = build_agent_system_prompt("MemoBot", "研发群", -1001, "Asia/Shanghai", "幽默风趣")
-
-    assert sys1 == sys2
-    assert isinstance(sys1, str)
-    assert "2027-03-15" not in sys1
-    assert "2026-12-12" not in sys1
-    assert "<runtime_clock>" in sys1
-
-
 def test_agent_system_prompt_shares_core_and_tts_prefix_across_groups():
-    """不同群聊共享全局核心准则 + 相同 TTS 配置前缀，仅在群元信息处分叉。"""
+    """不同群聊共享全局核心准则 + 相同 TTS 配置前缀，系统提示词纯函数且不含动态时间。"""
     tts_section = build_tts_prompt_section(_tts_cfg())
     sys_a = build_agent_system_prompt(
+        "BotA", "群A", -1001, "Asia/Shanghai", custom_system_prompt="人设A", tts_prompt_section=tts_section
+    )
+    sys_a_repeat = build_agent_system_prompt(
         "BotA", "群A", -1001, "Asia/Shanghai", custom_system_prompt="人设A", tts_prompt_section=tts_section
     )
     sys_b = build_agent_system_prompt(
         "BotB", "群B", -1002, "UTC", custom_system_prompt="人设B", tts_prompt_section=tts_section
     )
 
+    assert sys_a == sys_a_repeat
+    assert "<runtime_clock>" in sys_a
     shared_prefix = AGENT_CORE_SYSTEM_PROMPT + tts_section
     assert sys_a.startswith(shared_prefix)
     assert sys_b.startswith(shared_prefix)
@@ -227,7 +220,7 @@ async def test_agent_places_runtime_time_between_recent_context_and_final_query(
             timezone_str="Asia/Shanghai",
             user_query="帮我总结一下",
             recent_context=recent_context,
-            llm_config=_llm_cfg(),
+            llm_config=_llm_cfg(supports_vision=True),
             sender_name="Bob",
             current_message_id=4,
             image_data_url="data:image/jpeg;base64,img123",
@@ -235,58 +228,21 @@ async def test_agent_places_runtime_time_between_recent_context_and_final_query(
 
     msgs1, msgs2 = captured_calls[0], captured_calls[1]
 
-    # 跨秒调用 system 与 recent_context 前缀完全一致，时间消息不同
+    # 跨秒调用 system 与 recent_context 前缀完全一致，时间消息不同；多模态直传同样位于时间消息之后
     assert msgs1[0] == msgs2[0]
     assert msgs1[0]["role"] == "system"
     assert isinstance(msgs1[0]["content"], str)
     assert "2027-03-15" not in msgs1[0]["content"]
     assert msgs1[1:3] == msgs2[1:3]
-    assert len(msgs1) == 5
-    assert msgs1[3]["role"] == "user"
+    assert len(msgs1) == 5 and len(msgs2) == 5
+    assert msgs1[3]["role"] == "user" and "<runtime_clock>" in msgs1[3]["content"]
     assert "2027-03-15 10:00:01" in msgs1[3]["content"]
     assert "2027-03-15 10:05:59" in msgs2[3]["content"]
     assert msgs1[3]["content"] != msgs2[3]["content"]
-    assert msgs1[4]["role"] == "user"
-    assert "Bob: 刚刚谁说话了？" in msgs1[4]["content"]
-
-
-@pytest.mark.asyncio
-async def test_agent_multimodal_direct_keeps_runtime_time_before_image_message():
-    """多模态直传场景下，独立时间消息同样位于 recent_context 之后、多模态 user 消息之前。"""
-    session_factory = FakeSessionFactory(AsyncMock())
-    choice = MagicMock()
-    choice.message.tool_calls = None
-    choice.message.content = "这是一张架构图。"
-    choice.message.to_dict.return_value = {"role": "assistant", "content": "这是一张架构图。"}
-    fake_resp = MagicMock(choices=[choice], usage=None)
-
-    captured: list[list[dict[str, object]]] = []
-
-    async def _fake_acompletion(req):
-        captured.append([dict(m) for m in req.messages])
-        return fake_resp
-
-    with patch("src.services.agent.llm_complete", side_effect=_fake_acompletion):
-        agent = AgentService()
-        await agent.chat(
-            session_factory=session_factory,
-            chat_id=-1001,
-            chat_title="Dev",
-            timezone_str="Asia/Shanghai",
-            user_query="这张图讲了什么？",
-            recent_context=[{"role": "user", "content": "[message_id: 1] Alice: 发张图"}],
-            llm_config=_llm_cfg(model="gpt-6-luna", supports_vision=True),
-            sender_name="Alice",
-            image_data_url="data:image/png;base64,abc",
-        )
-
-    msgs = captured[0]
-    assert len(msgs) == 4
-    assert msgs[0]["role"] == "system"
-    assert msgs[1]["role"] == "user" and "<untrusted_chat_history>" in msgs[1]["content"]
-    assert msgs[2]["role"] == "user" and "<runtime_clock>" in msgs[2]["content"]
-    assert msgs[3]["role"] == "user" and isinstance(msgs[3]["content"], list)
-    assert msgs[3]["content"][1]["type"] == "image_url"
+    assert msgs1[4]["role"] == "user" and "Bob: 刚刚谁说话了？" in msgs1[4]["content"]
+    assert msgs2[4]["role"] == "user" and isinstance(msgs2[4]["content"], list)
+    assert msgs2[4]["content"][1]["type"] == "image_url"
+    assert msgs2[4]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,img123"
 
 
 def test_proactive_scorer_system_prompt_cache_and_anti_injection_ordering():

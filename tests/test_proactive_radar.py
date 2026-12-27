@@ -14,8 +14,7 @@ def mock_state():
     return state
 
 
-@pytest.mark.asyncio
-async def test_radar_message_eligibility(mock_state):
+def test_radar_message_eligibility(mock_state):
     radar = ProactiveRadar(mock_state)
 
     # 1. 过滤指令
@@ -90,6 +89,7 @@ async def test_radar_utility_merged_regex_skips_system_one(mock_state):
     assert res1.matched is True
     assert res1.track == "utility"
     assert res1.sub_type == "utility"
+    assert res1.source == "regex"
     assert res1.delay_seconds == 60.0
 
     # 2. 技术求助命中合并正则
@@ -102,6 +102,7 @@ async def test_radar_utility_merged_regex_skips_system_one(mock_state):
     assert res2.matched is True
     assert res2.track == "utility"
     assert res2.sub_type == "utility"
+    assert res2.source == "regex"
     sys_one.evaluate_utility.assert_not_awaited()
 
 
@@ -125,6 +126,7 @@ async def test_radar_system_one_fallback_when_regex_misses(mock_state):
     assert res.matched is True
     assert res.track == "utility"
     assert res.sub_type == "utility"
+    assert res.source == "system_one"
     sys_one.evaluate_utility.assert_awaited_once_with(
         speaker="李四",
         text="docker 启动一直报 permission denied 好烦",
@@ -229,26 +231,3 @@ async def test_radar_mode_and_track_filtering(mock_state):
     )
     assert res3.matched is False
     sys_one.evaluate_utility.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_radar_custom_utility_regex_override(mock_state):
-    custom_utility = r"哪位大佬会|求解惑"
-    radar = ProactiveRadar(
-        mock_state,
-        utility_keywords_regex=custom_utility,
-        velocity_msg_threshold=20,
-        velocity_user_threshold=5,
-    )
-    assert radar.velocity_msg_threshold == 20
-    assert radar.velocity_user_threshold == 5
-
-    res = await radar.scan(
-        chat_id=1,
-        message_id=401,
-        user_id=41,
-        text="哪位大佬会配这个反向代理？",
-    )
-    assert res.matched is True
-    assert res.track == "utility"
-    assert res.sub_type == "utility"

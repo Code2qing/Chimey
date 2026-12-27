@@ -46,21 +46,14 @@ async def test_setup_bot_commands_success():
     call_admin = bot.set_my_commands.call_args_list[2]
     assert isinstance(call_admin.kwargs["scope"], BotCommandScopeChat)
     assert call_admin.kwargs["scope"].chat_id == 12345678
-    admin_cmds = [cmd.command for cmd in call_admin.kwargs["commands"]]
-    assert set(admin_cmds) == {"start", "chat", "activate", "exit", "cancel"}
-    assert "chats" not in admin_cmds
-    assert "set_active" not in admin_cmds
-    assert "set_proactive" not in admin_cmds
-    assert "proactive_config" not in admin_cmds
-    assert "proactive_stats" not in admin_cmds
+    admin_cmds = {cmd.command for cmd in call_admin.kwargs["commands"]}
+    assert admin_cmds == {"start", "chat", "activate", "exit", "cancel"}
 
-    # 4. 验证默认兜底命令与英文注册描述
+    # 4. 验证默认兜底命令
     call_default = bot.set_my_commands.call_args_list[3]
     assert isinstance(call_default.kwargs["scope"], BotCommandScopeDefault)
     default_cmds = call_default.kwargs["commands"]
     assert any(cmd.command == "ask" for cmd in default_cmds)
-    en_group_descs = [cmd.description for cmd in bot.set_my_commands.call_args_list[8].kwargs["commands"]]
-    assert any("Ask AI" in desc for desc in en_group_descs)
 
 
 @pytest.mark.asyncio

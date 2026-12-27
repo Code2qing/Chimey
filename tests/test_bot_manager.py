@@ -18,42 +18,19 @@ def mock_bot():
     return bot
 
 
-@pytest.mark.asyncio
-async def test_bot_manager_register_and_query(mock_bot):
-    mgr = BotManager()
-    mgr.register_bot_instance(mock_bot, bot_id=12345, username="Test_Bot", display_name="测试机")
-
-    assert mgr.is_known_bot(12345) is True
-    assert mgr.is_known_bot(99999) is False
-    assert mgr.is_bot_active(12345) is True
-    assert mgr.is_bot_active(99999) is False
-    assert mgr.get_bot(12345) is mock_bot
-    assert mgr.get_bot(99999) is None  # 精确查找不静默回退到其他 Bot
-    assert mgr.get_bot() is mock_bot
-    assert mgr.get_bot_username(12345) == "test_bot"
-    assert mgr.format_bot_label(None) == "未指定（自动绑定）"
-    assert mgr.format_bot_label(12345) == "@test_bot"
-    assert mgr.format_bot_label(99999) == "已下线 (99999)"
-    assert mgr.get_all_bots() == [mock_bot]
-    assert mgr.get_active_bot_ids() == [12345]
-    info = mgr.get_bot_info(12345)
-    assert info is not None
-    assert info.display_name == "测试机"
-
-
-@pytest.mark.asyncio
-async def test_bot_manager_multiple_bots_strict_lookup():
+def test_bot_manager_multiple_bots_strict_lookup():
     mgr = BotManager()
     bot1 = MagicMock(spec=Bot)
     bot2 = MagicMock(spec=Bot)
 
-    mgr.register_bot_instance(bot1, bot_id=101, username="first_bot")
+    mgr.register_bot_instance(bot1, bot_id=101, username="First_Bot")
     mgr.register_bot_instance(bot2, bot_id=102, username="second_bot")
 
     assert mgr.get_bot(101) is bot1
     assert mgr.get_bot(102) is bot2
     assert mgr.get_bot(999) is None  # 不在线不越权回退
     assert mgr.get_bot() is bot1
+    assert mgr.get_bot_username(101) == "first_bot"
     assert len(mgr.get_all_bots()) == 2
     assert set(mgr.get_active_bot_usernames()) == {"first_bot", "second_bot"}
     assert set(mgr.get_known_usernames()) == {"first_bot", "second_bot"}

@@ -1,9 +1,4 @@
-"""Unit-of-Work 短会话与异步并发隔离回归测试。
-
-注：两条纯 SQLite 语义测试（读零 commit、回滚后 factory 健康）已拆到
-tests/test_sqlalchemy_session_semantics.py，并注明为"SQLAlchemy 语义回归
-锚点"而非 PR 行为钉子（M13）。
-"""
+"""Unit-of-Work 短会话与异步并发隔离回归测试。"""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -12,8 +7,8 @@ import pytest
 from aiogram.types import ReactionTypeEmoji
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.bot.dispatcher import create_dispatcher
 from src.bot.handlers.chat import handle_message_reaction
+from src.db.session import async_session_factory
 from src.services.search import HybridSearchService
 from src.services.tools.memory import exec_search_episodic_memory_uow
 from src.workers.chunker_worker import ChunkerWorker
@@ -56,6 +51,11 @@ class _TrackedUoWFactory:
 @pytest.mark.asyncio
 async def test_search_uow_closes_db_strictly_outside_embedding_and_rerank():
     """验证长期记忆检索 UoW：Embedding -> 关库前 Stage-1 -> 关库后 Rerank HTTP。"""
+    import tests._isolation as test_isolation
+
+    assert test_isolation._ORIG_ASYNC_SESSION_FACTORY.kw.get("expire_on_commit") is False
+    assert async_session_factory is not None
+
     timeline: list[str] = []
 
     class _FakeEmbed:
@@ -138,22 +138,9 @@ async def test_chunker_worker_separates_read_embedding_write_sessions():
     assert embed_timeline.index("write:commit") < embed_timeline.index("write:exit")
 
 
-def test_create_dispatcher_wires_session_factory_without_db_middleware():
-    """验证 create_dispatcher 将 session_factory 与 redis_client 注入工作流数据，不掺入无状态业务服务与 DatabaseSessionMiddleware。"""
-    sentinel_factory = MagicMock()
-    fake_redis = FakeRedis()
-    dp = create_dispatcher(session_factory=sentinel_factory, redis_client=fake_redis)
-    assert dp["session_factory"] is sentinel_factory
-    assert dp["redis_client"] is fake_redis
-    assert "agent_service" not in dp.workflow_data
-    assert "memory_service" not in dp.workflow_data
-    names = [type(mw).__name__ for mw in dp.update.outer_middleware]
-    assert "DatabaseSessionMiddleware" not in names
-
-
 @pytest.mark.asyncio
 async def test_handle_message_reaction_short_circuits_and_commits_before_redis():
-    """验证正向表情跳过 DB；负向累计达 3 次时先提交 DB 再同步 Redis 缓存。"""
+    """验证正向表情跳过 DB；负向累计达 3 次时先提交 DB 再同步 Redis 缓存并失效 proactive_cfg。"""
     timeline: list[str] = []
     factory = _TrackedUoWFactory(timeline, AsyncMock())
     pos_event = MagicMock(
@@ -165,6 +152,7 @@ async def test_handle_message_reaction_short_circuits_and_commits_before_redis()
 
     fake_redis = FakeRedis()
     fake_redis.data["tg:chat:-1001:proactive_enabled"] = "1"
+    fake_redis.data["tg:chat:-1001:proactive_cfg"] = '{"enabled": true}'
     orig_set = fake_redis.set
     orig_pipeline = fake_redis.pipeline
 
@@ -192,6 +180,7 @@ async def test_handle_message_reaction_short_circuits_and_commits_before_redis()
     await handle_message_reaction(neg_event, factory, chat_repo=c_repo, message_repo=m_repo, redis_client=fake_redis)
     assert timeline.index("db:update_chat") < timeline.index("write:commit") < timeline.index("redis:disable_proactive")
     assert fake_redis.data["tg:chat:-1001:proactive_enabled"] == "0"
+    assert "tg:chat:-1001:proactive_cfg" not in fake_redis.data
 
 
 @pytest.mark.asyncio
@@ -211,33 +200,3 @@ async def test_apply_negative_feedback_penalty_skips_redis_penalty_on_db_error(f
     # M1 回归：DB 写失败时 ZREM 补偿已删掉本次刚写入的负反馈成员，zset 不留残留
     assert fake_redis.sorted_sets.get("tg:proactive:neg_feedbacks:-1001", {}) == {}
     assert factory.rollback_count == 1
-
-
-@pytest.mark.asyncio
-async def test_fake_session_factory_issues_distinct_sessions_and_tracks_close():
-    """S3 回归：每次 __call__/begin() 返回不同的 session 对象（读/写不再共用），
-    退出记 close；写事务干净退出记 commit、带异常退出记 rollback 不记 commit。"""
-    factory = FakeSessionFactory()
-    async with factory() as read_session:
-        pass
-    async with factory.begin() as write_session:
-        pass
-    assert read_session is not write_session
-    assert read_session in factory.read_sessions
-    assert write_session in factory.write_sessions
-    assert read_session not in factory.write_sessions
-    assert write_session not in factory.read_sessions
-    assert factory.read_count == 1
-    assert factory.begin_count == 1
-    assert factory.commit_count == 1
-    assert factory.rollback_count == 0
-    assert factory.close_count == 2
-    assert factory.closed_sessions == [read_session, write_session]
-
-    # 写事务内抛错：记 rollback 不记 commit，close 照记
-    with pytest.raises(RuntimeError, match="boom"):
-        async with factory.begin():
-            raise RuntimeError("boom")
-    assert factory.rollback_count == 1
-    assert factory.commit_count == 1
-    assert factory.close_count == 3

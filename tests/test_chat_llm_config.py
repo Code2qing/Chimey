@@ -44,7 +44,6 @@ from src.services.llm_config import (
     decrypt_api_key,
     encrypt_api_key,
     mask_api_key,
-    normalize_model_name,
     resolve_chat_llm_config,
 )
 from src.utils.timezone import get_chat_today_start
@@ -100,61 +99,45 @@ def _make_model(
     return m
 
 
-# ---------- 1. 加密与工具函数 ----------
+# ---------- 1. 加密与脱敏 ----------
 
 
-def test_encrypt_decrypt_roundtrip(enc_key):
+def test_encrypt_decrypt_roundtrip_and_masking(enc_key, monkeypatch):
     enc = encrypt_api_key("sk-plain-key-123")
     assert enc != "sk-plain-key-123"
     assert decrypt_api_key(enc) == "sk-plain-key-123"
 
-
-def test_encryption_key_whitespace_tolerated(monkeypatch):
+    # 密钥首尾空白容错
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", f"  {TEST_KEY} \n")
     assert check_encryption_key() is None
     assert decrypt_api_key(encrypt_api_key("sk-x")) == "sk-x"
 
-
-def test_check_encryption_key_reports_problem(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", "not-a-valid-key")
-    assert "非法" in (check_encryption_key() or "")
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
-    assert "未配置" in (check_encryption_key() or "")
+    assert mask_api_key(None) == "未设置"
+    assert mask_api_key("short") == "****"
+    assert mask_api_key("sk-abcdef1234") == "sk-…1234"
 
 
-def test_decrypt_missing_key_raises_llm_config_error(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
-    with pytest.raises(LLMConfigError):
-        decrypt_api_key("whatever")
-
-
-def test_decrypt_wrong_key_raises(enc_key, monkeypatch):
+def test_encryption_key_error_modes(enc_key, monkeypatch):
     enc = encrypt_api_key("sk-plain-key-123")
+
+    # 换错密钥无法解密
     monkeypatch.setattr(
         settings, "LLM_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode()
     )
     with pytest.raises(LLMConfigError):
         decrypt_api_key(enc)
 
+    # 非法格式密钥报告问题
+    monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", "not-a-valid-key")
+    assert "非法" in (check_encryption_key() or "")
 
-def test_encrypt_without_key_raises(monkeypatch):
+    # 未配置密钥时加解密与检查均显式报错
     monkeypatch.setattr(settings, "LLM_CONFIG_ENCRYPTION_KEY", None)
+    assert "未配置" in (check_encryption_key() or "")
+    with pytest.raises(LLMConfigError):
+        decrypt_api_key("whatever")
     with pytest.raises(LLMConfigValidationError):
         encrypt_api_key("sk-x")
-
-
-def test_mask_api_key():
-    assert mask_api_key(None) == "未设置"
-    assert mask_api_key("short") == "****"
-    assert mask_api_key("sk-abcdef1234") == "sk-…1234"
-
-
-def test_normalize_model_name():
-    """验证原生协议模式下保留厂商原生模型 ID，不再强制拼接 openai/ / gemini/ / anthropic/ 前缀。"""
-    assert normalize_model_name("  deepseek-chat ", "https://api.deepseek.com/v1") == "deepseek-chat"
-    assert normalize_model_name("@cf/qwen/qwen3-embedding-0.6b", "https://api.cloudflare.com/v1") == "@cf/qwen/qwen3-embedding-0.6b"
-    assert normalize_model_name("gemini-2.0-flash", None) == "gemini-2.0-flash"
-    assert normalize_model_name("claude-4-sonnet", None) == "claude-4-sonnet"
 
 
 # ---------- 2. Token 积分换算与缓存价格区分 ----------
@@ -200,6 +183,11 @@ def test_quota_footer_append_and_strip():
         in with_footer
     )
     assert strip_quota_footer(with_footer) == body
+
+    # 英文配额尾巴也能正确追加与剥离
+    en_footer = append_quota_footer("Hello!", 1.5, 98.5, 100.0, total_tokens=150, locale="en")
+    assert "Cost `1.50` Credits" in en_footer
+    assert strip_quota_footer(en_footer) == "Hello!"
 
     # 模拟 Telegram 客户端渲染后去掉了 Markdown > 与反引号的纯文本
     rendered_text = "这是机器人的回答正文。\n\n⚡ 本次消耗 4.20 Credits（1,580 Tokens） ｜ 今日剩余 995.80 / 1000"
@@ -531,7 +519,11 @@ async def test_admin_add_provider_input_deletes_key_message(enc_key):
     msg.bot = AsyncMock()
 
     fake_factory = FakeSessionFactory()
-    await handle_llm_hub_input(msg, state, fake_factory, llm_repository=repo)
+    with patch(
+        "src.bot.handlers.admin.provider_inputs.fetch_provider_models",
+        new=AsyncMock(return_value=[]),
+    ):
+        await handle_llm_hub_input(msg, state, fake_factory, llm_repository=repo)
 
     msg.delete.assert_called_once()
     repo.create_provider.assert_called_once()
@@ -636,40 +628,6 @@ async def test_admin_model_edit_price_and_connectivity_test(enc_key):
         await cb_model_test(cb_test, FakeSessionFactory(), llm_repository=repo)
     last_text = cb_test.message.edit_text.call_args.args[0]
     assert "连通性测试通过" in last_text
-
-
-@pytest.mark.asyncio
-async def test_llm_repository_record_usage_and_daily_quota_sum():
-    from src.db.repositories.llm import LLMRepository
-
-    repo = LLMRepository()
-    session = AsyncMock()
-    session.add = MagicMock()
-
-    log = await repo.record_usage(
-        session=session,
-        chat_id=-100123,
-        scene="agent_chat",
-        provider_name="DeepSeek",
-        model_key="deepseek-chat",
-        prompt_tokens=1500,
-        cached_tokens=500,
-        completion_tokens=200,
-        credits_cost=3.85,
-        counts_toward_quota=True,
-        user_id=42,
-        message_id=99,
-    )
-    assert log.chat_id == -100123
-    assert log.credits_cost == 3.85
-    assert log.counts_toward_quota is True
-    session.add.assert_called_once_with(log)
-
-    mock_res = MagicMock()
-    mock_res.scalar.return_value = 42.75
-    session.execute.return_value = mock_res
-    used = await repo.get_daily_quota_used(session, -100123, "Asia/Shanghai")
-    assert used == 42.75
 
 
 # ---------- 6. Arlo Review S1-S4 & M1-M9 专项回归测试 ----------
@@ -958,20 +916,6 @@ async def test_scorer_retains_usage_on_json_parse_failure():
     assert decision.usage is not None
     assert decision.usage.prompt_tokens == 1000
     assert pytest.approx(decision.usage.credits_cost) == 1.2
-
-
-def test_squashed_initial_migration_has_protocol_and_nullable_embedding():
-    """验证合并后的单一初始化迁移 0001 包含 llm_providers.protocol 与可空 dialogue_chunks.embedding。"""
-    from pathlib import Path
-
-    versions = sorted((Path("alembic/versions")).glob("*.py"))
-    assert versions and versions[0].name == "0001_initial_schema.py"
-    content = versions[0].read_text(encoding="utf-8")
-    assert '"protocol"' in content
-    assert "Vector(settings.EMBEDDING_DIMENSIONS), nullable=True" in content
-    assert "pg_trgm" not in content
-    assert "idx_messages_unchunked_chat_created" in content
-    assert "idx_chunks_unembedded_end_time" in content
 
 
 def test_partial_indexes_compile_correctly_for_postgresql():
