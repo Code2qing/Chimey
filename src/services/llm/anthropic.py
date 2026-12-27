@@ -10,8 +10,15 @@ from src.services.llm.base import (
     build_http_timeout,
     extract_text_from_content,
     parse_data_url,
+    parse_llm_json_object,
 )
-from src.services.llm.errors import LLMRequestError, raise_for_llm_status
+from src.services.llm.errors import (
+    HTTPX_REQUEST_ERRORS,
+    LLMResponseError,
+    map_httpx_error,
+    raise_for_llm_status,
+)
+from src.services.llm.retry import LLMRetryPolicy, execute_with_llm_retry
 from src.services.llm.types import (
     LLMChoice,
     LLMCompletionRequest,
@@ -192,10 +199,17 @@ def _build_payload(req: LLMCompletionRequest) -> dict[str, Any]:
 
 
 def _parse_response(data: dict[str, Any], fallback_model: str) -> LLMResponse:
+    raw_content = data.get("content")
+    if not isinstance(raw_content, list):
+        raise LLMResponseError(
+            "Anthropic 接口响应缺少有效的 content 字段",
+            status_code=200,
+            retryable=False,
+        )
     text_parts: list[str] = []
     tool_calls: list[LLMToolCall] = []
     thinking_blocks: list[dict[str, Any]] = []
-    for block in data.get("content") or []:
+    for block in raw_content:
         if not isinstance(block, dict):
             continue
         b_type = block.get("type")
@@ -248,25 +262,33 @@ class AnthropicProtocol(BaseLLMProtocol):
     protocol_name = "anthropic"
 
     async def complete(
-        self, client: httpx.AsyncClient, request: LLMCompletionRequest
+        self,
+        client: httpx.AsyncClient,
+        request: LLMCompletionRequest,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> LLMResponse:
         endpoint = f"{_normalize_v1_base(request.api_base)}/messages"
         headers = _build_headers(request.api_key, request.extra_headers)
         payload = _build_payload(request)
-        try:
-            resp = await client.post(
-                endpoint, json=payload, headers=headers, timeout=build_http_timeout(request.timeout)
-            )
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"Anthropic 接口网络异常: {exc}") from exc
-        raise_for_llm_status(resp, "Anthropic 接口")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"Anthropic 接口返回非 JSON 响应: {exc}") from exc
-        if not isinstance(data, dict):
-            raise LLMRequestError("Anthropic 接口响应格式异常")
-        return _parse_response(data, request.model)
+        req_timeout = build_http_timeout(request.timeout)
+
+        async def _attempt() -> LLMResponse:
+            try:
+                resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
+            except HTTPX_REQUEST_ERRORS as exc:
+                raise map_httpx_error(exc, "Anthropic 接口") from exc
+            raise_for_llm_status(resp, "Anthropic 接口")
+            data = parse_llm_json_object(resp, "Anthropic 接口", result_keys=("content",))
+            return _parse_response(data, request.model)
+
+        return await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            model=request.model,
+            operation_name="complete",
+        )
 
     async def list_models(
         self,
@@ -274,19 +296,28 @@ class AnthropicProtocol(BaseLLMProtocol):
         api_base: str,
         api_key: str,
         timeout: float = 15.0,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> list[RemoteModelInfo]:
         endpoint = f"{_normalize_v1_base(api_base)}/models"
         headers = _build_headers(api_key)
-        try:
-            resp = await client.get(endpoint, headers=headers, timeout=build_http_timeout(timeout))
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"Anthropic 拉取模型列表异常: {exc}") from exc
-        raise_for_llm_status(resp, "Anthropic 模型列表")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"Anthropic 模型列表返回非 JSON 响应: {exc}") from exc
-        raw_list = data.get("data", []) if isinstance(data, dict) else []
+        req_timeout = build_http_timeout(timeout)
+
+        async def _attempt() -> dict[str, Any]:
+            try:
+                resp = await client.get(endpoint, headers=headers, timeout=req_timeout)
+            except HTTPX_REQUEST_ERRORS as exc:
+                raise map_httpx_error(exc, "Anthropic 拉取模型列表") from exc
+            raise_for_llm_status(resp, "Anthropic 模型列表")
+            return parse_llm_json_object(resp, "Anthropic 模型列表", result_keys=("data",))
+
+        data = await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            operation_name="list_models",
+        )
+        raw_list = data.get("data", [])
         models = [
             RemoteModelInfo(
                 id=str(item.get("id") or "").strip(),

@@ -5,8 +5,19 @@ from typing import Any
 
 import httpx
 
-from src.services.llm.base import BaseLLMProtocol, build_http_timeout
-from src.services.llm.errors import LLMRequestError, raise_for_llm_status
+from src.services.llm.base import (
+    BaseLLMProtocol,
+    build_http_timeout,
+    parse_llm_json,
+    parse_llm_json_object,
+)
+from src.services.llm.errors import (
+    HTTPX_REQUEST_ERRORS,
+    LLMResponseError,
+    map_httpx_error,
+    raise_for_llm_status,
+)
+from src.services.llm.retry import LLMRetryPolicy, execute_with_llm_retry
 from src.services.llm.types import (
     LLMChoice,
     LLMCompletionRequest,
@@ -123,7 +134,11 @@ def _parse_usage(raw_usage: Any) -> LLMUsage | None:
 def _parse_response(data: dict[str, Any], fallback_model: str) -> LLMResponse:
     raw_choices = data.get("choices")
     if not isinstance(raw_choices, list) or not raw_choices:
-        raise LLMRequestError("OpenAI 兼容接口响应缺少有效的 choices 字段")
+        raise LLMResponseError(
+            "OpenAI 兼容接口响应缺少有效的 choices 字段",
+            status_code=200,
+            retryable=False,
+        )
     first = raw_choices[0] if isinstance(raw_choices[0], dict) else {}
     raw_msg = first.get("message") if isinstance(first.get("message"), dict) else {}
     content = raw_msg.get("content")
@@ -170,30 +185,44 @@ class OpenAICompatProtocol(BaseLLMProtocol):
     protocol_name = "openai_compat"
 
     async def complete(
-        self, client: httpx.AsyncClient, request: LLMCompletionRequest
+        self,
+        client: httpx.AsyncClient,
+        request: LLMCompletionRequest,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> LLMResponse:
         endpoint = _build_chat_endpoint(request.api_base)
         headers = _build_headers(request.api_key, request.extra_headers)
         payload = _build_payload(request)
         req_timeout = build_http_timeout(request.timeout)
-        try:
-            resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
-            for _ in range(MAX_COMPAT_RETRIES):
-                retry_payload = _should_retry_without_optional_params(resp, payload)
-                if retry_payload is None:
-                    break
-                payload = retry_payload
-                resp = await client.post(endpoint, json=payload, headers=headers, timeout=req_timeout)
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"OpenAI 兼容接口网络异常: {exc}") from exc
-        raise_for_llm_status(resp, "OpenAI 兼容接口")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"OpenAI 兼容接口返回非 JSON 响应: {exc}") from exc
-        if not isinstance(data, dict):
-            raise LLMRequestError("OpenAI 兼容接口响应格式异常（非 JSON 对象）")
-        return _parse_response(data, request.model)
+        compat_attempts = 0
+
+        async def _attempt() -> LLMResponse:
+            nonlocal payload, compat_attempts
+            while True:
+                try:
+                    resp = await client.post(
+                        endpoint, json=payload, headers=headers, timeout=req_timeout
+                    )
+                except HTTPX_REQUEST_ERRORS as exc:
+                    raise map_httpx_error(exc, "OpenAI 兼容接口") from exc
+                if compat_attempts < MAX_COMPAT_RETRIES:
+                    retry_payload = _should_retry_without_optional_params(resp, payload)
+                    if retry_payload is not None:
+                        payload = retry_payload
+                        compat_attempts += 1
+                        continue
+                raise_for_llm_status(resp, "OpenAI 兼容接口")
+                data = parse_llm_json_object(resp, "OpenAI 兼容接口", result_keys=("choices",))
+                return _parse_response(data, request.model)
+
+        return await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            model=request.model,
+            operation_name="complete",
+        )
 
     async def list_models(
         self,
@@ -201,18 +230,27 @@ class OpenAICompatProtocol(BaseLLMProtocol):
         api_base: str,
         api_key: str,
         timeout: float = 15.0,
+        *,
+        retry_policy: LLMRetryPolicy | None = None,
     ) -> list[RemoteModelInfo]:
         endpoint = _build_models_endpoint(api_base)
         headers = _build_headers(api_key)
-        try:
-            resp = await client.get(endpoint, headers=headers, timeout=build_http_timeout(timeout))
-        except httpx.HTTPError as exc:
-            raise LLMRequestError(f"拉取模型列表网络异常: {exc}") from exc
-        raise_for_llm_status(resp, "模型列表接口")
-        try:
-            data = resp.json()
-        except Exception as exc:
-            raise LLMRequestError(f"模型列表接口返回非 JSON 响应: {exc}") from exc
+        req_timeout = build_http_timeout(timeout)
+
+        async def _attempt() -> Any:
+            try:
+                resp = await client.get(endpoint, headers=headers, timeout=req_timeout)
+            except HTTPX_REQUEST_ERRORS as exc:
+                raise map_httpx_error(exc, "拉取模型列表") from exc
+            raise_for_llm_status(resp, "模型列表接口")
+            return parse_llm_json(resp, "模型列表接口", result_keys=("data",))
+
+        data = await execute_with_llm_retry(
+            _attempt,
+            policy=retry_policy,
+            protocol=self.protocol_name,
+            operation_name="list_models",
+        )
         raw_list = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         models: list[RemoteModelInfo] = []
         seen: set[str] = set()

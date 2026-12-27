@@ -81,27 +81,15 @@ async def test_vision_service_describe_image_success_with_usage():
 
 
 @pytest.mark.asyncio
-async def test_vision_service_retry_and_error_fallback():
+async def test_vision_service_delegates_retry_to_llm_complete_and_falls_back():
     svc = VisionService()
     cfg = ResolvedVisionConfig(mode="adapter", model="openai/gpt-6-luna", api_key="sk-test")
 
-    mock_resp = MagicMock()
-    mock_resp.choices = [MagicMock(message=MagicMock(content="重试成功识别"))]
-    mock_resp.usage = None
-
-    # 第 1 次报错，第 2 次成功
-    with patch(
-        "src.services.vision.llm_complete",
-        new=AsyncMock(side_effect=[RuntimeError("First timeout"), mock_resp]),
-    ) as mock_call:
-        res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
-        assert "<image_content>" in res.content_block and "重试成功识别" in res.content_block
-        assert mock_call.call_count == 2
-
-    # 连续失败后降级占位块
+    # 瞬时重试已统一收拢至 llm_complete，VisionService 本身不再无差别重发，失败时直接降级占位块
     with patch("src.services.vision.llm_complete", new=AsyncMock(side_effect=RuntimeError("API error"))) as mock_call:
         res = await svc.describe_image("data:image/jpeg;base64,abc", vision_config=cfg)
         assert "<image_content>" in res.content_block
         assert "[Notice: Vision model analysis is temporarily unavailable]" in res.content_block
-        assert mock_call.call_count == 2
+        assert mock_call.call_count == 1
+        assert mock_call.call_args.args[0].max_retries is None
         assert res.usage is None

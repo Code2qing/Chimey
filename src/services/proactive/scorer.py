@@ -7,7 +7,7 @@ from typing import Any
 from src.services.agent_prompt import wrap_untrusted_chat_block
 from src.services.billing import LLMCallUsage, build_call_usage
 from src.services.global_config import get_global_config
-from src.services.llm import LLMCompletionRequest, llm_complete
+from src.services.llm import DEFAULT_SCORER_MAX_RETRIES, LLMCompletionRequest, llm_complete
 from src.services.llm_types import ResolvedScorerConfig, normalize_model_name
 
 logger = logging.getLogger("chimey.proactive.scorer")
@@ -225,6 +225,7 @@ def _build_scorer_request(
         max_tokens=400,
         reasoning_effort=llm_config.reasoning_effort,
         timeout=get_global_config().llm_timeout,
+        max_retries=DEFAULT_SCORER_MAX_RETRIES,
     )
 
 
